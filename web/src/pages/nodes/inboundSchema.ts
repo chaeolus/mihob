@@ -10,6 +10,7 @@ export function createInboundSchema(t: TFunction) {
     client_server: z.string().trim().optional(),
     client_port: z.coerce.number().int().min(0).max(65535).optional(),
     client_tls: z.boolean().optional(),
+    relay_only: z.boolean().optional(),
     client_endpoint_apis: z
       .array(
         z.object({

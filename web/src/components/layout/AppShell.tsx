@@ -20,6 +20,7 @@ import {
   ShieldCheck,
   Sun,
   Users,
+  Waypoints,
 } from "lucide-react"
 import { BrandMark } from "@/components/common/BrandMark"
 import { Button } from "@/components/ui/button"
@@ -44,6 +45,7 @@ const SIDEBAR_STORAGE_KEY = "mihob_sidebar_collapsed"
 const NAV_ITEMS = [
   { to: "/", labelKey: "nav.dashboard" as const, icon: LayoutDashboard, end: true },
   { to: "/nodes", labelKey: "nav.nodes" as const, icon: Server },
+  { to: "/relays", labelKey: "nav.relays" as const, icon: Waypoints },
   { to: "/certificates", labelKey: "nav.certificates" as const, icon: ShieldCheck },
   { to: "/users", labelKey: "nav.users" as const, icon: Users },
   { to: "/templates", labelKey: "nav.templates" as const, icon: FileCode2 },

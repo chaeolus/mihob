@@ -360,6 +360,9 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		if uDelta.InboundUser == "" || (uDelta.Upload <= 0 && uDelta.Download <= 0) {
 			continue
 		}
+		if uDelta.InboundUser == model.RelayUsername {
+			continue
+		}
 		if proto := inboundProtoByName[uDelta.InboundName]; proto != "" {
 			_ = m.store.RecordProtocolTrafficHourly(proto, uDelta.Upload, uDelta.Download)
 		}
@@ -424,6 +427,10 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 	if err != nil {
 		return nil, nil, err
 	}
+	allRelays, err := m.store.ListRelays()
+	if err != nil {
+		return nil, nil, err
+	}
 	relayUser, err := m.store.GetOrCreateRelayUser()
 	if err != nil {
 		return nil, nil, err
@@ -450,10 +457,11 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 		return defaultServerYAML
 	}
 
-	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, resolveTmpl)
+	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allRelays, resolveTmpl)
 	opts := &mihomogen.ServerGenOptions{
 		AllNodes:        allNodes,
 		AllInbounds:     allInbounds,
+		AllRelays:       allRelays,
 		RelayUser:       relayUser,
 		RelayInboundIDs: graph.RelayInboundIDs,
 	}

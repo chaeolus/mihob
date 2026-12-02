@@ -46,6 +46,7 @@ const DEFAULT_VALUES: InboundFormValues = {
   client_server: "",
   client_port: 0,
   client_tls: false,
+  relay_only: false,
   client_endpoint_apis: [],
   protocol: "vless",
   port: 443,
@@ -178,6 +179,7 @@ function buildInboundPayload(v: InboundFormValues): Record<string, unknown> {
       client_server: v.client_server || "",
       client_port: v.client_port || 0,
       client_tls: Boolean(v.client_tls),
+      relay_only: Boolean(v.relay_only),
       client_endpoint_apis: (v.client_endpoint_apis ?? [])
         .map((item) => ({
           url: item.url.trim(),
@@ -342,6 +344,7 @@ export function InboundFormView({
         client_server: s.client_server || "",
         client_port: s.client_port || 0,
         client_tls: Boolean(s.client_tls),
+        relay_only: Boolean(s.relay_only),
         client_endpoint_apis: (s.client_endpoint_apis ?? []).map((item) => ({
           url: item.url || "",
           name: item.name || "",
@@ -511,6 +514,7 @@ export function InboundFormView({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.inbounds(nodeId) })
       qc.invalidateQueries({ queryKey: queryKeys.allInbounds })
+      qc.invalidateQueries({ queryKey: queryKeys.relays })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       qc.invalidateQueries({ queryKey: queryKeys.users })
       toast.success(isEdit ? t("nodes.inbound.toastUpdated") : t("nodes.inbound.toastCreated"))
@@ -707,6 +711,22 @@ export function InboundFormView({
                         </FormControl>
                         <FormDescription>{t("nodes.inbound.tagsDesc")}</FormDescription>
                         <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+
+                  <FormField
+                    control={form.control}
+                    name="relay_only"
+                    render={({ field }) => (
+                      <FormItem className="flex items-center justify-between gap-4 rounded-md border border-border p-3">
+                        <div className="space-y-0.5">
+                          <FormLabel>{t("nodes.inbound.relayOnly")}</FormLabel>
+                          <FormDescription>{t("nodes.inbound.relayOnlyDesc")}</FormDescription>
+                        </div>
+                        <FormControl>
+                          <Switch checked={Boolean(field.value)} onCheckedChange={field.onChange} />
+                        </FormControl>
                       </FormItem>
                     )}
                   />

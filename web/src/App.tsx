@@ -14,6 +14,7 @@ const DashboardPage = lazy(() =>
   import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage }))
 )
 const NodesPage = lazy(() => import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })))
+const RelaysPage = lazy(() => import("@/pages/RelaysPage").then((m) => ({ default: m.RelaysPage })))
 const CertificatesPage = lazy(() =>
   import("@/pages/CertificatesPage").then((m) => ({ default: m.CertificatesPage }))
 )
@@ -74,6 +75,7 @@ function ProtectedPage({ children }: { children: ReactNode }) {
 const PROTECTED_ROUTES: { path: string; element: ReactNode }[] = [
   { path: "/", element: <DashboardPage /> },
   { path: "/nodes", element: <NodesPage /> },
+  { path: "/relays", element: <RelaysPage /> },
   { path: "/certificates", element: <CertificatesPage /> },
   { path: "/users", element: <UsersPage /> },
   { path: "/templates", element: <TemplatesPage /> },

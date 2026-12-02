@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { GripVertical, Pencil, Plus, Radio, Send, Trash2 } from "lucide-react"
+import { GripVertical, Pencil, Plus, Radio, Send, Trash2, Waypoints } from "lucide-react"
 import { toast } from "sonner"
 import {
   ConfirmActionDialog,
@@ -19,6 +19,7 @@ import { api, queryKeys } from "@/lib/api"
 import { PROTOCOL_LABELS, type Inbound, type Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
+import { RelayFormDialog } from "../relays/RelayFormDialog"
 import { InboundFormView } from "./InboundFormDialog"
 
 export function InboundManagerSheet({
@@ -36,12 +37,14 @@ export function InboundManagerSheet({
   const [editing, setEditing] = useState<Inbound | null>(null)
   const [deleting, setDeleting] = useState<Inbound | null>(null)
   const [confirmPushOpen, setConfirmPushOpen] = useState(false)
+  const [relayTarget, setRelayTarget] = useState<{ nodeId: number; inboundId: number } | null>(null)
 
   useEffect(() => {
     if (!open) {
       setView("list")
       setEditing(null)
       setConfirmPushOpen(false)
+      setRelayTarget(null)
     }
   }, [open])
 
@@ -50,6 +53,22 @@ export function InboundManagerSheet({
     queryFn: () => api.listInbounds(node!.id),
     enabled: open && Boolean(node),
   })
+
+  const relaysQuery = useQuery({
+    queryKey: queryKeys.relays,
+    queryFn: api.listRelays,
+    enabled: open && Boolean(node),
+  })
+
+  const relayCountByInbound = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const rel of relaysQuery.data ?? []) {
+      if (rel.target_inbound_id) {
+        counts.set(rel.target_inbound_id, (counts.get(rel.target_inbound_id) ?? 0) + 1)
+      }
+    }
+    return counts
+  }, [relaysQuery.data])
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
@@ -73,6 +92,7 @@ export function InboundManagerSheet({
     mutationFn: (id: number) => api.deleteInbound(id),
     onSuccess: () => {
       if (node) qc.invalidateQueries({ queryKey: queryKeys.inbounds(node.id) })
+      qc.invalidateQueries({ queryKey: queryKeys.relays })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(t("nodes.inbound.toastDeleted"))
       setDeleting(null)
@@ -220,6 +240,24 @@ export function InboundManagerSheet({
                                   {tg}
                                 </Badge>
                               ))}
+                              {inb.settings?.relay_only && (
+                                <Badge
+                                  variant="outline"
+                                  className="px-1.5 py-0 text-[11px] font-normal"
+                                >
+                                  {t("nodes.inbound.relayOnlyBadge")}
+                                </Badge>
+                              )}
+                              {(relayCountByInbound.get(inb.id) ?? 0) > 0 && (
+                                <Badge
+                                  variant="secondary"
+                                  className="px-1.5 py-0 text-[11px] font-normal tabular-nums"
+                                >
+                                  {t("nodes.inbound.relayCount", {
+                                    count: relayCountByInbound.get(inb.id) ?? 0,
+                                  })}
+                                </Badge>
+                              )}
                               {!inb.enabled && (
                                 <Badge variant="outline" className="text-xs text-muted-foreground">
                                   {t("common.disabled")}
@@ -334,6 +372,24 @@ export function InboundManagerSheet({
                                   variant="ghost"
                                   size="icon"
                                   className="size-8"
+                                  aria-label={t("nodes.inbound.addRelayAria")}
+                                  onClick={() =>
+                                    node && setRelayTarget({ nodeId: node.id, inboundId: inb.id })
+                                  }
+                                >
+                                  <Waypoints className="size-3.5" />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t("nodes.inbound.addRelayTooltip")}</TooltipContent>
+                          </Tooltip>
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8"
                                   aria-label={t("nodes.inbound.editAria")}
                                   onClick={() => {
                                     setEditing(inb)
@@ -390,6 +446,13 @@ export function InboundManagerSheet({
         confirmLabel={t("nodes.confirmPushAction")}
         loading={pushMutation.isPending}
         onConfirm={() => pushMutation.mutate()}
+      />
+
+      <RelayFormDialog
+        open={Boolean(relayTarget)}
+        onOpenChange={(o) => !o && setRelayTarget(null)}
+        relay={null}
+        presetTarget={relayTarget}
       />
     </>
   )

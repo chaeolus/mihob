@@ -229,6 +229,14 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/tools/warp-register", s.handleWARPRegister)
 			pr.Post("/tools/cf-endpoints/test", s.handleTestClientEndpointAPI)
 
+			// Relays
+			pr.Get("/relays", s.handleListRelays)
+			pr.Post("/relays", s.handleCreateRelay)
+			pr.Put("/relays/reorder", s.handleReorderRelays)
+			pr.Put("/relays/{id}", s.handleUpdateRelay)
+			pr.Patch("/relays/{id}/enabled", s.handleSetRelayEnabled)
+			pr.Delete("/relays/{id}", s.handleDeleteRelay)
+
 			// Certificates
 			pr.Get("/certificates", s.handleListCertificates)
 			pr.Post("/certificates", s.handleCreateCertificate)

@@ -24,6 +24,8 @@ import type {
   NotificationSchedule,
   PublicSubInfo,
   PublicThemeResponse,
+  Relay,
+  RelayInput,
   RuleSet,
   ScheduleRunResult,
   SystemSettings,
@@ -111,6 +113,7 @@ export const queryKeys = {
   nodeInstall: (id: number) => ["nodes", id, "install"] as const,
   allInbounds: ["inbounds", "all"] as const,
   inbounds: (nodeId: number) => ["nodes", nodeId, "inbounds"] as const,
+  relays: ["relays"] as const,
   certificates: ["certificates"] as const,
   users: ["users"] as const,
   templates: ["templates"] as const,
@@ -236,6 +239,31 @@ export const api = {
     }),
   deleteInbound: (id: number) =>
     request<{ status: string }>(`/api/inbounds/${id}`, { method: "DELETE" }),
+
+  // Relays
+  listRelays: () => request<Relay[]>("/api/relays"),
+  reorderRelays: (ids: number[]) =>
+    request<{ status: string }>("/api/relays/reorder", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
+  createRelay: (body: RelayInput) =>
+    request<Relay>("/api/relays", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateRelay: (id: number, body: RelayInput) =>
+    request<Relay>(`/api/relays/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  setRelayEnabled: (id: number, enabled: boolean) =>
+    request<Relay>(`/api/relays/${id}/enabled`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteRelay: (id: number) =>
+    request<{ status: string }>(`/api/relays/${id}`, { method: "DELETE" }),
   keygen: (
     type:
       | "reality"

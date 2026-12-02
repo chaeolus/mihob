@@ -658,4 +658,148 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	if len(certList) == 0 || len(certList[0].Fingerprint) != 64 {
 		t.Fatalf("expected certificate SHA-256 fingerprint in API response, got %+v", certList)
 	}
+
+	// 16. Relays CRUD, validation & subscription integration
+	resp, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
+		"name": "Entry-SH",
+		"host": "sh.example.com",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create entry node failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var entryNode model.Node
+	_ = json.Unmarshal(raw, &entryNode)
+
+	// Add a loopback inbound on landing node (node.ID) and a second tunnel hop inbound
+	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), tok, map[string]any{
+		"name":     "local-vless",
+		"tag":      "Local",
+		"tags":     []string{"fast"},
+		"protocol": model.ProtoVLESS,
+		"listen":   "127.0.0.1",
+		"port":     19443,
+		"settings": map[string]any{
+			"security": "none",
+			"network":  "tcp",
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create loopback inbound failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var localInbound model.Inbound
+	_ = json.Unmarshal(raw, &localInbound)
+
+	// Self-loop relay (entry == target node) must be rejected
+	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":              "Self Loop",
+		"entry_node_id":     node.ID,
+		"entry_port":        25001,
+		"target_inbound_id": allIns[0].ID,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for self-loop relay, got %d", resp.StatusCode)
+	}
+
+	// Loopback target without exit tunnel to landing node must be rejected
+	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":              "Loopback Direct",
+		"entry_node_id":     entryNode.ID,
+		"entry_port":        25001,
+		"target_inbound_id": localInbound.ID,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for direct relay to loopback inbound, got %d", resp.StatusCode)
+	}
+
+	// Create valid direct relay targeting allIns[0].ID
+	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":              "SH-Direct",
+		"entry_node_id":     entryNode.ID,
+		"entry_port":        25001,
+		"share_host":        "edge.sh.example.com",
+		"network":           "tcp,udp",
+		"target_inbound_id": allIns[0].ID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create relay failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var relay1 model.Relay
+	_ = json.Unmarshal(raw, &relay1)
+
+	// Port conflict on same entry node must fail (both relay-vs-relay and inbound-vs-relay)
+	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":          "Conflict",
+		"entry_node_id": entryNode.ID,
+		"entry_port":    25001,
+		"target_addr":   "1.1.1.1:443",
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for relay port conflict, got %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", entryNode.ID), tok, map[string]any{
+		"name":     "conflict-inb",
+		"protocol": model.ProtoMixed,
+		"port":     25001,
+	})
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for inbound conflicting with relay port, got %d", resp.StatusCode)
+	}
+
+	// Create valid tunnel relay to loopback inbound via exit_node_id = node.ID
+	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":              "SH-Tunnel",
+		"entry_node_id":     entryNode.ID,
+		"entry_port":        25002,
+		"network":           "tcp",
+		"target_inbound_id": localInbound.ID,
+		"exit_node_id":      node.ID,
+		"exit_inbound_id":   allIns[0].ID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create tunnel relay failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var relay2 model.Relay
+	_ = json.Unmarshal(raw, &relay2)
+
+	// List, Reorder, Toggle, Update, and Delete
+	resp, raw = doJSON(http.MethodGet, "/api/relays", tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("list relays failed: %d", resp.StatusCode)
+	}
+	var relayList []model.Relay
+	_ = json.Unmarshal(raw, &relayList)
+	if len(relayList) != 2 {
+		t.Fatalf("expected 2 relays, got %d", len(relayList))
+	}
+
+	resp, _ = doJSON(http.MethodPut, "/api/relays/reorder", tok, map[string]any{"ids": []int64{relay2.ID, relay1.ID}})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reorder relays failed: %d", resp.StatusCode)
+	}
+
+	// Subscription YAML should contain SH-Direct and SH-Tunnel
+	resp, raw = doJSON(http.MethodGet, fmt.Sprintf("/sub/%s?raw=1", user.SubToken), "", nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "SH-Direct") || !strings.Contains(string(raw), "edge.sh.example.com") || !strings.Contains(string(raw), "SH-Tunnel") {
+		t.Fatalf("expected subscription YAML to contain relay entries, got %d: %s", resp.StatusCode, string(raw))
+	}
+
+	// Disable relay2 and confirm toggle endpoint works
+	resp, raw = doJSON(http.MethodPatch, fmt.Sprintf("/api/relays/%d/enabled", relay2.ID), tok, map[string]any{"enabled": false})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("toggle relay failed: %d %s", resp.StatusCode, string(raw))
+	}
+	resp, _ = doJSON(http.MethodPut, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, map[string]any{
+		"name":        "SH-Ext",
+		"enabled":     true,
+		"entry_node_id": entryNode.ID,
+		"entry_port":  25003,
+		"target_addr": "8.8.8.8:443",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("update relay failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete relay failed: %d", resp.StatusCode)
+	}
 }

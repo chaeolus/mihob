@@ -672,7 +672,7 @@ rules:
 `
 
 	allNodes := []model.Node{entryNode, hopNode, landingNode}
-	graph := BuildClusterRelayGraph(allNodes, allInbounds, func(n *model.Node) string {
+	graph := BuildClusterRelayGraph(allNodes, allInbounds, nil, func(n *model.Node) string {
 		if n.ID == entryNode.ID || n.ID == landingNode.ID {
 			return chainTemplate
 		}
@@ -1246,5 +1246,191 @@ func TestAllowInsecureAndAltSecurityListeners(t *testing.T) {
 	}, &users[0], emptyCerts)
 	if pAny["server"] != "1.2.3.4" || pAny["port"] != 443 || pAny["sni"] != "edge.example.com" {
 		t.Fatalf("expected anytls client proxy to honor ClientServer/ClientPort/SNI, got %+v", pAny)
+	}
+}
+
+func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
+	cPEM, kPEM, nb, na, err := crypto.GenerateSelfSignedCert("landing.example.com", nil, 365)
+	if err != nil {
+		t.Fatalf("cert: %v", err)
+	}
+	certID := int64(10)
+	certs := map[int64]*model.Certificate{
+		10: {
+			ID: 10, Name: "landing-self", Domain: "landing.example.com",
+			Source: "self_signed", CertPEM: cPEM, KeyPEM: kPEM,
+			NotBefore: &nb, NotAfter: &na,
+		},
+	}
+
+	relayUser := &model.User{
+		Username: model.RelayUsername,
+		UUID:     crypto.NewUUID(),
+		Password: "relay-secret-password",
+		SSKey16:  crypto.RandomBase64(16),
+		SSKey32:  crypto.RandomBase64(32),
+		Enabled:  true,
+	}
+
+	entryNode := model.Node{
+		ID: 1, Name: "GZ-Entry", Host: "gz.example.com", Enabled: true,
+		OutboundConfig: model.NodeOutboundConfig{
+			Outbounds: []model.NodeOutbound{{
+				Name: "warp", Type: model.OutboundTypeSocks5, Enabled: true,
+				Server: "127.0.0.1", Port: 40000,
+			}},
+			Routing: model.NodeOutboundRouting{
+				Mode: model.OutboundRouteGlobal, Target: "warp",
+			},
+		},
+	}
+	disabledEntry := model.Node{ID: 2, Name: "Disabled-Entry", Host: "off.example.com", Enabled: false}
+	landingNode := model.Node{ID: 3, Name: "HK-Landing", Host: "landing.example.com", Enabled: true}
+
+	hy2Inbound := model.Inbound{
+		ID: 101, NodeID: 3, Name: "hk-hy2", Tag: "HY2", Protocol: model.ProtoHysteria2,
+		Listen: "0.0.0.0", Port: 8443, CertID: &certID, Enabled: true,
+		Settings: model.InboundSettings{
+			UpMbps: 100, DownMbps: 500, HopPorts: "20000-20050",
+			RelayOnly: true,
+		},
+	}
+	loopbackVless := model.Inbound{
+		ID: 102, NodeID: 3, Name: "hk-loopback", Tag: "Local", Protocol: model.ProtoVLESS,
+		Listen: "127.0.0.1", Port: 18443, Enabled: true,
+		Settings: model.InboundSettings{Security: "none", Network: "tcp"},
+	}
+	tunnelHopInbound := model.Inbound{
+		ID: 103, NodeID: 3, Name: "hk-tunnel-hop", Tag: "Hop", Protocol: model.ProtoTrojan,
+		Listen: "0.0.0.0", Port: 9443, CertID: &certID, Enabled: true,
+		Settings: model.InboundSettings{Security: "tls"},
+	}
+
+	landingID := int64(101)
+	loopbackID := int64(102)
+	exitNodeID := int64(3)
+	exitInboundID := int64(103)
+
+	relays := []model.Relay{
+		{
+			ID: 1, Name: "GZ Direct", Enabled: true,
+			EntryNodeID: 1, EntryListen: "0.0.0.0", EntryPort: 21001,
+			ShareHost: "ddns.gz.example.com", Network: "tcp,udp",
+			TargetInboundID: &landingID,
+		},
+		{
+			ID: 2, Name: "GZ Tunnel Local", Enabled: true,
+			EntryNodeID: 1, EntryListen: "0.0.0.0", EntryPort: 21002,
+			Network: "tcp", TargetInboundID: &loopbackID,
+			ExitNodeID: &exitNodeID, ExitInboundID: &exitInboundID,
+		},
+		{
+			ID: 3, Name: "Disabled Entry Relay", Enabled: true,
+			EntryNodeID: 2, EntryListen: "0.0.0.0", EntryPort: 21003,
+			Network: "tcp,udp", TargetInboundID: &landingID,
+		},
+	}
+
+	allNodes := []model.Node{entryNode, disabledEntry, landingNode}
+	allInbounds := []model.Inbound{hy2Inbound, loopbackVless, tunnelHopInbound}
+
+	graph := BuildClusterRelayGraph(allNodes, allInbounds, relays, func(*model.Node) string { return "" })
+	if !graph.RelayInboundIDs[exitInboundID] {
+		t.Fatalf("expected exit inbound %d to be marked for relay credential injection", exitInboundID)
+	}
+
+	opts := &ServerGenOptions{
+		AllNodes:        allNodes,
+		AllInbounds:     allInbounds,
+		AllRelays:       relays,
+		RelayUser:       relayUser,
+		RelayInboundIDs: graph.RelayInboundIDs,
+	}
+
+	// 1. Entry node generates two type:tunnel listeners: direct with proxy=DIRECT (bypassing global warp),
+	// and encrypted tunnel pointing to 127.0.0.1:18443 via _mihob_tunnel_2.
+	entryBundle, err := GenerateServerConfig(&entryNode, nil, nil, certs, "", opts, time.Now())
+	if err != nil {
+		t.Fatalf("entry GenerateServerConfig: %v", err)
+	}
+	var entryCfg map[string]any
+	if err := yaml.Unmarshal([]byte(entryBundle.ConfigYAML), &entryCfg); err != nil {
+		t.Fatalf("unmarshal entry cfg: %v", err)
+	}
+	listeners, _ := entryCfg["listeners"].([]any)
+	if len(listeners) != 2 {
+		t.Fatalf("expected 2 tunnel listeners on entry node, got %d (%+v)", len(listeners), listeners)
+	}
+	l1 := listeners[0].(map[string]any)
+	if l1["type"] != "tunnel" || l1["proxy"] != "DIRECT" || l1["target"] != "landing.example.com:8443" || l1["port"] != 21001 {
+		t.Fatalf("unexpected direct tunnel listener: %+v", l1)
+	}
+	l2 := listeners[1].(map[string]any)
+	if l2["type"] != "tunnel" || l2["proxy"] != RelayProxyName(2) || l2["target"] != "127.0.0.1:18443" || l2["port"] != 21002 {
+		t.Fatalf("unexpected encrypted tunnel listener: %+v", l2)
+	}
+	proxies, _ := entryCfg["proxies"].([]any)
+	var foundTunnelProxy map[string]any
+	for _, p := range proxies {
+		pm := p.(map[string]any)
+		if pm["name"] == RelayProxyName(2) {
+			foundTunnelProxy = pm
+		}
+	}
+	if foundTunnelProxy == nil || foundTunnelProxy["type"] != "trojan" || foundTunnelProxy["password"] != relayUser.Password {
+		t.Fatalf("expected injected tunnel hop proxy %s, got %+v", RelayProxyName(2), foundTunnelProxy)
+	}
+
+	// 2. Landing node injects _mihob_relay onto tunnelHopInbound (103) even with 0 regular users
+	landingBundle, err := GenerateServerConfig(&landingNode, allInbounds, nil, certs, "", opts, time.Now())
+	if err != nil {
+		t.Fatalf("landing GenerateServerConfig: %v", err)
+	}
+	var landingCfg map[string]any
+	_ = yaml.Unmarshal([]byte(landingBundle.ConfigYAML), &landingCfg)
+	landingListeners := landingCfg["listeners"].([]any)
+	if len(landingListeners) != 1 || landingListeners[0].(map[string]any)["name"] != "hk-tunnel-hop" {
+		t.Fatalf("expected only tunnelHopInbound with _mihob_relay on landing node, got %+v", landingListeners)
+	}
+
+	// 3. Client subscription:
+	// - hy2Inbound has RelayOnly=true -> direct entry hidden, only GZ Direct relay emitted
+	// - GZ Direct preserves self-signed cert fingerprint & SNI, overrides server/port, strips HopPorts (`ports`)
+	// - loopbackVless emits GZ Tunnel Local relay (direct skipped for loopback)
+	// - Disabled Entry Relay is omitted
+	alice := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "pw",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
+		Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
+	}
+	tmpl := "proxies:\n{{PROXIES}}\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n{{PROXY_NAMES}}\n"
+	subYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{
+		Node:     landingNode,
+		Inbounds: []model.Inbound{hy2Inbound, loopbackVless},
+	}}, allNodes, relays, certs, tmpl, nil)
+	if err != nil {
+		t.Fatalf("RenderUserSubscriptionFull: %v", err)
+	}
+	var subDoc map[string]any
+	if err := yaml.Unmarshal([]byte(subYAML), &subDoc); err != nil {
+		t.Fatalf("unmarshal sub YAML: %v", err)
+	}
+	subProxies := subDoc["proxies"].([]any)
+	if len(subProxies) != 2 {
+		t.Fatalf("expected 2 client proxies (direct hidden, disabled entry skipped), got %d: %+v", len(subProxies), subProxies)
+	}
+	p1 := subProxies[0].(map[string]any)
+	if p1["name"] != "GZ Direct" || p1["server"] != "ddns.gz.example.com" || p1["port"] != 21001 || p1["sni"] != "landing.example.com" {
+		t.Fatalf("unexpected GZ Direct client proxy: %+v", p1)
+	}
+	if p1["fingerprint"] != crypto.CertFingerprintSHA256(cPEM) {
+		t.Fatalf("expected landing self-signed fingerprint preserved on relay proxy, got %+v", p1)
+	}
+	if _, hasPorts := p1["ports"]; hasPorts {
+		t.Fatalf("expected Hysteria2 hop ports stripped on L4 relay proxy: %+v", p1)
+	}
+	p2 := subProxies[1].(map[string]any)
+	if p2["name"] != "GZ Tunnel Local" || p2["server"] != "gz.example.com" || p2["port"] != 21002 {
+		t.Fatalf("unexpected GZ Tunnel Local client proxy: %+v", p2)
 	}
 }

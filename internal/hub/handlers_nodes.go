@@ -507,6 +507,10 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "端口必须在 1-65535 之间")
 		return
 	}
+	if conflict, err := s.store.HasRelayPortConflict(nodeID, req.Port, 0); err == nil && conflict {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("端口 %d 已被该节点上的中转规则占用", req.Port))
+		return
+	}
 	if err := mihomogen.ValidateExtraYAML(req.Settings.ExtraServerYAML); err != nil {
 		writeError(w, http.StatusBadRequest, "服务端高级 YAML 无效: "+err.Error())
 		return
@@ -600,6 +604,10 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Port < 1 || req.Port > 65535 {
 		writeError(w, http.StatusBadRequest, "端口必须在 1-65535 之间")
+		return
+	}
+	if conflict, err := s.store.HasRelayPortConflict(existing.NodeID, req.Port, 0); err == nil && conflict {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("端口 %d 已被该节点上的中转规则占用", req.Port))
 		return
 	}
 	if err := mihomogen.ValidateExtraYAML(req.Settings.ExtraServerYAML); err != nil {
@@ -782,11 +790,15 @@ func (s *Server) handleDeleteInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "inbound not found")
 		return
 	}
+	var affected []int64
+	if _, g, err := s.ws.BuildServerGenOptions(); err == nil && g != nil {
+		affected = append(affected, g.ReferrersByNode[existing.NodeID]...)
+	}
 	if err := s.store.DeleteInbound(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.ws.PushConfigToNodes([]int64{existing.NodeID})
+	s.ws.PushConfigToNodes(append([]int64{existing.NodeID}, affected...))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 

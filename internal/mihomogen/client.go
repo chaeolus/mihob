@@ -34,6 +34,20 @@ func RenderUserSubscriptionWithEndpoints(
 	templateYAML string,
 	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
 ) (string, error) {
+	return RenderUserSubscriptionFull(user, nodes, nil, nil, certs, templateYAML, resolvedEndpoints)
+}
+
+// RenderUserSubscriptionFull generates the final Mihomo client YAML for a user,
+// expanding dynamically resolved optimal endpoints and active L4 tunnel relays.
+func RenderUserSubscriptionFull(
+	user *model.User,
+	nodes []NodeWithInbounds,
+	allNodes []model.Node,
+	relays []model.Relay,
+	certs map[int64]*model.Certificate,
+	templateYAML string,
+	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
+) (string, error) {
 	proxies := make([]map[string]any, 0)
 	proxyNames := make([]string, 0)
 	nameCount := map[string]int{}
@@ -44,6 +58,23 @@ func RenderUserSubscriptionWithEndpoints(
 			return fmt.Sprintf("%s #%d", base, nameCount[base])
 		}
 		return base
+	}
+
+	nodeByID := make(map[int64]*model.Node, len(allNodes)+len(nodes))
+	for i := range nodes {
+		nodeByID[nodes[i].Node.ID] = &nodes[i].Node
+	}
+	for i := range allNodes {
+		nodeByID[allNodes[i].ID] = &allNodes[i]
+	}
+
+	relaysByTarget := make(map[int64][]model.Relay)
+	for i := range relays {
+		r := relays[i]
+		if !r.Enabled || r.TargetInboundID == nil {
+			continue
+		}
+		relaysByTarget[*r.TargetInboundID] = append(relaysByTarget[*r.TargetInboundID], r)
 	}
 
 	for _, nw := range nodes {
@@ -74,34 +105,81 @@ func RenderUserSubscriptionWithEndpoints(
 				}
 			}
 
-			if eps := resolvedEndpoints[in.ID]; len(eps) > 0 {
-				for idx, ep := range eps {
-					inCopy := in
-					inCopy.Settings.ClientServer = ep.Host
-					if ep.Port > 0 {
-						inCopy.Settings.ClientPort = ep.Port
+			hasClientEndpointOverride := strings.TrimSpace(in.Settings.ClientServer) != "" || len(in.Settings.ClientEndpointAPIs) > 0
+			if !in.Settings.RelayOnly && (!IsLoopbackListen(in.Listen) || hasClientEndpointOverride) {
+				if eps := resolvedEndpoints[in.ID]; len(eps) > 0 {
+					for idx, ep := range eps {
+						inCopy := in
+						inCopy.Settings.ClientServer = ep.Host
+						if ep.Port > 0 {
+							inCopy.Settings.ClientPort = ep.Port
+						}
+						candidate := baseName
+						if strings.TrimSpace(ep.Label) != "" {
+							candidate = fmt.Sprintf("%s · %s", baseName, strings.TrimSpace(ep.Label))
+						} else if len(eps) > 1 {
+							candidate = fmt.Sprintf("%s · %d", baseName, idx+1)
+						}
+						finalName := uniqueName(candidate)
+						p := buildClientProxy(finalName, &nw.Node, &inCopy, user, certs)
+						if p != nil {
+							proxies = append(proxies, p)
+							proxyNames = append(proxyNames, finalName)
+						}
 					}
-					candidate := baseName
-					if strings.TrimSpace(ep.Label) != "" {
-						candidate = fmt.Sprintf("%s · %s", baseName, strings.TrimSpace(ep.Label))
-					} else if len(eps) > 1 {
-						candidate = fmt.Sprintf("%s · %d", baseName, idx+1)
-					}
-					finalName := uniqueName(candidate)
-					p := buildClientProxy(finalName, &nw.Node, &inCopy, user, certs)
+				} else {
+					displayName := uniqueName(baseName)
+					p := buildClientProxy(displayName, &nw.Node, &in, user, certs)
 					if p != nil {
 						proxies = append(proxies, p)
-						proxyNames = append(proxyNames, finalName)
+						proxyNames = append(proxyNames, displayName)
 					}
 				}
-				continue
 			}
 
-			displayName := uniqueName(baseName)
-			p := buildClientProxy(displayName, &nw.Node, &in, user, certs)
-			if p != nil {
-				proxies = append(proxies, p)
-				proxyNames = append(proxyNames, displayName)
+			for _, r := range relaysByTarget[in.ID] {
+				entryNode := nodeByID[r.EntryNodeID]
+				if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
+					continue
+				}
+				if entryNode.ID == nw.Node.ID {
+					continue
+				}
+				if r.ExitNodeID != nil {
+					exitNode := nodeByID[*r.ExitNodeID]
+					if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
+						continue
+					}
+				}
+				if IsLoopbackListen(in.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != nw.Node.ID) {
+					continue
+				}
+				candidate := strings.TrimSpace(r.Name)
+				if candidate == "" {
+					candidate = fmt.Sprintf("%s → %s", entryNode.Name, baseName)
+				}
+				finalName := uniqueName(candidate)
+
+				// Clear CDN/endpoint overrides and multi-port ranges so landing node TLS/cert
+				// fingerprint and Reality parameters stay intact over the L4 tunnel.
+				inClean := in
+				inClean.Settings.ClientServer = ""
+				inClean.Settings.ClientPort = 0
+				inClean.Settings.ClientTLS = false
+				inClean.Settings.ClientEndpointAPIs = nil
+				inClean.Settings.HopPorts = ""
+				inClean.Settings.PortRange = ""
+				inClean.Settings.MieruPortRange = ""
+
+				p := buildClientProxy(finalName, &nw.Node, &inClean, user, certs)
+				if p != nil {
+					p["server"] = nonEmpty(strings.TrimSpace(r.ShareHost), entryNode.Host)
+					p["port"] = r.EntryPort
+					delete(p, "ports")
+					delete(p, "port-range")
+					proxies = append(proxies, p)
+					proxyNames = append(proxyNames, finalName)
+				}
 			}
 		}
 	}

@@ -36,6 +36,7 @@ const RESERVED_SUB_SEGMENTS = new Set([
   "healthz",
   "login",
   "nodes",
+  "relays",
   "certificates",
   "users",
   "templates",

@@ -2,6 +2,7 @@ package model
 
 import (
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -150,6 +151,7 @@ type InboundSettings struct {
 	ClientPort         int                    `json:"client_port,omitempty"`
 	ClientTLS          bool                   `json:"client_tls,omitempty"`
 	ClientEndpointAPIs []ClientEndpointSource `json:"client_endpoint_apis,omitempty"`
+	RelayOnly          bool                   `json:"relay_only,omitempty"`
 
 	// Security: "none" | "tls" | "reality"
 	Security            string   `json:"security,omitempty"`
@@ -620,4 +622,44 @@ type NotificationLog struct {
 	Status      string    `json:"status"` // success | failed
 	Error       string    `json:"error"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+type Relay struct {
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	Enabled         bool      `json:"enabled"`
+	EntryNodeID     int64     `json:"entry_node_id"`
+	EntryListen     string    `json:"entry_listen"`
+	EntryPort       int       `json:"entry_port"`
+	ShareHost       string    `json:"share_host"`
+	Network         string    `json:"network"` // "tcp,udp" | "tcp" | "udp"
+	TargetInboundID *int64    `json:"target_inbound_id"`
+	TargetAddr      string    `json:"target_addr"`
+	ExitNodeID      *int64    `json:"exit_node_id"`
+	ExitInboundID   *int64    `json:"exit_inbound_id"`
+	SortOrder       int       `json:"sort_order"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+func NormalizeRelayNetwork(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "tcp":
+		return "tcp"
+	case "udp":
+		return "udp"
+	default:
+		return "tcp,udp"
+	}
+}
+
+func RelayNetworkSlice(raw string) []string {
+	switch NormalizeRelayNetwork(raw) {
+	case "tcp":
+		return []string{"tcp"}
+	case "udp":
+		return []string{"udp"}
+	default:
+		return []string{"tcp", "udp"}
+	}
 }

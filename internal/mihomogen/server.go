@@ -46,6 +46,7 @@ func GenerateServerConfig(
 
 	listeners := make([]map[string]any, 0, len(inbounds))
 	usedCerts := map[int64]*model.Certificate{}
+	var relayProxies []any
 
 	if node.Enabled && !node.IsQuotaExceeded() {
 		for _, in := range inbounds {
@@ -73,6 +74,44 @@ func GenerateServerConfig(
 				if cert != nil {
 					usedCerts[cert.ID] = cert
 				}
+			}
+		}
+
+		if opts != nil && len(opts.AllRelays) > 0 {
+			for i := range opts.AllRelays {
+				r := &opts.AllRelays[i]
+				if !r.Enabled || r.EntryNodeID != node.ID {
+					continue
+				}
+				targetAddr, exitNode, exitInbound, ok := ResolveRelayRuntime(r, opts.AllNodes, opts.AllInbounds)
+				if !ok {
+					continue
+				}
+				proxyName := "DIRECT"
+				if exitNode != nil && exitInbound != nil {
+					if opts.RelayUser == nil {
+						continue
+					}
+					p := buildClientProxy(RelayProxyName(r.ID), exitNode, exitInbound, opts.RelayUser, certs)
+					if p == nil {
+						continue
+					}
+					relayProxies = append(relayProxies, p)
+					proxyName = RelayProxyName(r.ID)
+				}
+				listen := strings.TrimSpace(r.EntryListen)
+				if listen == "" {
+					listen = "0.0.0.0"
+				}
+				listeners = append(listeners, map[string]any{
+					"name":    RelayListenerName(r.ID),
+					"type":    "tunnel",
+					"listen":  listen,
+					"port":    r.EntryPort,
+					"network": model.RelayNetworkSlice(r.Network),
+					"target":  targetAddr,
+					"proxy":   proxyName,
+				})
 			}
 		}
 	}
@@ -104,6 +143,9 @@ func GenerateServerConfig(
 	}
 	if err := ExpandServerProxyRefs(node, cfg, certs, opts); err != nil {
 		return nil, err
+	}
+	if len(relayProxies) > 0 {
+		mergeProxiesByName(cfg, relayProxies)
 	}
 	for k := range serverTopProtectedKeys {
 		delete(cfg, k)

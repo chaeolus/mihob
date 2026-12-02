@@ -633,6 +633,7 @@ var reservedFirstSegments = map[string]bool{
 	"healthz":       true,
 	"login":         true,
 	"nodes":         true,
+	"relays":        true,
 	"certificates":  true,
 	"users":         true,
 	"templates":     true,
@@ -736,6 +737,30 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	status := computeUserStatus(u, now)
 
 	allNodes, _ := s.store.ListNodes()
+	nodeByID := make(map[int64]*model.Node, len(allNodes))
+	for i := range allNodes {
+		nodeByID[allNodes[i].ID] = &allNodes[i]
+	}
+	allRelays, _ := s.store.ListRelays()
+	activeRelayInbound := make(map[int64]bool)
+	for i := range allRelays {
+		rel := &allRelays[i]
+		if !rel.Enabled || rel.TargetInboundID == nil {
+			continue
+		}
+		entry := nodeByID[rel.EntryNodeID]
+		if entry == nil || !entry.Enabled || entry.IsQuotaExceeded() {
+			continue
+		}
+		if rel.ExitNodeID != nil {
+			exit := nodeByID[*rel.ExitNodeID]
+			if exit == nil || !exit.Enabled || exit.IsQuotaExceeded() {
+				continue
+			}
+		}
+		activeRelayInbound[*rel.TargetInboundID] = true
+	}
+
 	nodesOut := make([]model.PublicSubNode, 0, len(allNodes))
 	for i := range allNodes {
 		n := &allNodes[i]
@@ -748,6 +773,10 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 		for j := range ins {
 			inb := &ins[j]
 			if !inb.Enabled || !u.AccessPolicy.MatchInbound(inb) || protoSeen[inb.Protocol] {
+				continue
+			}
+			hasClientEndpointOverride := strings.TrimSpace(inb.Settings.ClientServer) != "" || len(inb.Settings.ClientEndpointAPIs) > 0
+			if (inb.Settings.RelayOnly || (mihomogen.IsLoopbackListen(inb.Listen) && !hasClientEndpointOverride)) && !activeRelayInbound[inb.ID] {
 				continue
 			}
 			protoSeen[inb.Protocol] = true
@@ -894,8 +923,9 @@ func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (
 			Inbounds: filtered,
 		})
 	}
+	allRelays, _ := s.store.ListRelays()
 	resolved := s.endpoints.ResolveForInbounds(context.Background(), nodesWithInbounds)
-	rendered, err := mihomogen.RenderUserSubscriptionWithEndpoints(u, nodesWithInbounds, certsMap, templateYAML, resolved)
+	rendered, err := mihomogen.RenderUserSubscriptionFull(u, nodesWithInbounds, allNodes, allRelays, certsMap, templateYAML, resolved)
 	if err != nil {
 		return "", err
 	}

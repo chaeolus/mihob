@@ -180,6 +180,7 @@ export interface InboundSettings {
   client_port?: number
   client_tls?: boolean
   client_endpoint_apis?: ClientEndpointSource[]
+  relay_only?: boolean
   // Security
   security?: "none" | "tls" | "reality"
   allow_insecure?: boolean
@@ -286,6 +287,40 @@ export interface Inbound {
   settings: InboundSettings
   created_at: string
   updated_at: string
+}
+
+export type RelayNetwork = "tcp,udp" | "tcp" | "udp"
+
+export interface Relay {
+  id: number
+  name: string
+  enabled: boolean
+  entry_node_id: number
+  entry_listen: string
+  entry_port: number
+  share_host: string
+  network: RelayNetwork
+  target_inbound_id: number | null
+  target_addr: string
+  exit_node_id: number | null
+  exit_inbound_id: number | null
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RelayInput {
+  name: string
+  enabled: boolean
+  entry_node_id: number
+  entry_listen: string
+  entry_port: number
+  share_host: string
+  network: RelayNetwork
+  target_inbound_id: number | null
+  target_addr: string
+  exit_node_id: number | null
+  exit_inbound_id: number | null
 }
 
 export interface Certificate {

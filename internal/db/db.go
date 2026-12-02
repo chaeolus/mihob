@@ -272,7 +272,32 @@ CREATE TABLE IF NOT EXISTS rule_sets (
 	updated_at DATETIME NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS relays (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	entry_node_id INTEGER NOT NULL,
+	entry_listen TEXT NOT NULL DEFAULT '0.0.0.0',
+	entry_port INTEGER NOT NULL,
+	share_host TEXT NOT NULL DEFAULT '',
+	network TEXT NOT NULL DEFAULT 'tcp,udp',
+	target_inbound_id INTEGER,
+	target_addr TEXT NOT NULL DEFAULT '',
+	exit_node_id INTEGER,
+	exit_inbound_id INTEGER,
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL,
+	UNIQUE(entry_node_id, entry_port),
+	FOREIGN KEY(entry_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+	FOREIGN KEY(target_inbound_id) REFERENCES inbounds(id) ON DELETE CASCADE,
+	FOREIGN KEY(exit_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+	FOREIGN KEY(exit_inbound_id) REFERENCES inbounds(id) ON DELETE SET NULL
+);
+
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
+CREATE INDEX IF NOT EXISTS idx_relays_entry_node ON relays(entry_node_id);
+CREATE INDEX IF NOT EXISTS idx_relays_target_inbound ON relays(target_inbound_id);
 CREATE INDEX IF NOT EXISTS idx_traffic_hourly_bucket ON traffic_hourly(bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_hourly_bucket ON traffic_user_hourly(bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_bucket ON traffic_user_node_hourly(bucket);
