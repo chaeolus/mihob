@@ -338,10 +338,11 @@ func (s *Store) QueryNodeTrafficByRange(rangeKey string, limit int) ([]model.Nod
 	}
 	since, _, _ := rangeSinceBucket(rangeKey, time.Now().UTC())
 	rows, err := s.db.Query(
-		`SELECT t.node_id, COALESCE(n.name, '#' || t.node_id), COALESCE(n.region, ''),
+		`SELECT t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
 		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
 		 FROM traffic_hourly t
 		 LEFT JOIN nodes n ON n.id = t.node_id
+		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
 		 WHERE t.bucket >= ? AND t.node_id > 0
 		 GROUP BY t.node_id
 		 HAVING (up_sum + down_sum) > 0
@@ -357,7 +358,7 @@ func (s *Store) QueryNodeTrafficByRange(rangeKey string, limit int) ([]model.Nod
 	out := []model.NodeTrafficStat{}
 	for rows.Next() {
 		var item model.NodeTrafficStat
-		if err := rows.Scan(&item.NodeID, &item.NodeName, &item.Region, &item.Upload, &item.Download); err != nil {
+		if err := rows.Scan(&item.NodeID, &item.NodeName, &item.Upload, &item.Download); err != nil {
 			return nil, err
 		}
 		item.Total = item.Upload + item.Download
@@ -502,8 +503,8 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 	} else {
 		tableName = "traffic_hourly"
 		idCol = "node_id"
-		joinSQL = "LEFT JOIN nodes n ON n.id = t.node_id"
-		nameExpr = "COALESCE(n.name, '#' || t.node_id)"
+		joinSQL = "LEFT JOIN nodes n ON n.id = t.node_id LEFT JOIN deleted_nodes dn ON dn.id = t.node_id"
+		nameExpr = "COALESCE(n.name, dn.name, '#' || t.node_id)"
 	}
 
 	conds := []string{fmt.Sprintf("t.%s > 0", idCol)}
@@ -610,7 +611,10 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 			if kind == "user" {
 				_ = s.db.QueryRow(`SELECT username FROM users WHERE id = ?`, id).Scan(&name)
 			} else {
-				_ = s.db.QueryRow(`SELECT name FROM nodes WHERE id = ?`, id).Scan(&name)
+				_ = s.db.QueryRow(
+					`SELECT COALESCE((SELECT name FROM nodes WHERE id = ?), (SELECT name FROM deleted_nodes WHERE id = ?), '')`,
+					id, id,
+				).Scan(&name)
 			}
 			if name == "" {
 				continue
@@ -745,20 +749,20 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 
 	if userID > 0 || nodeID > 0 {
 		var (
-			fixedCol   string
-			fixedVal   int64
-			splitCol   string
-			joinSQL    string
-			nameExpr   string
-			lookupSQL  string
+			fixedCol  string
+			fixedVal  int64
+			splitCol  string
+			joinSQL   string
+			nameExpr  string
+			lookupSQL string
 		)
 		if userID > 0 {
 			fixedCol = "user_id"
 			fixedVal = userID
 			splitCol = "node_id"
-			joinSQL = "LEFT JOIN nodes n ON n.id = t.node_id"
-			nameExpr = "COALESCE(n.name, '#' || t.node_id)"
-			lookupSQL = "SELECT name FROM nodes WHERE id = ?"
+			joinSQL = "LEFT JOIN nodes n ON n.id = t.node_id LEFT JOIN deleted_nodes dn ON dn.id = t.node_id"
+			nameExpr = "COALESCE(n.name, dn.name, '#' || t.node_id)"
+			lookupSQL = "SELECT COALESCE((SELECT name FROM nodes WHERE id = ?), (SELECT name FROM deleted_nodes WHERE id = ?), '')"
 		} else {
 			fixedCol = "node_id"
 			fixedVal = nodeID
@@ -837,7 +841,11 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 					continue
 				}
 				var name string
-				_ = s.db.QueryRow(lookupSQL, id).Scan(&name)
+				if userID > 0 {
+					_ = s.db.QueryRow(lookupSQL, id, id).Scan(&name)
+				} else {
+					_ = s.db.QueryRow(lookupSQL, id).Scan(&name)
+				}
 				if name == "" {
 					continue
 				}
@@ -854,11 +862,12 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 		query := fmt.Sprintf(
 			`SELECT t.user_id, t.node_id,
 			        COALESCE(u.username, '#' || t.user_id),
-			        COALESCE(n.name, '#' || t.node_id),
+			        COALESCE(n.name, dn.name, '#' || t.node_id),
 			        %s AS bkt, SUM(t.upload), SUM(t.download)
 			 FROM traffic_user_node_hourly t
 			 LEFT JOIN users u ON u.id = t.user_id
 			 LEFT JOIN nodes n ON n.id = t.node_id
+			 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
 			 WHERE %s
 			 GROUP BY t.user_id, t.node_id, bkt
 			 ORDER BY bkt ASC`,

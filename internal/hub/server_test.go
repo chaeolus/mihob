@@ -102,7 +102,6 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	resp, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
 		"name":               "Japan-01",
 		"host":               "jp.example.com",
-		"region":             "JP",
 		"tags":               []string{"IEPL", "VIP"},
 		"traffic_limit":      100 * 1024 * 1024 * 1024,
 		"traffic_multiplier": 1.0,
@@ -180,14 +179,13 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("install commands failed: %d %s", resp.StatusCode, string(raw))
 	}
 
-	// 6. Create user authorized via region + tag + regex + protocol rule (matches VLESS + HY2 only)
+	// 6. Create user authorized via tag + regex + protocol rule (matches VLESS + HY2 only)
 	resp, raw = doJSON(http.MethodPost, "/api/users", tok, map[string]any{
 		"username":      "alice",
 		"traffic_limit": 50 * 1024 * 1024 * 1024,
 		"access_policy": map[string]any{
 			"node_mode":         "rule",
 			"node_match":        "all",
-			"node_regions":      []string{"JP"},
 			"node_tags":         []string{"VIP"},
 			"node_name_regex":   "^Japan-\\d+$",
 			"inbound_mode":      "rule",
@@ -399,7 +397,6 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	resp, raw = doJSON(http.MethodPut, fmt.Sprintf("/api/nodes/%d", node.ID), tok, map[string]any{
 		"name":               node.Name,
 		"host":               node.Host,
-		"region":             node.Region,
 		"tags":               node.Tags,
 		"enabled":            true,
 		"traffic_limit":      node.TrafficLimit,
@@ -457,7 +454,6 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	resp, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
 		"name":               "US-Unlock",
 		"host":               "us-unlock.example.com",
-		"region":             "US",
 		"traffic_multiplier": 1.0,
 		"reset_day":          1,
 	})
@@ -789,11 +785,11 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("toggle relay failed: %d %s", resp.StatusCode, string(raw))
 	}
 	resp, _ = doJSON(http.MethodPut, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, map[string]any{
-		"name":        "SH-Ext",
-		"enabled":     true,
+		"name":          "SH-Ext",
+		"enabled":       true,
 		"entry_node_id": entryNode.ID,
-		"entry_port":  25003,
-		"target_addr": "8.8.8.8:443",
+		"entry_port":    25003,
+		"target_addr":   "8.8.8.8:443",
 	})
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("update relay failed: %d", resp.StatusCode)

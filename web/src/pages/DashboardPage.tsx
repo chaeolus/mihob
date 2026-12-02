@@ -129,7 +129,6 @@ export function DashboardPage() {
           id: item.node_id,
           name: item.node_name.length > 12 ? `${item.node_name.slice(0, 12)}…` : item.node_name,
           fullName: item.node_name,
-          region: item.region,
           upload: item.upload,
           download: item.download,
           total: item.total,

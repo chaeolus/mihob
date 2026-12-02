@@ -64,7 +64,6 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name              string                    `json:"name"`
 		Host              string                    `json:"host"`
-		Region            string                    `json:"region"`
 		Tags              []string                  `json:"tags"`
 		Enabled           *bool                     `json:"enabled"`
 		TrafficLimit      int64                     `json:"traffic_limit"`
@@ -119,7 +118,6 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	node := &model.Node{
 		Name:              strings.TrimSpace(req.Name),
 		Host:              strings.TrimSpace(req.Host),
-		Region:            strings.TrimSpace(req.Region),
 		Tags:              model.NormalizeTags(req.Tags),
 		Enabled:           enabled,
 		TrafficLimit:      req.TrafficLimit,
@@ -156,7 +154,6 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Name              string                    `json:"name"`
 		Host              string                    `json:"host"`
-		Region            string                    `json:"region"`
 		Tags              []string                  `json:"tags"`
 		Enabled           *bool                     `json:"enabled"`
 		TrafficLimit      int64                     `json:"traffic_limit"`
@@ -210,7 +207,6 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	if strings.TrimSpace(req.Host) != "" {
 		existing.Host = strings.TrimSpace(req.Host)
 	}
-	existing.Region = strings.TrimSpace(req.Region)
 	if req.Tags != nil {
 		existing.Tags = model.NormalizeTags(req.Tags)
 	}

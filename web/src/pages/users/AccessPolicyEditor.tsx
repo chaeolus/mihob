@@ -98,14 +98,6 @@ export function AccessPolicyEditor({
     onChange({ ...value, ...partial })
   }
 
-  const regionSuggestions = useMemo(() => {
-    const set = new Set<string>()
-    for (const n of nodes) {
-      if (n.region?.trim()) set.add(n.region.trim())
-    }
-    return Array.from(set)
-  }, [nodes])
-
   const nodeTagSuggestions = useMemo(() => {
     const set = new Set<string>()
     for (const n of nodes) {
@@ -155,10 +147,7 @@ export function AccessPolicyEditor({
   const inboundRegexError = validateRegex(value.inbound_name_regex ?? "")
 
   const nodeRuleEmpty =
-    value.node_mode === "rule" &&
-    !value.node_regions?.length &&
-    !value.node_tags?.length &&
-    !value.node_name_regex?.trim()
+    value.node_mode === "rule" && !value.node_tags?.length && !value.node_name_regex?.trim()
 
   const inboundRuleEmpty =
     value.inbound_mode === "rule" &&
@@ -209,16 +198,6 @@ export function AccessPolicyEditor({
                 onChange={(next) => patch({ node_match: next })}
                 labelAll={t("users.form.matchAll")}
                 labelAny={t("users.form.matchAny")}
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">{t("users.form.nodeRegions")}</Label>
-              <TagInput
-                value={value.node_regions ?? []}
-                onChange={(next) => patch({ node_regions: next })}
-                suggestions={regionSuggestions}
-                placeholder={t("users.form.nodeRegionsPlaceholder")}
               />
             </div>
 
@@ -303,14 +282,6 @@ export function AccessPolicyEditor({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate font-medium text-foreground">{n.name}</span>
-                          {n.region && (
-                            <Badge
-                              variant="secondary"
-                              className="px-1 py-0 text-[10px] font-normal"
-                            >
-                              {n.region}
-                            </Badge>
-                          )}
                         </div>
                         <div className="truncate text-[11px] text-muted-foreground">
                           {t("users.form.nodeInboundCount", {
@@ -505,14 +476,6 @@ export function AccessPolicyEditor({
                       <div key={n.id} className="space-y-1.5">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                           <span>{n.name}</span>
-                          {n.region && (
-                            <Badge
-                              variant="secondary"
-                              className="px-1 py-0 text-[10px] font-normal"
-                            >
-                              {n.region}
-                            </Badge>
-                          )}
                         </div>
                         {ins.length === 0 ? (
                           <p className="pl-1 text-[11px] text-muted-foreground">
@@ -676,11 +639,6 @@ export function AccessPolicyEditor({
                   >
                     <div className="flex items-center gap-1.5">
                       <span className="font-medium text-foreground">{node.name}</span>
-                      {node.region && (
-                        <Badge variant="secondary" className="px-1 py-0 text-[10px] font-normal">
-                          {node.region}
-                        </Badge>
-                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1">
                       {inbounds.length === 0 ? (

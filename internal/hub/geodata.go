@@ -348,8 +348,9 @@ func isGitHubTokenHost(u *url.URL) bool {
 // ParseGeoDatTags extracts all tag names and entry counts from a V2Ray/MetaCubeX geosite.dat or geoip.dat
 // protobuf wire stream with zero external dependencies.
 // Schema:
-//   GeoSiteList / GeoIPList: repeated Entry entry = 1;
-//   Entry: string country_code = 1; repeated Domain/CIDR items = 2;
+//
+//	GeoSiteList / GeoIPList: repeated Entry entry = 1;
+//	Entry: string country_code = 1; repeated Domain/CIDR items = 2;
 func ParseGeoDatTags(data []byte, lowercase bool) ([]model.GeoTagItem, error) {
 	if len(data) == 0 {
 		return nil, errors.New("empty geodata payload")

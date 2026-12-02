@@ -94,4 +94,44 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 	if deleted != 1 {
 		t.Fatalf("expected 1 deleted row from traffic_user_node_hourly, got %d", deleted)
 	}
+
+	// Verify deleted node preserves its original name across historical traffic queries
+	if err := store.RecordTrafficHourly(n1.ID, 300, 700); err != nil {
+		t.Fatalf("record node hourly: %v", err)
+	}
+	if err := store.DeleteNode(n1.ID); err != nil {
+		t.Fatalf("delete n1: %v", err)
+	}
+
+	nodeStats, err := store.QueryNodeTrafficByRange("24h", 10)
+	if err != nil {
+		t.Fatalf("query node traffic by range: %v", err)
+	}
+	if len(nodeStats) != 1 || nodeStats[0].NodeName != "JP-01" || nodeStats[0].Total != 1000 {
+		t.Fatalf("expected deleted node name JP-01 in nodeStats, got %+v", nodeStats)
+	}
+
+	nodeSeries, err := store.QueryNodeTrafficSeries("24h", buckets, []int64{n1.ID}, 5)
+	if err != nil {
+		t.Fatalf("query node series after delete: %v", err)
+	}
+	if len(nodeSeries) != 1 || nodeSeries[0].Name != "JP-01" {
+		t.Fatalf("expected deleted node name JP-01 in nodeSeries, got %+v", nodeSeries)
+	}
+
+	byNodeAfterDelete, err := store.QueryUserNodeTrafficSeries("24h", buckets, u1.ID, 0, nil, 5)
+	if err != nil {
+		t.Fatalf("query user->node series after delete: %v", err)
+	}
+	if len(byNodeAfterDelete) != 2 || byNodeAfterDelete[0].Name != "JP-01" {
+		t.Fatalf("expected deleted node name JP-01 in user->node series, got %+v", byNodeAfterDelete)
+	}
+
+	allPairsAfterDelete, err := store.QueryUserNodeTrafficSeries("24h", buckets, 0, 0, nil, 2)
+	if err != nil {
+		t.Fatalf("query all pairs after delete: %v", err)
+	}
+	if len(allPairsAfterDelete) != 3 || allPairsAfterDelete[0].Name != "bob · JP-01" {
+		t.Fatalf("expected deleted node name preserved in allPairs, got %+v", allPairsAfterDelete)
+	}
 }

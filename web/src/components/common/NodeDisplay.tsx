@@ -59,11 +59,6 @@ export function NodeIdentity({
         )}
       />
       <span className="truncate text-sm font-medium text-foreground">{node.name}</span>
-      {node.region && (
-        <Badge variant="secondary" className="px-1.5 py-0 text-[11px] font-normal">
-          {node.region}
-        </Badge>
-      )}
       {visibleTags.map((tag) => (
         <Badge
           key={tag}

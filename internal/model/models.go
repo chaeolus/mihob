@@ -80,7 +80,6 @@ type Node struct {
 	ID                int64              `json:"id"`
 	Name              string             `json:"name"`
 	Host              string             `json:"host"`
-	Region            string             `json:"region"`
 	Tags              []string           `json:"tags"`
 	Token             string             `json:"token"`
 	Enabled           bool               `json:"enabled"`
@@ -162,11 +161,11 @@ type InboundSettings struct {
 	CertFingerprintMode string   `json:"cert_fingerprint_mode,omitempty"` // "" | "auto" | "pin" | "custom" | "off"
 	CertFingerprint     string   `json:"cert_fingerprint,omitempty"`
 	ClientFingerprint   string   `json:"client_fingerprint,omitempty"`
-	ECHKey            string   `json:"ech_key,omitempty"`
-	ECHEnable         bool     `json:"ech_enable,omitempty"`
-	ECHConfig         string   `json:"ech_config,omitempty"`
-	ClientAuthType    string   `json:"client_auth_type,omitempty"`
-	ClientAuthCert    string   `json:"client_auth_cert,omitempty"`
+	ECHKey              string   `json:"ech_key,omitempty"`
+	ECHEnable           bool     `json:"ech_enable,omitempty"`
+	ECHConfig           string   `json:"ech_config,omitempty"`
+	ClientAuthType      string   `json:"client_auth_type,omitempty"`
+	ClientAuthCert      string   `json:"client_auth_cert,omitempty"`
 
 	// Common listener overrides
 	PortRange     string `json:"port_range,omitempty"`
@@ -382,7 +381,6 @@ type EntityTrafficSeries struct {
 type NodeTrafficStat struct {
 	NodeID   int64  `json:"node_id"`
 	NodeName string `json:"node_name"`
-	Region   string `json:"region"`
 	Upload   int64  `json:"upload"`
 	Download int64  `json:"download"`
 	Total    int64  `json:"total"`
@@ -496,7 +494,6 @@ type PublicThemeResponse struct {
 
 type PublicSubNode struct {
 	Name      string   `json:"name"`
-	Region    string   `json:"region"`
 	Online    bool     `json:"online"`
 	Protocols []string `json:"protocols"`
 }

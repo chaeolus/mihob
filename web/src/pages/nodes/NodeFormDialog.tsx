@@ -47,7 +47,6 @@ import { ServerConfigPreviewCard } from "./ServerConfigPreviewCard"
 type NodeFormValues = {
   name: string
   host: string
-  region?: string
   tags: string[]
   traffic_limit_gb: number
   traffic_used_gb?: number
@@ -144,7 +143,6 @@ export function NodeFormDialog({
       z.object({
         name: z.string().trim().min(1, t("nodes.form.validation.nameRequired")),
         host: z.string().trim().min(1, t("nodes.form.validation.hostRequired")),
-        region: z.string().trim().optional(),
         tags: z.array(z.string()),
         traffic_limit_gb: z.coerce.number().min(0, t("nodes.form.validation.trafficMin")),
         traffic_used_gb: z.coerce
@@ -177,7 +175,6 @@ export function NodeFormDialog({
     defaultValues: {
       name: "",
       host: "",
-      region: "",
       tags: [],
       traffic_limit_gb: 0,
       traffic_used_gb: 0,
@@ -211,7 +208,6 @@ export function NodeFormDialog({
         form.reset({
           name: node.name,
           host: node.host,
-          region: node.region || "",
           tags: node.tags ?? [],
           traffic_limit_gb: bytesToGB(node.traffic_limit),
           traffic_used_gb: bytesToGB(node.traffic_used),
@@ -234,7 +230,6 @@ export function NodeFormDialog({
         form.reset({
           name: "",
           host: "",
-          region: "",
           tags: [],
           traffic_limit_gb: 0,
           traffic_used_gb: 0,
@@ -262,7 +257,6 @@ export function NodeFormDialog({
       const payload: Record<string, unknown> = {
         name: values.name,
         host: values.host,
-        region: values.region || "",
         tags: values.tags ?? [],
         traffic_limit: gbToBytes(values.traffic_limit_gb),
         traffic_multiplier: values.traffic_multiplier,
@@ -322,7 +316,7 @@ export function NodeFormDialog({
   })
 
   const handleInvalid = (errors: Record<string, unknown>) => {
-    if (errors.name || errors.host || errors.region || errors.remark) {
+    if (errors.name || errors.host || errors.remark) {
       setActiveTab("basic")
     } else if (
       errors.traffic_limit_gb ||
@@ -380,34 +374,19 @@ export function NodeFormDialog({
 
               <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
                 <TabsContent value="basic" keepMounted className="mt-0 space-y-4">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <FormField
-                      control={form.control}
-                      name="name"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t("nodes.form.name")}</FormLabel>
-                          <FormControl>
-                            <Input placeholder={t("nodes.form.namePlaceholder")} {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                    <FormField
-                      control={form.control}
-                      name="region"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t("nodes.form.region")}</FormLabel>
-                          <FormControl>
-                            <Input placeholder={t("nodes.form.regionPlaceholder")} {...field} />
-                          </FormControl>
-                          <FormMessage />
-                        </FormItem>
-                      )}
-                    />
-                  </div>
+                  <FormField
+                    control={form.control}
+                    name="name"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("nodes.form.name")}</FormLabel>
+                        <FormControl>
+                          <Input placeholder={t("nodes.form.namePlaceholder")} {...field} />
+                        </FormControl>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
 
                   <FormField
                     control={form.control}

@@ -326,7 +326,7 @@ func TestPerInboundUserAccessFiltering(t *testing.T) {
 		t.Fatalf("reality keypair: %v", err)
 	}
 	node := &model.Node{
-		ID: 1, Name: "HK-IEPL-01", Host: "hk.example.com", Region: "HK",
+		ID: 1, Name: "HK-IEPL-01", Host: "hk.example.com",
 		Tags: []string{"IEPL", "VIP"}, Enabled: true,
 	}
 	inbounds := []model.Inbound{
@@ -357,7 +357,7 @@ func TestPerInboundUserAccessFiltering(t *testing.T) {
 		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32), Enabled: true,
 		AccessPolicy: model.AccessPolicy{
 			NodeMode:         model.AccessModeRule,
-			NodeRegions:      []string{"HK"},
+			NodeTags:         []string{"IEPL"},
 			InboundMode:      model.AccessModeRule,
 			InboundProtocols: []string{model.ProtoVLESS},
 		},

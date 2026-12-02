@@ -57,6 +57,7 @@ pnpm build        # Runs `tsc -b && vite build` -> outputs to web/dist
 
 ### Backend (repo root)
 ```bash
+gofmt -l .
 go vet ./...
 go test -v ./...
 go build -trimpath -ldflags="-s -w" -o bin/mihob ./cmd/mihob   # (bin/mihob.exe on Windows)
@@ -122,4 +123,4 @@ Before finishing any task that touches code:
 3. **Frontend typecheck & build**:
    Run `pnpm build` in `web/` and confirm zero TypeScript errors and zero Vite chunk size warnings.
 4. **Backend checks**:
-   Run `go vet ./...` and `go test ./...` at the repository root.
+   Run `gofmt -l .` (must return empty), `go vet ./...`, and `go test ./...` at the repository root.

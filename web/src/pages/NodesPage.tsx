@@ -247,7 +247,6 @@ export function NodesPage() {
     return (
       n.name.toLowerCase().includes(q) ||
       n.host.toLowerCase().includes(q) ||
-      n.region.toLowerCase().includes(q) ||
       (n.tags ?? []).some((tag) => tag.toLowerCase().includes(q))
     )
   })

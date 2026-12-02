@@ -107,7 +107,6 @@ export interface Node {
   id: number
   name: string
   host: string
-  region: string
   tags: string[]
   token: string
   enabled: boolean
@@ -349,7 +348,6 @@ export type MatchMode = "all" | "any"
 export interface AccessPolicy {
   node_mode: AccessMode
   node_match?: MatchMode
-  node_regions?: string[]
   node_tags?: string[]
   node_name_regex?: string
   node_ids?: number[]
@@ -429,7 +427,6 @@ export interface DashboardTrafficSeriesResponse {
 export interface NodeTrafficStat {
   node_id: number
   node_name: string
-  region: string
   upload: number
   download: number
   total: number
@@ -626,7 +623,6 @@ export interface PublicThemeResponse {
 
 export interface PublicSubNode {
   name: string
-  region: string
   online: boolean
   protocols: string[]
 }

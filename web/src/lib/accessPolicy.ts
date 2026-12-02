@@ -3,7 +3,6 @@ import type { AccessPolicy, Inbound, Node, Protocol } from "./types"
 export const DEFAULT_ACCESS_POLICY: AccessPolicy = {
   node_mode: "all",
   node_match: "all",
-  node_regions: [],
   node_tags: [],
   node_name_regex: "",
   node_ids: [],
@@ -21,7 +20,6 @@ export function normalizeAccessPolicy(p?: Partial<AccessPolicy> | null): AccessP
   return {
     node_mode: p?.node_mode || "all",
     node_match: p?.node_match === "any" ? "any" : "all",
-    node_regions: p?.node_regions ? [...p.node_regions] : [],
     node_tags: p?.node_tags ? [...p.node_tags] : [],
     node_name_regex: p?.node_name_regex ?? "",
     node_ids: p?.node_ids ? [...p.node_ids] : [],
@@ -87,9 +85,6 @@ export function matchNode(policy: AccessPolicy, node: Node): boolean {
       return Boolean(policy.node_ids?.includes(node.id))
     case "rule": {
       const conds: boolean[] = []
-      if (policy.node_regions?.length) {
-        conds.push(containsFold(policy.node_regions, node.region))
-      }
       if (policy.node_tags?.length) {
         conds.push(anyTagOverlap(policy.node_tags, node.tags))
       }

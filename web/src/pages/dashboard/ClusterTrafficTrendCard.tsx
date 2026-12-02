@@ -268,7 +268,7 @@ export function ClusterTrafficTrendCard({
       .map((n) => ({
         id: n.id,
         name: n.name,
-        sub: n.region || "",
+        sub: "",
         traffic: trafficMap.get(n.id) ?? 0,
       }))
       .sort((a, b) => b.traffic - a.traffic || a.name.localeCompare(b.name))

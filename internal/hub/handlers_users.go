@@ -788,7 +788,6 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 		rt := s.ws.GetRuntime(n.ID)
 		nodesOut = append(nodesOut, model.PublicSubNode{
 			Name:      n.Name,
-			Region:    n.Region,
 			Online:    rt.Online,
 			Protocols: protos,
 		})

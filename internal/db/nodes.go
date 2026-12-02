@@ -17,7 +17,7 @@ func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 	var serverTmplID, serverIPv6 sql.NullInt64
 	var lastReset, expireAt, lastSeen sql.NullTime
 	err := row.Scan(
-		&n.ID, &n.Name, &n.Host, &n.Region, &tagsJSON, &n.Token, &enabled,
+		&n.ID, &n.Name, &n.Host, &tagsJSON, &n.Token, &enabled,
 		&n.TrafficLimit, &n.TrafficUsed, &n.UploadUsed, &n.DownloadUsed,
 		&n.TrafficMultiplier, &n.ResetDay, &lastReset, &expireAt, &n.BillingCycle, &n.Remark,
 		&serverTmplID, &n.ServerLogLevel, &serverIPv6, &outboundJSON, &n.ExtraServerYAML,
@@ -65,7 +65,7 @@ func nullBoolToSQL(b *bool) any {
 }
 
 const nodeSelectSQL = `
-SELECT n.id, n.name, n.host, n.region, n.tags, n.token, n.enabled,
+SELECT n.id, n.name, n.host, n.tags, n.token, n.enabled,
        n.traffic_limit, n.traffic_used, n.upload_used, n.download_used,
        n.traffic_multiplier, n.reset_day, n.last_reset_at, n.expire_at, n.billing_cycle, n.remark,
        n.server_template_id, n.server_log_level, n.server_ipv6, n.outbound_config, n.extra_server_yaml,
@@ -130,9 +130,9 @@ func (s *Store) CreateNode(n *model.Node) error {
 	n.OutboundConfig.Normalize()
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	res, err := s.db.Exec(
-		`INSERT INTO nodes(name, host, region, tags, token, enabled, traffic_limit, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
-		n.Name, n.Host, n.Region, string(tagsJSON), n.Token, boolToInt(n.Enabled),
+		`INSERT INTO nodes(name, host, tags, token, enabled, traffic_limit, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+		n.Name, n.Host, string(tagsJSON), n.Token, boolToInt(n.Enabled),
 		n.TrafficLimit, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, now,
 	)
@@ -159,8 +159,8 @@ func (s *Store) UpdateNode(n *model.Node) error {
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	now := time.Now().UTC()
 	_, err := s.db.Exec(
-		`UPDATE nodes SET name=?, host=?, region=?, tags=?, enabled=?, traffic_limit=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
-		n.Name, n.Host, n.Region, string(tagsJSON), boolToInt(n.Enabled),
+		`UPDATE nodes SET name=?, host=?, tags=?, enabled=?, traffic_limit=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
+		n.Name, n.Host, string(tagsJSON), boolToInt(n.Enabled),
 		n.TrafficLimit, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, n.ID,
 	)
@@ -205,8 +205,20 @@ func (s *Store) SetNodeTraffic(id, trafficUsed int64) error {
 }
 
 func (s *Store) DeleteNode(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM nodes WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(
+		`INSERT OR REPLACE INTO deleted_nodes(id, name) SELECT id, name FROM nodes WHERE id = ?`, id,
+	); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM nodes WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ResetNodeTraffic(id int64) error {

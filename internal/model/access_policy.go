@@ -17,12 +17,11 @@ const (
 )
 
 // AccessPolicy defines two-layer orthogonal authorization for a user:
-// 1) Node scope (all / rule by region+tags+regex / manual node IDs)
+// 1) Node scope (all / rule by tags+regex / manual node IDs)
 // 2) Inbound/protocol scope within matched nodes (all / rule by protocol+tags+regex / manual inbound IDs)
 type AccessPolicy struct {
 	NodeMode       string   `json:"node_mode"`
 	NodeMatch      string   `json:"node_match,omitempty"`
-	NodeRegions    []string `json:"node_regions,omitempty"`
 	NodeTags       []string `json:"node_tags,omitempty"`
 	NodeNameRegex  string   `json:"node_name_regex,omitempty"`
 	NodeIDs        []int64  `json:"node_ids,omitempty"`
@@ -101,7 +100,6 @@ func (p *AccessPolicy) Normalize() {
 	if p.NodeMatch != MatchModeAny {
 		p.NodeMatch = MatchModeAll
 	}
-	p.NodeRegions = normalizeStrings(p.NodeRegions)
 	p.NodeTags = normalizeStrings(p.NodeTags)
 	p.NodeNameRegex = strings.TrimSpace(p.NodeNameRegex)
 	p.NodeIDs = normalizeIDs(p.NodeIDs)
@@ -246,9 +244,6 @@ func (p AccessPolicy) MatchNode(node *Node) bool {
 		return containsInt64(p.NodeIDs, node.ID)
 	case AccessModeRule:
 		var conds []bool
-		if len(p.NodeRegions) > 0 {
-			conds = append(conds, containsFold(p.NodeRegions, node.Region))
-		}
 		if len(p.NodeTags) > 0 {
 			conds = append(conds, anyTagOverlap(p.NodeTags, node.Tags))
 		}

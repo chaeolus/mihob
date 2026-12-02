@@ -19,20 +19,20 @@ import (
 )
 
 const (
-	DefaultAPIBase        = "https://api.cloudflareclient.com/v0a4471"
-	cfUserAgent           = "WARP for Android"
-	cfClientVersion       = "a-6.81-4616"
-	defaultHTTPTimeout    = 20 * time.Second
-	errorBodyMaxByte      = 256
-	DefaultServer         = "engage.cloudflareclient.com"
-	DefaultPort           = 2408
-	DefaultPublicKey      = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
-	DefaultMTU            = 1280
-	DefaultMASQUEServer   = "162.159.198.1"
-	DefaultMASQUEPort     = 443
-	DefaultMASQUESNI      = "consumer-masque.cloudflareclient.com"
-	DefaultZeroTrustSNI   = "zt-masque.cloudflareclient.com"
-	DefaultMASQUEMTU      = 1280
+	DefaultAPIBase      = "https://api.cloudflareclient.com/v0a4471"
+	cfUserAgent         = "WARP for Android"
+	cfClientVersion     = "a-6.81-4616"
+	defaultHTTPTimeout  = 20 * time.Second
+	errorBodyMaxByte    = 256
+	DefaultServer       = "engage.cloudflareclient.com"
+	DefaultPort         = 2408
+	DefaultPublicKey    = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
+	DefaultMTU          = 1280
+	DefaultMASQUEServer = "162.159.198.1"
+	DefaultMASQUEPort   = 443
+	DefaultMASQUESNI    = "consumer-masque.cloudflareclient.com"
+	DefaultZeroTrustSNI = "zt-masque.cloudflareclient.com"
+	DefaultMASQUEMTU    = 1280
 )
 
 var ErrInvalidProtocol = errors.New("unsupported WARP protocol")
