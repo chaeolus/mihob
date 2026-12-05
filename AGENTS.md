@@ -24,8 +24,9 @@ internal/
   db/                   SQLite schema, migrations, maintenance, CRUD for nodes/inbounds/users/certs/templates/settings
   hub/                  HTTP API, Agent WebSocket manager, scheduler, public subscription endpoints
   mihomogen/            Server `listeners:` config generator & client template renderer
-  model/                Shared domain structs & JSON tags
+  model/                Shared domain structs & JSON tags (`TrafficQuota`, `RelayPool`, `RelayRoute`, etc.)
   protocol/             Hub <-> Agent WebSocket wire messages
+  relay/                Consolidated relay planner, validation, pool attribution, and lifecycle ticker
 web/
   embed.go              `//go:embed all:dist` packaging for the Hub binary
   src/
@@ -35,7 +36,7 @@ web/
     features/mihomo/    Mihomo protocol registry (`registry.ts`) & modular security/transport form sections
     lib/                `api.ts` (fetch client + query keys), `auth.tsx`, `theme.tsx`, `i18n.ts`, `types.ts`
     locales/            `zh-CN.json` and `en-US.json` (must always have identical key trees)
-    pages/              Route-level lazy pages + feature subdialogs (`nodes/`, `users/`, `certificates/`, `settings/`)
+    pages/              Route-level lazy pages + feature subdialogs (`nodes/`, `relays/`, `users/`, `certificates/`, `settings/`)
 deploy/                 `Dockerfile.hub`, `Dockerfile.agent`, and `docker-compose.*.yml`
 .github/workflows/      `ci.yml` and `release.yml` (triggered on `v*` tags)
 ```
