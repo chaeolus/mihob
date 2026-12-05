@@ -3,6 +3,7 @@ package mihomogen
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -68,10 +69,11 @@ func RenderUserSubscriptionFull(
 		nodeByID[allNodes[i].ID] = &allNodes[i]
 	}
 
+	now := time.Now().UTC()
 	relaysByTarget := make(map[int64][]model.Relay)
 	for i := range relays {
 		r := relays[i]
-		if !r.Enabled || r.TargetInboundID == nil {
+		if !r.IsActive(now) || r.TargetInboundID == nil {
 			continue
 		}
 		relaysByTarget[*r.TargetInboundID] = append(relaysByTarget[*r.TargetInboundID], r)
@@ -138,25 +140,44 @@ func RenderUserSubscriptionFull(
 			}
 
 			for _, r := range relaysByTarget[in.ID] {
-				entryNode := nodeByID[r.EntryNodeID]
-				if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
-					continue
-				}
-				if entryNode.ID == nw.Node.ID {
-					continue
-				}
-				if r.ExitNodeID != nil {
-					exitNode := nodeByID[*r.ExitNodeID]
-					if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
+				var entryHostDefault string
+				var entryName string
+				if r.IsExternal() {
+					if IsLoopbackListen(in.Listen) {
 						continue
 					}
+					entryHostDefault = strings.TrimSpace(r.EntryHost)
+					if entryHostDefault == "" || r.EntryPort <= 0 {
+						continue
+					}
+					entryName = entryHostDefault
+				} else {
+					if r.EntryNodeID == nil {
+						continue
+					}
+					entryNode := nodeByID[*r.EntryNodeID]
+					if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
+						continue
+					}
+					if entryNode.ID == nw.Node.ID {
+						continue
+					}
+					if r.ExitNodeID != nil {
+						exitNode := nodeByID[*r.ExitNodeID]
+						if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
+							continue
+						}
+					}
+					if IsLoopbackListen(in.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != nw.Node.ID) {
+						continue
+					}
+					entryHostDefault = entryNode.Host
+					entryName = entryNode.Name
 				}
-				if IsLoopbackListen(in.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != nw.Node.ID) {
-					continue
-				}
+
 				candidate := strings.TrimSpace(r.Name)
 				if candidate == "" {
-					candidate = fmt.Sprintf("%s → %s", entryNode.Name, baseName)
+					candidate = fmt.Sprintf("%s → %s", entryName, baseName)
 				}
 				finalName := uniqueName(candidate)
 
@@ -173,7 +194,7 @@ func RenderUserSubscriptionFull(
 
 				p := buildClientProxy(finalName, &nw.Node, &inClean, user, certs)
 				if p != nil {
-					p["server"] = nonEmpty(strings.TrimSpace(r.ShareHost), entryNode.Host)
+					p["server"] = nonEmpty(strings.TrimSpace(r.ShareHost), entryHostDefault)
 					p["port"] = r.EntryPort
 					delete(p, "ports")
 					delete(p, "port-range")

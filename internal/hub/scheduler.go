@@ -23,18 +23,20 @@ type Scheduler struct {
 	notify        *notify.Service
 	retentionDays func() int
 
-	// Tracks which users were last known active so expiration triggers exactly one push+kick.
-	knownActive map[int64]bool
+	// Tracks which users / external relays were last known active so expiration triggers one push+kick.
+	knownActive      map[int64]bool
+	knownRelayActive map[int64]bool
 }
 
 func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifySvc *notify.Service) *Scheduler {
 	return &Scheduler{
-		store:         store,
-		ws:            ws,
-		acme:          acmeMgr,
-		notify:        notifySvc,
-		retentionDays: trafficRetentionDays,
-		knownActive:   make(map[int64]bool),
+		store:            store,
+		ws:               ws,
+		acme:             acmeMgr,
+		notify:           notifySvc,
+		retentionDays:    trafficRetentionDays,
+		knownActive:      make(map[int64]bool),
+		knownRelayActive: make(map[int64]bool),
 	}
 }
 
@@ -140,6 +142,38 @@ func (s *Scheduler) tickExpirationAndResets() {
 					_ = s.ws.PushConfigToNode(n.ID)
 				}
 			}
+		}
+	}
+
+	// 2b. Check monthly reset and expiration for external relays
+	if relays, err := s.store.ListRelays(); err == nil {
+		for i := range relays {
+			rel := relays[i]
+			if !rel.IsExternal() {
+				continue
+			}
+			var targetNodeID int64
+			if rel.TargetInboundID != nil {
+				if inb, iErr := s.store.GetInbound(*rel.TargetInboundID); iErr == nil {
+					targetNodeID = inb.NodeID
+				}
+			}
+			if shouldResetNodeTraffic(rel.ResetDay, rel.LastResetAt, now, loc) {
+				wasExceeded := rel.IsQuotaExceeded()
+				if err := s.store.ResetRelayTraffic(rel.ID); err == nil {
+					log.Printf("[scheduler] monthly reset traffic for external relay #%d (%s)", rel.ID, rel.Name)
+					rel.TrafficUsed = 0
+					if wasExceeded && targetNodeID > 0 {
+						_ = s.ws.PushConfigToNode(targetNodeID)
+					}
+				}
+			}
+			active := rel.IsActive(now)
+			if prev, exists := s.knownRelayActive[rel.ID]; exists && prev && !active && targetNodeID > 0 {
+				log.Printf("[scheduler] external relay #%d (%s) became inactive, syncing landing node #%d", rel.ID, rel.Name, targetNodeID)
+				_ = s.ws.PushConfigToNode(targetNodeID)
+			}
+			s.knownRelayActive[rel.ID] = active
 		}
 	}
 

@@ -370,11 +370,75 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 	var kickIdentifiers []string
 	affectedNodes := map[int64]struct{}{}
 
-	inboundProtoByName := map[string]string{}
-	if len(report.Users) > 0 {
-		if ins, err := m.store.ListInboundsByNode(nodeID); err == nil {
-			for _, inb := range ins {
-				inboundProtoByName[inb.Name] = inb.Protocol
+	inboundByName := map[string]*model.Inbound{}
+	if ins, err := m.store.ListInboundsByNode(nodeID); err == nil {
+		for i := range ins {
+			inboundByName[ins[i].Name] = &ins[i]
+		}
+	}
+
+	// Build active external relay lookup per target inbound
+	now := time.Now().UTC()
+	externalRelaysByInbound := map[int64][]*model.Relay{}
+	if allRelays, err := m.store.ListRelays(); err == nil {
+		for i := range allRelays {
+			r := &allRelays[i]
+			if r.IsExternal() && r.IsActive(now) && r.TargetInboundID != nil {
+				externalRelaysByInbound[*r.TargetInboundID] = append(externalRelaysByInbound[*r.TargetInboundID], r)
+			}
+		}
+	}
+
+	// Aggregate per-inbound traffic (use explicit Inbounds deltas when provided; fallback to summing Users)
+	inboundTraffic := make([]protocol.InboundTrafficDelta, 0, len(report.Inbounds))
+	if len(report.Inbounds) > 0 {
+		inboundTraffic = report.Inbounds
+	} else if len(report.Users) > 0 {
+		byName := map[string][2]int64{}
+		for _, uDelta := range report.Users {
+			if uDelta.InboundName == "" || uDelta.InboundUser == model.RelayUsername {
+				continue
+			}
+			cur := byName[uDelta.InboundName]
+			cur[0] += uDelta.Upload
+			cur[1] += uDelta.Download
+			byName[uDelta.InboundName] = cur
+		}
+		for name, v := range byName {
+			inboundTraffic = append(inboundTraffic, protocol.InboundTrafficDelta{
+				InboundName: name,
+				Upload:      v[0],
+				Download:    v[1],
+			})
+		}
+	}
+
+	// Map inbound name -> effective user multiplier override (from uniquely bound external relay)
+	inboundMultiplierOverride := map[string]float64{}
+	for _, inDelta := range inboundTraffic {
+		if inDelta.InboundName == "" || (inDelta.Upload <= 0 && inDelta.Download <= 0) {
+			continue
+		}
+		inb := inboundByName[inDelta.InboundName]
+		if inb == nil {
+			continue
+		}
+		_ = m.store.AddInboundTraffic(inb.ID, inDelta.Upload, inDelta.Download)
+		extList := externalRelaysByInbound[inb.ID]
+		if len(extList) == 1 {
+			rel := extList[0]
+			if rel.TrafficMultiplier > 0 {
+				inboundMultiplierOverride[inDelta.InboundName] = rel.TrafficMultiplier
+			}
+			relUp, relDown, relUsedDelta := computeExternalRelayTrafficDelta(rel, inDelta.Upload, inDelta.Download)
+			if relUp > 0 || relDown > 0 || relUsedDelta > 0 {
+				wasExceeded := rel.IsQuotaExceeded()
+				_ = m.store.AddRelayTraffic(rel.ID, relUp, relDown, relUsedDelta)
+				rel.TrafficUsed += relUsedDelta
+				if !wasExceeded && rel.IsQuotaExceeded() {
+					log.Printf("[quota] external relay #%d (%s) reached traffic limit, syncing landing node #%d", rel.ID, rel.Name, nodeID)
+					affectedNodes[nodeID] = struct{}{}
+				}
 			}
 		}
 	}
@@ -386,23 +450,27 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		if uDelta.InboundUser == model.RelayUsername {
 			continue
 		}
-		if proto := inboundProtoByName[uDelta.InboundName]; proto != "" {
-			_ = m.store.RecordProtocolTrafficHourly(proto, uDelta.Upload, uDelta.Download)
+		if inb := inboundByName[uDelta.InboundName]; inb != nil && inb.Protocol != "" {
+			_ = m.store.RecordProtocolTrafficHourly(inb.Protocol, uDelta.Upload, uDelta.Download)
 		}
 		user, err := m.store.GetUserByIdentifier(uDelta.InboundUser)
 		if err != nil {
 			continue
 		}
-		wasActive := user.IsActive(time.Now().UTC())
-		scaledUp := int64(math.Round(float64(uDelta.Upload) * mult))
-		scaledDown := int64(math.Round(float64(uDelta.Download) * mult))
+		effectiveMult := mult
+		if override, ok := inboundMultiplierOverride[uDelta.InboundName]; ok && override > 0 {
+			effectiveMult = override
+		}
+		wasActive := user.IsActive(now)
+		scaledUp := int64(math.Round(float64(uDelta.Upload) * effectiveMult))
+		scaledDown := int64(math.Round(float64(uDelta.Download) * effectiveMult))
 		_ = m.store.AddUserTraffic(user.ID, scaledUp, scaledDown)
 		_ = m.store.RecordUserTrafficHourly(user.ID, scaledUp, scaledDown)
 		_ = m.store.RecordUserNodeTrafficHourly(user.ID, nodeID, scaledUp, scaledDown)
 
 		// Re-check quota immediately
 		user.TrafficUsed += scaledUp + scaledDown
-		if wasActive && !user.IsActive(time.Now().UTC()) {
+		if wasActive && !user.IsActive(now) {
 			kickIdentifiers = append(kickIdentifiers, user.Username, user.UUID)
 			if m.notify != nil && user.TrafficLimit > 0 && user.TrafficUsed >= user.TrafficLimit {
 				m.notify.NotifyUserExhausted(user)
@@ -717,6 +785,16 @@ func computeNodeTrafficDelta(node *model.Node, report *protocol.TrafficReportPay
 		return leg, leg, 2 * leg
 	}
 	return rawUp, rawDown, rawUp + rawDown
+}
+
+func computeExternalRelayTrafficDelta(r *model.Relay, rawUp, rawDown int64) (up, down, usedDelta int64) {
+	up0 := max(rawUp, 0)
+	down0 := max(rawDown, 0)
+	if r != nil && model.NormalizeTrafficBillingMode(r.TrafficBillingMode) == model.TrafficBillingBidirectional {
+		leg := up0 + down0
+		return leg, leg, 2 * leg
+	}
+	return up0, down0, up0 + down0
 }
 
 func (m *WSManager) RegisterWARPOnNode(ctx context.Context, nodeID int64, protocolName, license, jwt string) (*warp.Result, error) {

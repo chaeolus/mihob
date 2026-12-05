@@ -308,8 +308,9 @@ func scanInbound(row interface{ Scan(...any) error }) (*model.Inbound, error) {
 	var settingsJSON string
 	err := row.Scan(
 		&in.ID, &in.NodeID, &in.Name, &in.Tag, &tagsJSON, &in.Protocol,
-		&in.Listen, &in.Port, &certID, &enabled, &settingsJSON,
-		&in.CreatedAt, &in.UpdatedAt,
+		&in.Listen, &in.Port, &certID, &enabled,
+		&in.TrafficUsed, &in.UploadUsed, &in.DownloadUsed,
+		&settingsJSON, &in.CreatedAt, &in.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
@@ -325,7 +326,7 @@ func scanInbound(row interface{ Scan(...any) error }) (*model.Inbound, error) {
 	return &in, nil
 }
 
-const inboundSelectCols = `id, node_id, name, tag, tags, protocol, listen, port, cert_id, enabled, settings, created_at, updated_at`
+const inboundSelectCols = `id, node_id, name, tag, tags, protocol, listen, port, cert_id, enabled, traffic_used, upload_used, download_used, settings, created_at, updated_at`
 
 func (s *Store) ListAllInbounds() ([]model.Inbound, error) {
 	rows, err := s.db.Query(
@@ -431,6 +432,17 @@ func (s *Store) UpdateInbound(in *model.Inbound) error {
 
 func (s *Store) DeleteInbound(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM inbounds WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) AddInboundTraffic(id, up, down int64) error {
+	if id <= 0 || (up <= 0 && down <= 0) {
+		return nil
+	}
+	_, err := s.db.Exec(
+		`UPDATE inbounds SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
+		up, down, up+down, time.Now().UTC(), id,
+	)
 	return err
 }
 

@@ -140,6 +140,9 @@ CREATE TABLE IF NOT EXISTS inbounds (
 	port INTEGER NOT NULL,
 	cert_id INTEGER,
 	enabled INTEGER NOT NULL DEFAULT 1,
+	traffic_used INTEGER NOT NULL DEFAULT 0,
+	upload_used INTEGER NOT NULL DEFAULT 0,
+	download_used INTEGER NOT NULL DEFAULT 0,
 	settings TEXT NOT NULL DEFAULT '{}',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
@@ -284,7 +287,9 @@ CREATE TABLE IF NOT EXISTS relays (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
-	entry_node_id INTEGER NOT NULL,
+	entry_type TEXT NOT NULL DEFAULT 'managed',
+	entry_node_id INTEGER,
+	entry_host TEXT NOT NULL DEFAULT '',
 	entry_listen TEXT NOT NULL DEFAULT '0.0.0.0',
 	entry_port INTEGER NOT NULL,
 	share_host TEXT NOT NULL DEFAULT '',
@@ -293,10 +298,20 @@ CREATE TABLE IF NOT EXISTS relays (
 	target_addr TEXT NOT NULL DEFAULT '',
 	exit_node_id INTEGER,
 	exit_inbound_id INTEGER,
+	traffic_limit INTEGER NOT NULL DEFAULT 0,
+	traffic_used INTEGER NOT NULL DEFAULT 0,
+	upload_used INTEGER NOT NULL DEFAULT 0,
+	download_used INTEGER NOT NULL DEFAULT 0,
+	traffic_billing_mode TEXT NOT NULL DEFAULT 'bidirectional',
+	traffic_multiplier REAL NOT NULL DEFAULT 0,
+	reset_day INTEGER NOT NULL DEFAULT 1,
+	last_reset_at DATETIME,
+	expire_at DATETIME,
+	billing_cycle TEXT NOT NULL DEFAULT '',
+	remark TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
-	UNIQUE(entry_node_id, entry_port),
 	FOREIGN KEY(entry_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
 	FOREIGN KEY(target_inbound_id) REFERENCES inbounds(id) ON DELETE CASCADE,
 	FOREIGN KEY(exit_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
@@ -371,8 +386,117 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 	if err := s.ensureColumn("nodes", "traffic_interface", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("inbounds", "traffic_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("inbounds", "upload_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("inbounds", "download_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.migrateRelaysTable(); err != nil {
+		return err
+	}
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS user_nodes`)
 	return s.seedDefaults()
+}
+
+func (s *Store) migrateRelaysTable() error {
+	rows, err := s.db.Query(`PRAGMA table_info(relays)`)
+	if err != nil {
+		return fmt.Errorf("pragma table_info(relays): %w", err)
+	}
+	hasEntryType := false
+	entryNodeNotNull := true
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "entry_type" {
+			hasEntryType = true
+		}
+		if name == "entry_node_id" {
+			entryNodeNotNull = notNull == 1
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	if !hasEntryType || entryNodeNotNull {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+
+		stmts := []string{
+			`CREATE TABLE relays_new (
+				id INTEGER PRIMARY KEY AUTOINCREMENT,
+				name TEXT NOT NULL DEFAULT '',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				entry_type TEXT NOT NULL DEFAULT 'managed',
+				entry_node_id INTEGER,
+				entry_host TEXT NOT NULL DEFAULT '',
+				entry_listen TEXT NOT NULL DEFAULT '0.0.0.0',
+				entry_port INTEGER NOT NULL,
+				share_host TEXT NOT NULL DEFAULT '',
+				network TEXT NOT NULL DEFAULT 'tcp,udp',
+				target_inbound_id INTEGER,
+				target_addr TEXT NOT NULL DEFAULT '',
+				exit_node_id INTEGER,
+				exit_inbound_id INTEGER,
+				traffic_limit INTEGER NOT NULL DEFAULT 0,
+				traffic_used INTEGER NOT NULL DEFAULT 0,
+				upload_used INTEGER NOT NULL DEFAULT 0,
+				download_used INTEGER NOT NULL DEFAULT 0,
+				traffic_billing_mode TEXT NOT NULL DEFAULT 'bidirectional',
+				traffic_multiplier REAL NOT NULL DEFAULT 0,
+				reset_day INTEGER NOT NULL DEFAULT 1,
+				last_reset_at DATETIME,
+				expire_at DATETIME,
+				billing_cycle TEXT NOT NULL DEFAULT '',
+				remark TEXT NOT NULL DEFAULT '',
+				sort_order INTEGER NOT NULL DEFAULT 0,
+				created_at DATETIME NOT NULL,
+				updated_at DATETIME NOT NULL,
+				FOREIGN KEY(entry_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+				FOREIGN KEY(target_inbound_id) REFERENCES inbounds(id) ON DELETE CASCADE,
+				FOREIGN KEY(exit_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+				FOREIGN KEY(exit_inbound_id) REFERENCES inbounds(id) ON DELETE SET NULL
+			)`,
+			`INSERT INTO relays_new(id, name, enabled, entry_type, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, sort_order, created_at, updated_at)
+			 SELECT id, name, enabled, 'managed', entry_node_id, '', entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, sort_order, created_at, updated_at FROM relays`,
+			`DROP TABLE relays`,
+			`ALTER TABLE relays_new RENAME TO relays`,
+			`CREATE INDEX IF NOT EXISTS idx_relays_entry_node ON relays(entry_node_id)`,
+			`CREATE INDEX IF NOT EXISTS idx_relays_target_inbound ON relays(target_inbound_id)`,
+		}
+		for _, stmt := range stmts {
+			if _, err := tx.Exec(stmt); err != nil {
+				return fmt.Errorf("migrate relays table: %w", err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+	}
+
+	if _, err := s.db.Exec(
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_relays_managed_entry_port ON relays(entry_node_id, entry_port) WHERE entry_node_id IS NOT NULL`,
+	); err != nil {
+		return fmt.Errorf("create relays unique index: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) ensureColumn(table, column, definition string) error {

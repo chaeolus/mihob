@@ -3,18 +3,23 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { zodResolver } from "@hookform/resolvers/zod"
+import { format } from "date-fns"
 import {
   AlertTriangle,
   ArrowRight,
   ChevronDown,
   ChevronRight,
+  CopyPlus,
   Dices,
+  Globe,
   Loader2,
   Lock,
+  Server,
   Waypoints,
 } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
+import { DatePickerWithPresets } from "@/components/common/DatePickerWithPresets"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -46,12 +51,15 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
+import { bytesToGB, gbToBytes } from "@/lib/format"
 import {
   PROTOCOL_LABELS,
   type Inbound,
   type Relay,
+  type RelayEntryType,
   type RelayInput,
   type RelayNetwork,
+  type TrafficBillingMode,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -63,13 +71,20 @@ function isLoopbackListen(listen?: string): boolean {
   return s === "127.0.0.1" || s === "::1" || s === "localhost"
 }
 
+function toLocalDateInput(iso: string | null): string {
+  if (!iso) return ""
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  return format(d, "yyyy-MM-dd")
+}
+
 function computeUsedPorts(
-  entryNodeIdStr: string,
+  nodeIdStr: string,
   allInbounds: Inbound[],
   allRelays: Relay[],
   excludeRelayId?: number
 ): Set<number> {
-  const nid = Number(entryNodeIdStr)
+  const nid = Number(nodeIdStr)
   const used = new Set<number>()
   if (!nid) return used
   for (const inb of allInbounds) {
@@ -95,7 +110,9 @@ function pickRandomFreePort(usedPorts: Set<number>): number {
 type RelayFormValues = {
   name: string
   enabled: boolean
+  entry_type: RelayEntryType
   entry_node_id: string
+  entry_host: string
   entry_listen: string
   entry_port: number
   share_host: string
@@ -106,6 +123,14 @@ type RelayFormValues = {
   target_addr: string
   exit_node_id: string
   exit_inbound_id: string
+  traffic_limit_gb: number
+  traffic_used_gb?: number
+  traffic_billing_mode: TrafficBillingMode
+  traffic_multiplier: number
+  reset_day: number
+  expire_date?: string
+  billing_cycle?: string
+  remark?: string
 }
 
 export function RelayFormDialog({
@@ -151,7 +176,9 @@ export function RelayFormDialog({
         .object({
           name: z.string().trim(),
           enabled: z.boolean(),
-          entry_node_id: z.string().min(1, t("relays.validation.entryNodeRequired")),
+          entry_type: z.enum(["managed", "external"]),
+          entry_node_id: z.string(),
+          entry_host: z.string().trim(),
           entry_listen: z.string().trim(),
           entry_port: z.coerce
             .number()
@@ -166,8 +193,40 @@ export function RelayFormDialog({
           target_addr: z.string().trim(),
           exit_node_id: z.string(),
           exit_inbound_id: z.string(),
+          traffic_limit_gb: z.coerce.number().min(0),
+          traffic_used_gb: z.coerce.number().min(0).optional(),
+          traffic_billing_mode: z.enum(["bidirectional", "unidirectional"]),
+          traffic_multiplier: z.coerce.number().min(0).max(100),
+          reset_day: z.coerce.number().int().min(1).max(31),
+          expire_date: z.string().optional(),
+          billing_cycle: z.string().optional(),
+          remark: z.string().trim().optional(),
         })
         .superRefine((val, ctx) => {
+          if (val.entry_type === "external") {
+            if (!val.entry_host) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["entry_host"],
+                message: t("relays.validation.entryHostRequired"),
+              })
+            }
+            if (!val.target_inbound_id) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["target_inbound_id"],
+                message: t("relays.validation.targetInboundRequired"),
+              })
+            }
+            return
+          }
+          if (!val.entry_node_id) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["entry_node_id"],
+              message: t("relays.validation.entryNodeRequired"),
+            })
+          }
           if (val.target_type === "inbound") {
             if (!val.target_inbound_id) {
               ctx.addIssue({
@@ -176,14 +235,12 @@ export function RelayFormDialog({
                 message: t("relays.validation.targetInboundRequired"),
               })
             }
-          } else {
-            if (!val.target_addr) {
-              ctx.addIssue({
-                code: z.ZodIssueCode.custom,
-                path: ["target_addr"],
-                message: t("relays.validation.targetAddrRequired"),
-              })
-            }
+          } else if (!val.target_addr) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["target_addr"],
+              message: t("relays.validation.targetAddrRequired"),
+            })
           }
         }),
     [t]
@@ -194,7 +251,9 @@ export function RelayFormDialog({
     defaultValues: {
       name: "",
       enabled: true,
+      entry_type: "managed",
       entry_node_id: "",
+      entry_host: "",
       entry_listen: "0.0.0.0",
       entry_port: 20001,
       share_host: "",
@@ -205,6 +264,14 @@ export function RelayFormDialog({
       target_addr: "",
       exit_node_id: "none",
       exit_inbound_id: "auto",
+      traffic_limit_gb: 0,
+      traffic_used_gb: 0,
+      traffic_billing_mode: "bidirectional",
+      traffic_multiplier: 0,
+      reset_day: 1,
+      expire_date: "",
+      billing_cycle: "none",
+      remark: "",
     },
   })
 
@@ -233,6 +300,7 @@ export function RelayFormDialog({
       const hasAdv =
         Boolean(relay.exit_node_id) ||
         Boolean(relay.share_host) ||
+        Boolean(relay.remark) ||
         (relay.entry_listen && relay.entry_listen !== "0.0.0.0") ||
         relay.network !== "tcp,udp"
       setAdvancedOpen(Boolean(hasAdv))
@@ -240,7 +308,9 @@ export function RelayFormDialog({
       form.reset({
         name: relay.name || "",
         enabled: relay.enabled,
-        entry_node_id: String(relay.entry_node_id),
+        entry_type: relay.entry_type || "managed",
+        entry_node_id: relay.entry_node_id ? String(relay.entry_node_id) : "",
+        entry_host: relay.entry_host || "",
         entry_listen: relay.entry_listen || "0.0.0.0",
         entry_port: relay.entry_port,
         share_host: relay.share_host || "",
@@ -251,6 +321,14 @@ export function RelayFormDialog({
         target_addr: relay.target_addr || "",
         exit_node_id: relay.exit_node_id ? String(relay.exit_node_id) : "none",
         exit_inbound_id: relay.exit_inbound_id ? String(relay.exit_inbound_id) : "auto",
+        traffic_limit_gb: bytesToGB(relay.traffic_limit || 0),
+        traffic_used_gb: bytesToGB(relay.traffic_used || 0),
+        traffic_billing_mode: relay.traffic_billing_mode || "bidirectional",
+        traffic_multiplier: relay.traffic_multiplier || 0,
+        reset_day: relay.reset_day || 1,
+        expire_date: toLocalDateInput(relay.expire_at),
+        billing_cycle: relay.billing_cycle || "none",
+        remark: relay.remark || "",
       })
       return
     }
@@ -264,7 +342,9 @@ export function RelayFormDialog({
       form.reset({
         name: "",
         enabled: true,
+        entry_type: "managed",
         entry_node_id: entryIdStr,
+        entry_host: "",
         entry_listen: "0.0.0.0",
         entry_port: pickRandomFreePort(computeUsedPorts(entryIdStr, allInbounds, allRelays)),
         share_host: "",
@@ -275,12 +355,20 @@ export function RelayFormDialog({
         target_addr: "",
         exit_node_id: isLoopback ? String(presetTarget.nodeId) : "none",
         exit_inbound_id: "auto",
+        traffic_limit_gb: 0,
+        traffic_used_gb: 0,
+        traffic_billing_mode: "bidirectional",
+        traffic_multiplier: 0,
+        reset_day: 1,
+        expire_date: "",
+        billing_cycle: "none",
+        remark: "",
       })
       return
     }
 
     const defaultEntry = nodes[0]
-    const defaultLanding = nodes.find((n) => n.id !== defaultEntry?.id)
+    const defaultLanding = nodes.find((n) => n.id !== defaultEntry?.id) ?? nodes[0]
     const defaultInbound = defaultLanding
       ? (allInbounds.find((i) => i.node_id === defaultLanding.id && i.enabled) ??
         allInbounds.find((i) => i.node_id === defaultLanding.id))
@@ -290,7 +378,9 @@ export function RelayFormDialog({
     form.reset({
       name: "",
       enabled: true,
+      entry_type: "managed",
       entry_node_id: entryIdStr,
+      entry_host: "",
       entry_listen: "0.0.0.0",
       entry_port: pickRandomFreePort(computeUsedPorts(entryIdStr, allInbounds, allRelays)),
       share_host: "",
@@ -301,6 +391,14 @@ export function RelayFormDialog({
       target_addr: "",
       exit_node_id: "none",
       exit_inbound_id: "auto",
+      traffic_limit_gb: 0,
+      traffic_used_gb: 0,
+      traffic_billing_mode: "bidirectional",
+      traffic_multiplier: 0,
+      reset_day: 1,
+      expire_date: "",
+      billing_cycle: "none",
+      remark: "",
     })
   }, [
     open,
@@ -314,7 +412,9 @@ export function RelayFormDialog({
     form,
   ])
 
+  const entryType = form.watch("entry_type")
   const entryNodeIdStr = form.watch("entry_node_id")
+  const entryHostVal = form.watch("entry_host")
   const entryPortVal = form.watch("entry_port")
   const shareHostVal = form.watch("share_host")
   const targetType = form.watch("target_type")
@@ -322,6 +422,8 @@ export function RelayFormDialog({
   const targetInboundIdStr = form.watch("target_inbound_id")
   const targetAddrVal = form.watch("target_addr")
   const exitNodeIdStr = form.watch("exit_node_id")
+
+  const isExternalEntry = entryType === "external"
 
   const entryNode = useMemo(
     () => nodes.find((n) => String(n.id) === entryNodeIdStr),
@@ -342,8 +444,8 @@ export function RelayFormDialog({
   )
 
   const landingCandidates = useMemo(
-    () => nodes.filter((n) => String(n.id) !== entryNodeIdStr),
-    [nodes, entryNodeIdStr]
+    () => (isExternalEntry ? nodes : nodes.filter((n) => String(n.id) !== entryNodeIdStr)),
+    [nodes, entryNodeIdStr, isExternalEntry]
   )
 
   const landingInbounds = useMemo(
@@ -360,50 +462,137 @@ export function RelayFormDialog({
   }, [allInbounds, exitNodeIdStr, targetType, targetInboundIdStr])
 
   const targetIsLoopback =
-    targetType === "inbound" && Boolean(targetInbound) && isLoopbackListen(targetInbound?.listen)
-  const needsLoopbackExitFix = targetIsLoopback && (!exitNode || exitNode.id !== landingNode?.id)
+    (isExternalEntry || targetType === "inbound") &&
+    Boolean(targetInbound) &&
+    isLoopbackListen(targetInbound?.listen)
+  const needsLoopbackExitFix =
+    !isExternalEntry && targetIsLoopback && (!exitNode || exitNode.id !== landingNode?.id)
+
+  const externalInboundConflictCount = useMemo(() => {
+    if (!isExternalEntry || !targetInbound) return 0
+    return allRelays.filter(
+      (r) =>
+        r.id !== relay?.id &&
+        r.entry_type === "external" &&
+        r.target_inbound_id === targetInbound.id
+    ).length
+  }, [isExternalEntry, targetInbound, allRelays, relay?.id])
+
+  const showDedicatedCloneHint =
+    isExternalEntry &&
+    Boolean(targetInbound) &&
+    Boolean(landingNode) &&
+    (targetIsLoopback || !targetInbound?.settings?.relay_only || externalInboundConflictCount > 0)
+
+  const cloneInboundMutation = useMutation({
+    mutationFn: async () => {
+      if (!landingNode || !targetInbound) {
+        throw new Error(t("relays.validation.targetInboundRequired"))
+      }
+      const usedPorts = computeUsedPorts(String(landingNode.id), allInbounds, allRelays)
+      const freePort = pickRandomFreePort(usedPorts)
+      const baseTag = targetInbound.tag?.trim() || PROTOCOL_LABELS[targetInbound.protocol]
+      const suffixName = `${targetInbound.name}-ext-${freePort}`
+      return api.createInbound(landingNode.id, {
+        name: suffixName,
+        tag: `${baseTag}-EXT`,
+        tags: targetInbound.tags ?? [],
+        protocol: targetInbound.protocol,
+        listen: "0.0.0.0",
+        port: freePort,
+        cert_id: targetInbound.cert_id,
+        enabled: true,
+        settings: {
+          ...targetInbound.settings,
+          relay_only: true,
+        },
+      })
+    },
+    onSuccess: (created) => {
+      qc.setQueryData<Inbound[]>(queryKeys.allInbounds, (prev) =>
+        prev ? [...prev, created] : [created]
+      )
+      qc.invalidateQueries({ queryKey: queryKeys.allInbounds })
+      qc.invalidateQueries({ queryKey: queryKeys.inbounds(created.node_id) })
+      form.setValue("target_inbound_id", String(created.id), { shouldValidate: true })
+      toast.success(t("relays.form.cloneSuccess", { name: created.name, port: created.port }))
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
 
   const autoPreviewName = useMemo(() => {
-    const entryName = entryNode?.name || t("relays.form.previewEntryPlaceholder")
-    if (targetType === "inbound") {
+    const entryLabel = isExternalEntry
+      ? entryHostVal.trim() || t("relays.form.previewExternalPlaceholder")
+      : entryNode?.name || t("relays.form.previewEntryPlaceholder")
+    if (isExternalEntry || targetType === "inbound") {
       if (landingNode && targetInbound) {
         const suffix = targetInbound.tag || PROTOCOL_LABELS[targetInbound.protocol]
-        return `${entryName} → ${landingNode.name} · ${suffix}`
+        return `${entryLabel} → ${landingNode.name} · ${suffix}`
       }
       return ""
     }
     if (targetAddrVal.trim()) {
-      return `${entryName} → ${targetAddrVal.trim()}`
+      return `${entryLabel} → ${targetAddrVal.trim()}`
     }
     return ""
-  }, [entryNode, landingNode, targetInbound, targetType, targetAddrVal, t])
+  }, [
+    isExternalEntry,
+    entryHostVal,
+    entryNode,
+    landingNode,
+    targetInbound,
+    targetType,
+    targetAddrVal,
+    t,
+  ])
 
   const mutation = useMutation({
     mutationFn: (values: RelayFormValues) => {
+      const ext = values.entry_type === "external"
+      let expire_at: string | null = null
+      if (ext && values.expire_date) {
+        expire_at = new Date(`${values.expire_date}T23:59:59`).toISOString()
+      }
       const payload: RelayInput = {
         name: values.name.trim(),
         enabled: values.enabled,
-        entry_node_id: Number(values.entry_node_id),
+        entry_type: values.entry_type,
+        entry_node_id: !ext && values.entry_node_id ? Number(values.entry_node_id) : null,
+        entry_host: ext ? values.entry_host.trim() : "",
         entry_listen: values.entry_listen.trim() || "0.0.0.0",
         entry_port: Number(values.entry_port),
         share_host: values.share_host.trim(),
         network: values.network,
         target_inbound_id:
-          values.target_type === "inbound" && values.target_inbound_id
+          (ext || values.target_type === "inbound") && values.target_inbound_id
             ? Number(values.target_inbound_id)
             : null,
-        target_addr: values.target_type === "external" ? values.target_addr.trim() : "",
+        target_addr: !ext && values.target_type === "external" ? values.target_addr.trim() : "",
         exit_node_id:
-          values.exit_node_id && values.exit_node_id !== "none"
+          !ext && values.exit_node_id && values.exit_node_id !== "none"
             ? Number(values.exit_node_id)
             : null,
         exit_inbound_id:
+          !ext &&
           values.exit_node_id &&
           values.exit_node_id !== "none" &&
           values.exit_inbound_id &&
           values.exit_inbound_id !== "auto"
             ? Number(values.exit_inbound_id)
             : null,
+        traffic_limit: ext ? gbToBytes(values.traffic_limit_gb) : 0,
+        traffic_billing_mode: ext ? values.traffic_billing_mode : "bidirectional",
+        traffic_multiplier: ext ? Number(values.traffic_multiplier || 0) : 0,
+        reset_day: ext ? Number(values.reset_day || 1) : 1,
+        expire_at,
+        billing_cycle:
+          ext && values.billing_cycle && values.billing_cycle !== "none"
+            ? values.billing_cycle
+            : "",
+        remark: values.remark?.trim() || "",
+      }
+      if (ext && isEdit && form.formState.dirtyFields.traffic_used_gb) {
+        payload.traffic_used = gbToBytes(values.traffic_used_gb ?? 0)
       }
       return isEdit && relay ? api.updateRelay(relay.id, payload) : api.createRelay(payload)
     },
@@ -434,23 +623,87 @@ export function RelayFormDialog({
             className="flex min-h-0 flex-1 flex-col"
           >
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
+              {/* Entry Mode Tabs: Managed Node vs External Commercial Relay */}
+              <FormField
+                control={form.control}
+                name="entry_type"
+                render={({ field }) => (
+                  <FormItem>
+                    <Tabs
+                      value={field.value}
+                      onValueChange={(v) => {
+                        const next = (v as RelayEntryType) || "managed"
+                        field.onChange(next)
+                        if (next === "external") {
+                          form.setValue("target_type", "inbound")
+                          form.setValue("exit_node_id", "none")
+                          if (!form.getValues("landing_node_id") && nodes[0]) {
+                            const nid = String(nodes[0].id)
+                            form.setValue("landing_node_id", nid)
+                            const first =
+                              allInbounds.find(
+                                (i) =>
+                                  String(i.node_id) === nid &&
+                                  i.enabled &&
+                                  !isLoopbackListen(i.listen)
+                              ) ?? allInbounds.find((i) => String(i.node_id) === nid)
+                            form.setValue("target_inbound_id", first ? String(first.id) : "")
+                          }
+                        }
+                      }}
+                    >
+                      <TabsList className="grid w-full grid-cols-2">
+                        <TabsTrigger value="managed" className="gap-1.5">
+                          <Server className="size-3.5" />
+                          {t("relays.form.entryTypeManaged")}
+                        </TabsTrigger>
+                        <TabsTrigger value="external" className="gap-1.5">
+                          <Globe className="size-3.5" />
+                          {t("relays.form.entryTypeExternal")}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                    <FormDescription>
+                      {isExternalEntry
+                        ? t("relays.form.entryTypeExternalDesc")
+                        : t("relays.form.entryTypeManagedDesc")}
+                    </FormDescription>
+                  </FormItem>
+                )}
+              />
+
               {/* Live route preview banner */}
               <div className="rounded-lg border border-border bg-muted/40 p-3">
                 <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] font-medium text-muted-foreground">
                   <span>{t("relays.form.routePreview")}</span>
                   <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                    {exitNode ? t("relays.modeTunnel") : t("relays.modeDirect")}
+                    {isExternalEntry
+                      ? t("relays.modeExternal")
+                      : exitNode
+                        ? t("relays.modeTunnel")
+                        : t("relays.modeDirect")}
                   </Badge>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 font-medium text-foreground">
-                    <span
-                      className={cn(
-                        "size-1.5 rounded-full",
-                        entryNode?.online ? "bg-success" : "bg-muted-foreground/40"
-                      )}
-                    />
-                    <span>{entryNode?.name || t("relays.form.previewEntryPlaceholder")}</span>
+                    {isExternalEntry ? (
+                      <>
+                        <Globe className="size-3 text-muted-foreground" />
+                        <span className="font-mono">
+                          {entryHostVal.trim() || t("relays.form.previewExternalPlaceholder")}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            entryNode?.online ? "bg-success" : "bg-muted-foreground/40"
+                          )}
+                        />
+                        <span>{entryNode?.name || t("relays.form.previewEntryPlaceholder")}</span>
+                      </>
+                    )}
                     <span className="font-mono text-muted-foreground tabular-nums">
                       :{entryPortVal || "?"}
                     </span>
@@ -458,7 +711,7 @@ export function RelayFormDialog({
 
                   <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
 
-                  {exitNode && (
+                  {!isExternalEntry && exitNode && (
                     <>
                       <span className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-foreground">
                         <Lock className="size-3 text-muted-foreground" />
@@ -469,14 +722,14 @@ export function RelayFormDialog({
                   )}
 
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2 py-1 font-medium text-foreground">
-                    {targetType === "inbound" ? (
+                    {isExternalEntry || targetType === "inbound" ? (
                       targetInbound && landingNode ? (
                         <>
                           <span>{landingNode.name}</span>
                           <span className="text-muted-foreground">·</span>
                           <span>{targetInbound.name}</span>
                           <span className="font-mono text-muted-foreground tabular-nums">
-                            {exitNode?.id === landingNode.id
+                            {!isExternalEntry && exitNode?.id === landingNode.id
                               ? `127.0.0.1:${targetInbound.port}`
                               : `:${targetInbound.port}`}
                           </span>
@@ -503,46 +756,66 @@ export function RelayFormDialog({
                 )}
               </div>
 
-              {/* Entry Node + Entry Port */}
+              {/* Entry Host/Node + Entry Port */}
               <div className="grid gap-3 sm:grid-cols-[1fr_170px]">
-                <FormField
-                  control={form.control}
-                  name="entry_node_id"
-                  render={({ field }) => (
-                    <FormItem>
-                      <FormLabel>{t("relays.form.entryNode")}</FormLabel>
-                      <Select
-                        value={field.value}
-                        onValueChange={(val) => {
-                          if (!val) return
-                          field.onChange(val)
-                          if (form.getValues("landing_node_id") === val) {
-                            form.setValue("landing_node_id", "")
-                            form.setValue("target_inbound_id", "")
-                          }
-                          if (form.getValues("exit_node_id") === val) {
-                            form.setValue("exit_node_id", "none")
-                            form.setValue("exit_inbound_id", "auto")
-                          }
-                        }}
-                      >
+                {isExternalEntry ? (
+                  <FormField
+                    control={form.control}
+                    name="entry_host"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("relays.form.entryHost")}</FormLabel>
                         <FormControl>
-                          <SelectTrigger className="w-full">
-                            <SelectValue placeholder={t("relays.form.selectNodePlaceholder")} />
-                          </SelectTrigger>
+                          <Input
+                            placeholder={t("relays.form.entryHostPlaceholder")}
+                            className="font-mono text-xs"
+                            {...field}
+                          />
                         </FormControl>
-                        <SelectContent>
-                          {nodes.map((n) => (
-                            <SelectItem key={n.id} value={String(n.id)}>
-                              {n.name} ({n.host})
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <FormMessage />
-                    </FormItem>
-                  )}
-                />
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                ) : (
+                  <FormField
+                    control={form.control}
+                    name="entry_node_id"
+                    render={({ field }) => (
+                      <FormItem>
+                        <FormLabel>{t("relays.form.entryNode")}</FormLabel>
+                        <Select
+                          value={field.value}
+                          onValueChange={(val) => {
+                            if (!val) return
+                            field.onChange(val)
+                            if (form.getValues("landing_node_id") === val) {
+                              form.setValue("landing_node_id", "")
+                              form.setValue("target_inbound_id", "")
+                            }
+                            if (form.getValues("exit_node_id") === val) {
+                              form.setValue("exit_node_id", "none")
+                              form.setValue("exit_inbound_id", "auto")
+                            }
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger className="w-full">
+                              <SelectValue placeholder={t("relays.form.selectNodePlaceholder")} />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            {nodes.map((n) => (
+                              <SelectItem key={n.id} value={String(n.id)}>
+                                {n.name} ({n.host})
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <FormMessage />
+                      </FormItem>
+                    )}
+                  />
+                )}
 
                 <FormField
                   control={form.control}
@@ -560,34 +833,36 @@ export function RelayFormDialog({
                             {...field}
                           />
                         </FormControl>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="icon"
-                                className="size-8 shrink-0"
-                                aria-label={t("relays.form.randomPortAria")}
-                                onClick={() =>
-                                  field.onChange(
-                                    pickRandomFreePort(
-                                      computeUsedPorts(
-                                        form.getValues("entry_node_id"),
-                                        allInbounds,
-                                        allRelays,
-                                        relay?.id
+                        {!isExternalEntry && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="icon"
+                                  className="size-8 shrink-0"
+                                  aria-label={t("relays.form.randomPortAria")}
+                                  onClick={() =>
+                                    field.onChange(
+                                      pickRandomFreePort(
+                                        computeUsedPorts(
+                                          form.getValues("entry_node_id"),
+                                          allInbounds,
+                                          allRelays,
+                                          relay?.id
+                                        )
                                       )
                                     )
-                                  )
-                                }
-                              >
-                                <Dices className="size-3.5" />
-                              </Button>
-                            }
-                          />
-                          <TooltipContent>{t("relays.form.randomPortTooltip")}</TooltipContent>
-                        </Tooltip>
+                                  }
+                                >
+                                  <Dices className="size-3.5" />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t("relays.form.randomPortTooltip")}</TooltipContent>
+                          </Tooltip>
+                        )}
                       </div>
                       <FormMessage />
                     </FormItem>
@@ -595,29 +870,33 @@ export function RelayFormDialog({
                 />
               </div>
 
-              {/* Target Type & Target */}
+              {/* Target Section */}
               <div className="space-y-3 rounded-lg border border-border p-3.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-sm font-medium text-foreground">
                     {t("relays.form.targetSection")}
                   </span>
-                  <Tabs
-                    value={targetType}
-                    onValueChange={(v) => {
-                      const next = v as "inbound" | "external"
-                      form.setValue("target_type", next)
-                    }}
-                  >
-                    <TabsList size="xs">
-                      <TabsTrigger value="inbound">{t("relays.form.targetInboundTab")}</TabsTrigger>
-                      <TabsTrigger value="external">
-                        {t("relays.form.targetExternalTab")}
-                      </TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                  {!isExternalEntry && (
+                    <Tabs
+                      value={targetType}
+                      onValueChange={(v) => {
+                        const next = v as "inbound" | "external"
+                        form.setValue("target_type", next)
+                      }}
+                    >
+                      <TabsList size="xs">
+                        <TabsTrigger value="inbound">
+                          {t("relays.form.targetInboundTab")}
+                        </TabsTrigger>
+                        <TabsTrigger value="external">
+                          {t("relays.form.targetExternalTab")}
+                        </TabsTrigger>
+                      </TabsList>
+                    </Tabs>
+                  )}
                 </div>
 
-                {targetType === "inbound" ? (
+                {isExternalEntry || targetType === "inbound" ? (
                   <div className="space-y-3">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <FormField
@@ -632,10 +911,14 @@ export function RelayFormDialog({
                                 if (!val) return
                                 field.onChange(val)
                                 const first =
-                                  allInbounds.find((i) => String(i.node_id) === val && i.enabled) ??
-                                  allInbounds.find((i) => String(i.node_id) === val)
+                                  allInbounds.find(
+                                    (i) =>
+                                      String(i.node_id) === val &&
+                                      i.enabled &&
+                                      (!isExternalEntry || !isLoopbackListen(i.listen))
+                                  ) ?? allInbounds.find((i) => String(i.node_id) === val)
                                 form.setValue("target_inbound_id", first ? String(first.id) : "")
-                                if (first && isLoopbackListen(first.listen)) {
+                                if (!isExternalEntry && first && isLoopbackListen(first.listen)) {
                                   setAdvancedOpen(true)
                                   if (form.getValues("exit_node_id") === "none") {
                                     form.setValue("exit_node_id", val)
@@ -676,7 +959,7 @@ export function RelayFormDialog({
                                 if (!val) return
                                 field.onChange(val)
                                 const chosen = allInbounds.find((i) => String(i.id) === val)
-                                if (chosen && isLoopbackListen(chosen.listen)) {
+                                if (!isExternalEntry && chosen && isLoopbackListen(chosen.listen)) {
                                   setAdvancedOpen(true)
                                   if (form.getValues("exit_node_id") === "none") {
                                     form.setValue("exit_node_id", String(chosen.node_id))
@@ -730,6 +1013,36 @@ export function RelayFormDialog({
                         )}
                       </div>
                     )}
+
+                    {showDedicatedCloneHint && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs text-foreground">
+                        <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" />
+                          <span>
+                            {targetIsLoopback
+                              ? t("relays.form.externalLoopbackWarning")
+                              : externalInboundConflictCount > 0
+                                ? t("relays.form.externalSharedConflictWarning")
+                                : t("relays.form.externalDedicatedHint")}
+                          </span>
+                        </span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className="h-7 shrink-0 gap-1 px-2 text-xs"
+                          disabled={cloneInboundMutation.isPending}
+                          onClick={() => cloneInboundMutation.mutate()}
+                        >
+                          {cloneInboundMutation.isPending ? (
+                            <Loader2 className="size-3 animate-spin" />
+                          ) : (
+                            <CopyPlus className="size-3" />
+                          )}
+                          {t("relays.form.cloneDedicatedBtn")}
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <FormField
@@ -752,6 +1065,192 @@ export function RelayFormDialog({
                   />
                 )}
               </div>
+
+              {/* Independent Quota & Billing Section for External Commercial Relay */}
+              {isExternalEntry && (
+                <div className="space-y-3 rounded-lg border border-border p-3.5">
+                  <div className="text-sm font-medium text-foreground">
+                    {t("relays.form.billingSection")}
+                  </div>
+
+                  <div className={cn("grid gap-3", isEdit ? "sm:grid-cols-2" : undefined)}>
+                    <FormField
+                      control={form.control}
+                      name="traffic_limit_gb"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("relays.form.trafficLimit")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              type="number"
+                              step="0.5"
+                              min="0"
+                              className="tabular-nums"
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormDescription>{t("relays.form.trafficLimitDesc")}</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    {isEdit && (
+                      <FormField
+                        control={form.control}
+                        name="traffic_used_gb"
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t("relays.form.trafficUsed")}</FormLabel>
+                            <FormControl>
+                              <Input
+                                type="number"
+                                step="0.01"
+                                min="0"
+                                className="tabular-nums"
+                                {...field}
+                              />
+                            </FormControl>
+                            <FormDescription>{t("relays.form.trafficUsedDesc")}</FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    )}
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <FormField
+                      control={form.control}
+                      name="traffic_billing_mode"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("relays.form.trafficBillingMode")}</FormLabel>
+                          <Select
+                            value={field.value}
+                            onValueChange={(v) =>
+                              field.onChange((v as TrafficBillingMode) || "bidirectional")
+                            }
+                          >
+                            <FormControl>
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="bidirectional">
+                                {t("nodes.form.trafficBillingBidirectional")}
+                              </SelectItem>
+                              <SelectItem value="unidirectional">
+                                {t("nodes.form.trafficBillingUnidirectional")}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <FormDescription>{t("relays.form.trafficBillingDesc")}</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="traffic_multiplier"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("relays.form.multiplier")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              className="tabular-nums"
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormDescription>{t("relays.form.multiplierDesc")}</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <FormField
+                      control={form.control}
+                      name="reset_day"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("relays.form.resetDay")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              type="number"
+                              min={1}
+                              max={31}
+                              step={1}
+                              className="tabular-nums"
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="billing_cycle"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("nodes.form.billingCycle")}</FormLabel>
+                          <Select
+                            value={field.value || "none"}
+                            onValueChange={(v) => field.onChange(v ?? "none")}
+                          >
+                            <FormControl>
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="none">{t("nodes.billingCycles.none")}</SelectItem>
+                              <SelectItem value="monthly">
+                                {t("nodes.billingCycles.monthly")}
+                              </SelectItem>
+                              <SelectItem value="quarterly">
+                                {t("nodes.billingCycles.quarterly")}
+                              </SelectItem>
+                              <SelectItem value="semiannual">
+                                {t("nodes.billingCycles.semiannual")}
+                              </SelectItem>
+                              <SelectItem value="yearly">
+                                {t("nodes.billingCycles.yearly")}
+                              </SelectItem>
+                              <SelectItem value="onetime">
+                                {t("nodes.billingCycles.onetime")}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="expire_date"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("nodes.form.expireDate")}</FormLabel>
+                          <FormControl>
+                            <DatePickerWithPresets
+                              value={field.value}
+                              onChange={field.onChange}
+                              placeholder={t("nodes.form.expireDatePlaceholder")}
+                            />
+                          </FormControl>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Display Name */}
               <FormField
@@ -788,59 +1287,31 @@ export function RelayFormDialog({
                     {t("relays.form.advancedToggle")}
                   </span>
                   <span className="text-[11px] font-normal text-muted-foreground">
-                    {exitNode ? exitNode.name : t("relays.form.advancedSummaryDirect")}
+                    {isExternalEntry
+                      ? t("relays.modeExternal")
+                      : exitNode
+                        ? exitNode.name
+                        : t("relays.form.advancedSummaryDirect")}
                   </span>
                 </button>
 
                 {advancedOpen && (
                   <div className="space-y-3.5 border-t border-border px-3.5 py-3">
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <FormField
-                        control={form.control}
-                        name="exit_node_id"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t("relays.form.exitNode")}</FormLabel>
-                            <Select
-                              value={field.value}
-                              onValueChange={(val) => {
-                                if (!val) return
-                                field.onChange(val)
-                                form.setValue("exit_inbound_id", "auto")
-                              }}
-                            >
-                              <FormControl>
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                              </FormControl>
-                              <SelectContent>
-                                <SelectItem value="none">
-                                  {t("relays.form.exitNodeDirect")}
-                                </SelectItem>
-                                {landingCandidates.map((n) => (
-                                  <SelectItem key={n.id} value={String(n.id)}>
-                                    {n.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                            <FormDescription>{t("relays.form.exitNodeDesc")}</FormDescription>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-
-                      {exitNodeIdStr !== "none" && (
+                    {!isExternalEntry && (
+                      <div className="grid gap-3 sm:grid-cols-2">
                         <FormField
                           control={form.control}
-                          name="exit_inbound_id"
+                          name="exit_node_id"
                           render={({ field }) => (
                             <FormItem>
-                              <FormLabel>{t("relays.form.exitInbound")}</FormLabel>
+                              <FormLabel>{t("relays.form.exitNode")}</FormLabel>
                               <Select
                                 value={field.value}
-                                onValueChange={(val) => val && field.onChange(val)}
+                                onValueChange={(val) => {
+                                  if (!val) return
+                                  field.onChange(val)
+                                  form.setValue("exit_inbound_id", "auto")
+                                }}
                               >
                                 <FormControl>
                                   <SelectTrigger className="w-full">
@@ -848,31 +1319,65 @@ export function RelayFormDialog({
                                   </SelectTrigger>
                                 </FormControl>
                                 <SelectContent>
-                                  <SelectItem value="auto">
-                                    {t("relays.form.exitInboundAuto")}
+                                  <SelectItem value="none">
+                                    {t("relays.form.exitNodeDirect")}
                                   </SelectItem>
-                                  {exitInbounds.map((inb) => (
-                                    <SelectItem key={inb.id} value={String(inb.id)}>
-                                      {inb.name} ({PROTOCOL_LABELS[inb.protocol]} :{inb.port})
+                                  {landingCandidates.map((n) => (
+                                    <SelectItem key={n.id} value={String(n.id)}>
+                                      {n.name}
                                     </SelectItem>
                                   ))}
                                 </SelectContent>
                               </Select>
-                              {exitInbounds.length === 0 ? (
-                                <p className="text-xs text-destructive">
-                                  {t("relays.form.noExitInboundWarning")}
-                                </p>
-                              ) : (
-                                <FormDescription>
-                                  {t("relays.form.exitInboundDesc")}
-                                </FormDescription>
-                              )}
+                              <FormDescription>{t("relays.form.exitNodeDesc")}</FormDescription>
                               <FormMessage />
                             </FormItem>
                           )}
                         />
-                      )}
-                    </div>
+
+                        {exitNodeIdStr !== "none" && (
+                          <FormField
+                            control={form.control}
+                            name="exit_inbound_id"
+                            render={({ field }) => (
+                              <FormItem>
+                                <FormLabel>{t("relays.form.exitInbound")}</FormLabel>
+                                <Select
+                                  value={field.value}
+                                  onValueChange={(val) => val && field.onChange(val)}
+                                >
+                                  <FormControl>
+                                    <SelectTrigger className="w-full">
+                                      <SelectValue />
+                                    </SelectTrigger>
+                                  </FormControl>
+                                  <SelectContent>
+                                    <SelectItem value="auto">
+                                      {t("relays.form.exitInboundAuto")}
+                                    </SelectItem>
+                                    {exitInbounds.map((inb) => (
+                                      <SelectItem key={inb.id} value={String(inb.id)}>
+                                        {inb.name} ({PROTOCOL_LABELS[inb.protocol]} :{inb.port})
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                                {exitInbounds.length === 0 ? (
+                                  <p className="text-xs text-destructive">
+                                    {t("relays.form.noExitInboundWarning")}
+                                  </p>
+                                ) : (
+                                  <FormDescription>
+                                    {t("relays.form.exitInboundDesc")}
+                                  </FormDescription>
+                                )}
+                                <FormMessage />
+                              </FormItem>
+                            )}
+                          />
+                        )}
+                      </div>
+                    )}
 
                     <FormField
                       control={form.control}
@@ -882,7 +1387,10 @@ export function RelayFormDialog({
                           <FormLabel>{t("relays.form.shareHost")}</FormLabel>
                           <FormControl>
                             <Input
-                              placeholder={entryNode?.host || "ddns.example.com"}
+                              placeholder={
+                                (isExternalEntry ? entryHostVal.trim() : entryNode?.host) ||
+                                "ddns.example.com"
+                              }
                               className="font-mono text-xs"
                               {...field}
                             />
@@ -893,51 +1401,69 @@ export function RelayFormDialog({
                       )}
                     />
 
-                    <div className="grid gap-3 sm:grid-cols-2">
+                    {!isExternalEntry && (
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <FormField
+                          control={form.control}
+                          name="entry_listen"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{t("relays.form.entryListen")}</FormLabel>
+                              <FormControl>
+                                <Input
+                                  placeholder="0.0.0.0"
+                                  className="font-mono text-xs"
+                                  {...field}
+                                />
+                              </FormControl>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+
+                        <FormField
+                          control={form.control}
+                          name="network"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel>{t("relays.form.network")}</FormLabel>
+                              <Select
+                                value={field.value}
+                                onValueChange={(val) => val && field.onChange(val as RelayNetwork)}
+                              >
+                                <FormControl>
+                                  <SelectTrigger className="w-full">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <SelectItem value="tcp,udp">TCP + UDP</SelectItem>
+                                  <SelectItem value="tcp">TCP</SelectItem>
+                                  <SelectItem value="udp">UDP</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                    )}
+
+                    {isExternalEntry && (
                       <FormField
                         control={form.control}
-                        name="entry_listen"
+                        name="remark"
                         render={({ field }) => (
                           <FormItem>
-                            <FormLabel>{t("relays.form.entryListen")}</FormLabel>
+                            <FormLabel>{t("nodes.form.remark")}</FormLabel>
                             <FormControl>
-                              <Input
-                                placeholder="0.0.0.0"
-                                className="font-mono text-xs"
-                                {...field}
-                              />
+                              <Input placeholder={t("nodes.form.remarkPlaceholder")} {...field} />
                             </FormControl>
                             <FormMessage />
                           </FormItem>
                         )}
                       />
-
-                      <FormField
-                        control={form.control}
-                        name="network"
-                        render={({ field }) => (
-                          <FormItem>
-                            <FormLabel>{t("relays.form.network")}</FormLabel>
-                            <Select
-                              value={field.value}
-                              onValueChange={(val) => val && field.onChange(val as RelayNetwork)}
-                            >
-                              <FormControl>
-                                <SelectTrigger className="w-full">
-                                  <SelectValue />
-                                </SelectTrigger>
-                              </FormControl>
-                              <SelectContent>
-                                <SelectItem value="tcp,udp">TCP + UDP</SelectItem>
-                                <SelectItem value="tcp">TCP</SelectItem>
-                                <SelectItem value="udp">UDP</SelectItem>
-                              </SelectContent>
-                            </Select>
-                            <FormMessage />
-                          </FormItem>
-                        )}
-                      />
-                    </div>
+                    )}
 
                     <FormField
                       control={form.control}

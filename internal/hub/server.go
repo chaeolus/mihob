@@ -236,6 +236,7 @@ func (s *Server) Router() http.Handler {
 			pr.Put("/relays/reorder", s.handleReorderRelays)
 			pr.Put("/relays/{id}", s.handleUpdateRelay)
 			pr.Patch("/relays/{id}/enabled", s.handleSetRelayEnabled)
+			pr.Post("/relays/{id}/reset-traffic", s.handleResetRelayTraffic)
 			pr.Delete("/relays/{id}", s.handleDeleteRelay)
 
 			// Certificates

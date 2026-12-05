@@ -100,13 +100,20 @@ type UserTrafficDelta struct {
 	Download    int64  `json:"download"`
 }
 
+type InboundTrafficDelta struct {
+	InboundName string `json:"inbound_name"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+}
+
 type TrafficReportPayload struct {
-	NodeUpload   int64              `json:"node_upload"`
-	NodeDownload int64              `json:"node_download"`
-	NicUpload    int64              `json:"nic_upload"`
-	NicDownload  int64              `json:"nic_download"`
-	NicAvailable bool               `json:"nic_available,omitempty"`
-	Users        []UserTrafficDelta `json:"users"`
+	NodeUpload   int64                 `json:"node_upload"`
+	NodeDownload int64                 `json:"node_download"`
+	NicUpload    int64                 `json:"nic_upload"`
+	NicDownload  int64                 `json:"nic_download"`
+	NicAvailable bool                  `json:"nic_available,omitempty"`
+	Users        []UserTrafficDelta    `json:"users"`
+	Inbounds     []InboundTrafficDelta `json:"inbounds,omitempty"`
 }
 
 type CommandAckPayload struct {

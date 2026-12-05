@@ -356,9 +356,10 @@ func ResolveRelayExitInbound(r *model.Relay, exitNodeID int64, targetInboundID i
 
 // ResolveRelayRuntime resolves the target host:port and optional exit tunnel hop for a relay rule.
 func ResolveRelayRuntime(r *model.Relay, allNodes []model.Node, allInbounds []model.Inbound) (targetAddr string, exitNode *model.Node, exitInbound *model.Inbound, ok bool) {
-	if r == nil || !r.Enabled || r.EntryPort < 1 || r.EntryPort > 65535 {
+	if r == nil || !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 || r.EntryPort < 1 || r.EntryPort > 65535 {
 		return "", nil, nil, false
 	}
+	entryNodeID := *r.EntryNodeID
 
 	var targetInbound *model.Inbound
 	var targetNode *model.Node
@@ -373,13 +374,13 @@ func ResolveRelayRuntime(r *model.Relay, allNodes []model.Node, allInbounds []mo
 		if targetNode == nil || !targetNode.Enabled || targetNode.IsQuotaExceeded() {
 			return "", nil, nil, false
 		}
-		if targetNode.ID == r.EntryNodeID {
+		if targetNode.ID == entryNodeID {
 			return "", nil, nil, false
 		}
 	}
 
 	if r.ExitNodeID != nil {
-		if *r.ExitNodeID == r.EntryNodeID {
+		if *r.ExitNodeID == entryNodeID {
 			return "", nil, nil, false
 		}
 		exitNode = findNodeByID(*r.ExitNodeID, allNodes)
@@ -495,10 +496,10 @@ func BuildClusterRelayGraph(
 
 	for i := range allRelays {
 		r := &allRelays[i]
-		if !r.Enabled {
+		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
 			continue
 		}
-		entryNode := findNodeByID(r.EntryNodeID, allNodes)
+		entryNode := findNodeByID(*r.EntryNodeID, allNodes)
 		if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
 			continue
 		}

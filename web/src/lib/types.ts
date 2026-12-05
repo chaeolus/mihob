@@ -290,18 +290,24 @@ export interface Inbound {
   port: number
   cert_id: number | null
   enabled: boolean
+  traffic_used: number
+  upload_used: number
+  download_used: number
   settings: InboundSettings
   created_at: string
   updated_at: string
 }
 
 export type RelayNetwork = "tcp,udp" | "tcp" | "udp"
+export type RelayEntryType = "managed" | "external"
 
 export interface Relay {
   id: number
   name: string
   enabled: boolean
-  entry_node_id: number
+  entry_type: RelayEntryType
+  entry_node_id: number | null
+  entry_host: string
   entry_listen: string
   entry_port: number
   share_host: string
@@ -310,6 +316,17 @@ export interface Relay {
   target_addr: string
   exit_node_id: number | null
   exit_inbound_id: number | null
+  traffic_limit: number
+  traffic_used: number
+  upload_used: number
+  download_used: number
+  traffic_billing_mode: TrafficBillingMode
+  traffic_multiplier: number
+  reset_day: number
+  last_reset_at: string | null
+  expire_at: string | null
+  billing_cycle: string
+  remark: string
   sort_order: number
   created_at: string
   updated_at: string
@@ -318,7 +335,9 @@ export interface Relay {
 export interface RelayInput {
   name: string
   enabled: boolean
-  entry_node_id: number
+  entry_type: RelayEntryType
+  entry_node_id: number | null
+  entry_host: string
   entry_listen: string
   entry_port: number
   share_host: string
@@ -327,6 +346,14 @@ export interface RelayInput {
   target_addr: string
   exit_node_id: number | null
   exit_inbound_id: number | null
+  traffic_limit: number
+  traffic_used?: number
+  traffic_billing_mode: TrafficBillingMode
+  traffic_multiplier: number
+  reset_day: number
+  expire_at: string | null
+  billing_cycle: string
+  remark: string
 }
 
 export interface Certificate {

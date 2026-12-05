@@ -746,10 +746,19 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	activeRelayInbound := make(map[int64]bool)
 	for i := range allRelays {
 		rel := &allRelays[i]
-		if !rel.Enabled || rel.TargetInboundID == nil {
+		if !rel.IsActive(now) || rel.TargetInboundID == nil {
 			continue
 		}
-		entry := nodeByID[rel.EntryNodeID]
+		if rel.IsExternal() {
+			if strings.TrimSpace(rel.EntryHost) != "" && rel.EntryPort > 0 {
+				activeRelayInbound[*rel.TargetInboundID] = true
+			}
+			continue
+		}
+		if rel.EntryNodeID == nil {
+			continue
+		}
+		entry := nodeByID[*rel.EntryNodeID]
 		if entry == nil || !entry.Enabled || entry.IsQuotaExceeded() {
 			continue
 		}

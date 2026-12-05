@@ -1310,23 +1310,25 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	loopbackID := int64(102)
 	exitNodeID := int64(3)
 	exitInboundID := int64(103)
+	entryID1 := int64(1)
+	entryID2 := int64(2)
 
 	relays := []model.Relay{
 		{
-			ID: 1, Name: "GZ Direct", Enabled: true,
-			EntryNodeID: 1, EntryListen: "0.0.0.0", EntryPort: 21001,
+			ID: 1, Name: "GZ Direct", Enabled: true, EntryType: model.RelayEntryManaged,
+			EntryNodeID: &entryID1, EntryListen: "0.0.0.0", EntryPort: 21001,
 			ShareHost: "ddns.gz.example.com", Network: "tcp,udp",
 			TargetInboundID: &landingID,
 		},
 		{
-			ID: 2, Name: "GZ Tunnel Local", Enabled: true,
-			EntryNodeID: 1, EntryListen: "0.0.0.0", EntryPort: 21002,
+			ID: 2, Name: "GZ Tunnel Local", Enabled: true, EntryType: model.RelayEntryManaged,
+			EntryNodeID: &entryID1, EntryListen: "0.0.0.0", EntryPort: 21002,
 			Network: "tcp", TargetInboundID: &loopbackID,
 			ExitNodeID: &exitNodeID, ExitInboundID: &exitInboundID,
 		},
 		{
-			ID: 3, Name: "Disabled Entry Relay", Enabled: true,
-			EntryNodeID: 2, EntryListen: "0.0.0.0", EntryPort: 21003,
+			ID: 3, Name: "Disabled Entry Relay", Enabled: true, EntryType: model.RelayEntryManaged,
+			EntryNodeID: &entryID2, EntryListen: "0.0.0.0", EntryPort: 21003,
 			Network: "tcp,udp", TargetInboundID: &landingID,
 		},
 	}
@@ -1432,5 +1434,87 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	p2 := subProxies[1].(map[string]any)
 	if p2["name"] != "GZ Tunnel Local" || p2["server"] != "gz.example.com" || p2["port"] != 21002 {
 		t.Fatalf("unexpected GZ Tunnel Local client proxy: %+v", p2)
+	}
+}
+
+func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
+	landingNode := model.Node{
+		ID: 10, Name: "JP-Landing", Host: "jp.example.com", Enabled: true,
+	}
+	inbID := int64(201)
+	dedicatedSS := model.Inbound{
+		ID: 201, NodeID: 10, Name: "ss-ext", Tag: "SS-Ext", Protocol: model.ProtoShadowsocks,
+		Listen: "0.0.0.0", Port: 28388, Enabled: true,
+		Settings: model.InboundSettings{
+			RelayOnly:        true,
+			SSCipher:         "2022-blake3-aes-128-gcm",
+			SSServerPassword: crypto.RandomBase64(16),
+		},
+	}
+	alice := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "pw",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
+		Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
+	}
+	extRelay := model.Relay{
+		ID: 50, Name: "Vendor-IEPL", Enabled: true,
+		EntryType: model.RelayEntryExternal, EntryHost: "iepl.vendor.net", EntryPort: 31000,
+		TargetInboundID: &inbID, TrafficLimit: 1000, TrafficUsed: 200,
+	}
+
+	opts := &ServerGenOptions{
+		AllNodes:    []model.Node{landingNode},
+		AllInbounds: []model.Inbound{dedicatedSS},
+		AllRelays:   []model.Relay{extRelay},
+	}
+
+	// Active external relay -> listener emitted and client points to iepl.vendor.net:31000
+	bundle, err := GenerateServerConfig(&landingNode, []model.Inbound{dedicatedSS}, []model.User{alice}, map[int64]*model.Certificate{}, "", opts, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("GenerateServerConfig active: %v", err)
+	}
+	var cfg map[string]any
+	_ = yaml.Unmarshal([]byte(bundle.ConfigYAML), &cfg)
+	if listeners, _ := cfg["listeners"].([]any); len(listeners) != 1 {
+		t.Fatalf("expected 1 listener while external relay active, got %d", len(listeners))
+	}
+
+	tmpl := "proxies:\n{{PROXIES}}\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n{{PROXY_NAMES}}\n"
+	subYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.Relay{extRelay}, map[int64]*model.Certificate{}, tmpl, nil)
+	if err != nil {
+		t.Fatalf("RenderUserSubscriptionFull active: %v", err)
+	}
+	var subDoc map[string]any
+	_ = yaml.Unmarshal([]byte(subYAML), &subDoc)
+	proxies, _ := subDoc["proxies"].([]any)
+	if len(proxies) != 1 {
+		t.Fatalf("expected 1 client proxy for external relay, got %d", len(proxies))
+	}
+	p0 := proxies[0].(map[string]any)
+	if p0["name"] != "Vendor-IEPL" || p0["server"] != "iepl.vendor.net" || p0["port"] != 31000 {
+		t.Fatalf("unexpected external relay proxy: %+v", p0)
+	}
+
+	// Exhausted external relay -> dedicated relay_only listener is cut off and subscription proxy removed
+	extRelay.TrafficUsed = 1000
+	opts.AllRelays = []model.Relay{extRelay}
+	cutBundle, err := GenerateServerConfig(&landingNode, []model.Inbound{dedicatedSS}, []model.User{alice}, map[int64]*model.Certificate{}, "", opts, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("GenerateServerConfig exhausted: %v", err)
+	}
+	var cutCfg map[string]any
+	_ = yaml.Unmarshal([]byte(cutBundle.ConfigYAML), &cutCfg)
+	if listeners, _ := cutCfg["listeners"].([]any); len(listeners) != 0 {
+		t.Fatalf("expected 0 listeners after external relay exhausted, got %+v", listeners)
+	}
+
+	cutSubYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.Relay{extRelay}, map[int64]*model.Certificate{}, tmpl, nil)
+	if err != nil {
+		t.Fatalf("RenderUserSubscriptionFull exhausted: %v", err)
+	}
+	var cutSubDoc map[string]any
+	_ = yaml.Unmarshal([]byte(cutSubYAML), &cutSubDoc)
+	if cutProxies, _ := cutSubDoc["proxies"].([]any); len(cutProxies) != 0 {
+		t.Fatalf("expected 0 proxies after external relay exhausted, got %+v", cutProxies)
 	}
 }

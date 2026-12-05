@@ -298,19 +298,22 @@ type InboundSettings struct {
 }
 
 type Inbound struct {
-	ID        int64           `json:"id"`
-	NodeID    int64           `json:"node_id"`
-	Name      string          `json:"name"`
-	Tag       string          `json:"tag"`
-	Tags      []string        `json:"tags"`
-	Protocol  string          `json:"protocol"`
-	Listen    string          `json:"listen"`
-	Port      int             `json:"port"`
-	CertID    *int64          `json:"cert_id"`
-	Enabled   bool            `json:"enabled"`
-	Settings  InboundSettings `json:"settings"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	ID           int64           `json:"id"`
+	NodeID       int64           `json:"node_id"`
+	Name         string          `json:"name"`
+	Tag          string          `json:"tag"`
+	Tags         []string        `json:"tags"`
+	Protocol     string          `json:"protocol"`
+	Listen       string          `json:"listen"`
+	Port         int             `json:"port"`
+	CertID       *int64          `json:"cert_id"`
+	Enabled      bool            `json:"enabled"`
+	TrafficUsed  int64           `json:"traffic_used"`
+	UploadUsed   int64           `json:"upload_used"`
+	DownloadUsed int64           `json:"download_used"`
+	Settings     InboundSettings `json:"settings"`
+	CreatedAt    time.Time       `json:"created_at"`
+	UpdatedAt    time.Time       `json:"updated_at"`
 }
 
 type Certificate struct {
@@ -699,22 +702,69 @@ type NotificationLog struct {
 	CreatedAt   time.Time `json:"created_at"`
 }
 
+const (
+	RelayEntryManaged  = "managed"
+	RelayEntryExternal = "external"
+)
+
+func NormalizeRelayEntryType(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), RelayEntryExternal) {
+		return RelayEntryExternal
+	}
+	return RelayEntryManaged
+}
+
 type Relay struct {
-	ID              int64     `json:"id"`
-	Name            string    `json:"name"`
-	Enabled         bool      `json:"enabled"`
-	EntryNodeID     int64     `json:"entry_node_id"`
-	EntryListen     string    `json:"entry_listen"`
-	EntryPort       int       `json:"entry_port"`
-	ShareHost       string    `json:"share_host"`
-	Network         string    `json:"network"` // "tcp,udp" | "tcp" | "udp"
-	TargetInboundID *int64    `json:"target_inbound_id"`
-	TargetAddr      string    `json:"target_addr"`
-	ExitNodeID      *int64    `json:"exit_node_id"`
-	ExitInboundID   *int64    `json:"exit_inbound_id"`
-	SortOrder       int       `json:"sort_order"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID                 int64      `json:"id"`
+	Name               string     `json:"name"`
+	Enabled            bool       `json:"enabled"`
+	EntryType          string     `json:"entry_type"`
+	EntryNodeID        *int64     `json:"entry_node_id"`
+	EntryHost          string     `json:"entry_host"`
+	EntryListen        string     `json:"entry_listen"`
+	EntryPort          int        `json:"entry_port"`
+	ShareHost          string     `json:"share_host"`
+	Network            string     `json:"network"` // "tcp,udp" | "tcp" | "udp"
+	TargetInboundID    *int64     `json:"target_inbound_id"`
+	TargetAddr         string     `json:"target_addr"`
+	ExitNodeID         *int64     `json:"exit_node_id"`
+	ExitInboundID      *int64     `json:"exit_inbound_id"`
+	TrafficLimit       int64      `json:"traffic_limit"`
+	TrafficUsed        int64      `json:"traffic_used"`
+	UploadUsed         int64      `json:"upload_used"`
+	DownloadUsed       int64      `json:"download_used"`
+	TrafficBillingMode string     `json:"traffic_billing_mode"`
+	TrafficMultiplier  float64    `json:"traffic_multiplier"`
+	ResetDay           int        `json:"reset_day"`
+	LastResetAt        *time.Time `json:"last_reset_at"`
+	ExpireAt           *time.Time `json:"expire_at"`
+	BillingCycle       string     `json:"billing_cycle"`
+	Remark             string     `json:"remark"`
+	SortOrder          int        `json:"sort_order"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
+}
+
+func (r *Relay) IsExternal() bool {
+	return r != nil && NormalizeRelayEntryType(r.EntryType) == RelayEntryExternal
+}
+
+func (r *Relay) IsQuotaExceeded() bool {
+	return r != nil && r.IsExternal() && r.TrafficLimit > 0 && r.TrafficUsed >= r.TrafficLimit
+}
+
+func (r *Relay) IsExpired(now time.Time) bool {
+	return r != nil && r.IsExternal() && r.ExpireAt != nil && now.After(*r.ExpireAt)
+}
+
+func (r *Relay) IsActive(now time.Time) bool {
+	if r == nil || !r.Enabled {
+		return false
+	}
+	if r.IsQuotaExceeded() || r.IsExpired(now) {
+		return false
+	}
+	return true
 }
 
 func NormalizeRelayNetwork(raw string) string {

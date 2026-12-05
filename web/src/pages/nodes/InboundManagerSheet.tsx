@@ -16,6 +16,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
+import { formatBytes } from "@/lib/format"
 import { PROTOCOL_LABELS, type Inbound, type Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
@@ -256,6 +257,14 @@ export function InboundManagerSheet({
                                   {t("nodes.inbound.relayCount", {
                                     count: relayCountByInbound.get(inb.id) ?? 0,
                                   })}
+                                </Badge>
+                              )}
+                              {inb.traffic_used > 0 && (
+                                <Badge
+                                  variant="outline"
+                                  className="px-1.5 py-0 font-mono text-[11px] font-normal tabular-nums"
+                                >
+                                  {formatBytes(inb.traffic_used)}
                                 </Badge>
                               )}
                               {!inb.enabled && (

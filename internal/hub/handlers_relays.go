@@ -6,23 +6,34 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mihob/mihob/internal/mihomogen"
 	"github.com/mihob/mihob/internal/model"
 )
 
 type relayUpsertRequest struct {
-	Name            string `json:"name"`
-	Enabled         *bool  `json:"enabled"`
-	EntryNodeID     int64  `json:"entry_node_id"`
-	EntryListen     string `json:"entry_listen"`
-	EntryPort       int    `json:"entry_port"`
-	ShareHost       string `json:"share_host"`
-	Network         string `json:"network"`
-	TargetInboundID *int64 `json:"target_inbound_id"`
-	TargetAddr      string `json:"target_addr"`
-	ExitNodeID      *int64 `json:"exit_node_id"`
-	ExitInboundID   *int64 `json:"exit_inbound_id"`
+	Name               string     `json:"name"`
+	Enabled            *bool      `json:"enabled"`
+	EntryType          string     `json:"entry_type"`
+	EntryNodeID        *int64     `json:"entry_node_id"`
+	EntryHost          string     `json:"entry_host"`
+	EntryListen        string     `json:"entry_listen"`
+	EntryPort          int        `json:"entry_port"`
+	ShareHost          string     `json:"share_host"`
+	Network            string     `json:"network"`
+	TargetInboundID    *int64     `json:"target_inbound_id"`
+	TargetAddr         string     `json:"target_addr"`
+	ExitNodeID         *int64     `json:"exit_node_id"`
+	ExitInboundID      *int64     `json:"exit_inbound_id"`
+	TrafficLimit       int64      `json:"traffic_limit"`
+	TrafficUsed        *int64     `json:"traffic_used"`
+	TrafficBillingMode string     `json:"traffic_billing_mode"`
+	TrafficMultiplier  float64    `json:"traffic_multiplier"`
+	ResetDay           int        `json:"reset_day"`
+	ExpireAt           *time.Time `json:"expire_at"`
+	BillingCycle       string     `json:"billing_cycle"`
+	Remark             string     `json:"remark"`
 }
 
 func (s *Server) handleListRelays(w http.ResponseWriter, r *http.Request) {
@@ -60,17 +71,26 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 	relay := &model.Relay{
-		Name:            req.Name,
-		Enabled:         enabled,
-		EntryNodeID:     req.EntryNodeID,
-		EntryListen:     req.EntryListen,
-		EntryPort:       req.EntryPort,
-		ShareHost:       req.ShareHost,
-		Network:         req.Network,
-		TargetInboundID: req.TargetInboundID,
-		TargetAddr:      req.TargetAddr,
-		ExitNodeID:      req.ExitNodeID,
-		ExitInboundID:   req.ExitInboundID,
+		Name:               req.Name,
+		Enabled:            enabled,
+		EntryType:          model.NormalizeRelayEntryType(req.EntryType),
+		EntryNodeID:        req.EntryNodeID,
+		EntryHost:          req.EntryHost,
+		EntryListen:        req.EntryListen,
+		EntryPort:          req.EntryPort,
+		ShareHost:          req.ShareHost,
+		Network:            req.Network,
+		TargetInboundID:    req.TargetInboundID,
+		TargetAddr:         req.TargetAddr,
+		ExitNodeID:         req.ExitNodeID,
+		ExitInboundID:      req.ExitInboundID,
+		TrafficLimit:       max(req.TrafficLimit, 0),
+		TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
+		TrafficMultiplier:  max(req.TrafficMultiplier, 0),
+		ResetDay:           req.ResetDay,
+		ExpireAt:           req.ExpireAt,
+		BillingCycle:       req.BillingCycle,
+		Remark:             req.Remark,
 	}
 	affected, err := s.validateAndNormalizeRelay(relay, 0)
 	if err != nil {
@@ -80,6 +100,12 @@ func (s *Server) handleCreateRelay(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.CreateRelay(relay); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.TrafficUsed != nil && *req.TrafficUsed > 0 {
+		_ = s.store.SetRelayTraffic(relay.ID, *req.TrafficUsed)
+		if reloaded, err := s.store.GetRelay(relay.ID); err == nil {
+			relay = reloaded
+		}
 	}
 	s.ws.PushConfigToNodes(affected)
 	writeJSON(w, http.StatusCreated, relay)
@@ -107,7 +133,11 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	if req.Enabled != nil {
 		existing.Enabled = *req.Enabled
 	}
+	if strings.TrimSpace(req.EntryType) != "" {
+		existing.EntryType = model.NormalizeRelayEntryType(req.EntryType)
+	}
 	existing.EntryNodeID = req.EntryNodeID
+	existing.EntryHost = req.EntryHost
 	existing.EntryListen = req.EntryListen
 	existing.EntryPort = req.EntryPort
 	existing.ShareHost = req.ShareHost
@@ -116,6 +146,15 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	existing.TargetAddr = req.TargetAddr
 	existing.ExitNodeID = req.ExitNodeID
 	existing.ExitInboundID = req.ExitInboundID
+	existing.TrafficLimit = max(req.TrafficLimit, 0)
+	if strings.TrimSpace(req.TrafficBillingMode) != "" {
+		existing.TrafficBillingMode = model.NormalizeTrafficBillingMode(req.TrafficBillingMode)
+	}
+	existing.TrafficMultiplier = max(req.TrafficMultiplier, 0)
+	existing.ResetDay = req.ResetDay
+	existing.ExpireAt = req.ExpireAt
+	existing.BillingCycle = req.BillingCycle
+	existing.Remark = req.Remark
 
 	nextAffected, err := s.validateAndNormalizeRelay(existing, id)
 	if err != nil {
@@ -125,6 +164,16 @@ func (s *Server) handleUpdateRelay(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.UpdateRelay(existing); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.TrafficUsed != nil {
+		val := max(*req.TrafficUsed, 0)
+		if err := s.store.SetRelayTraffic(existing.ID, val); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if reloaded, err := s.store.GetRelay(existing.ID); err == nil {
+			existing = reloaded
+		}
 	}
 	s.ws.PushConfigToNodes(append(prevAffected, nextAffected...))
 	writeJSON(w, http.StatusOK, existing)
@@ -157,6 +206,29 @@ func (s *Server) handleSetRelayEnabled(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, existing)
 }
 
+func (s *Server) handleResetRelayTraffic(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay id")
+		return
+	}
+	existing, err := s.store.GetRelay(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "relay not found")
+		return
+	}
+	if err := s.store.ResetRelayTraffic(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.ws.PushConfigToNodes(s.collectRelayAffectedNodes(existing))
+	if reloaded, err := s.store.GetRelay(id); err == nil {
+		writeJSON(w, http.StatusOK, reloaded)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 func (s *Server) handleDeleteRelay(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -181,7 +253,10 @@ func (s *Server) collectRelayAffectedNodes(r *model.Relay) []int64 {
 	if r == nil {
 		return nil
 	}
-	ids := []int64{r.EntryNodeID}
+	var ids []int64
+	if r.EntryNodeID != nil && *r.EntryNodeID > 0 {
+		ids = append(ids, *r.EntryNodeID)
+	}
 	if r.ExitNodeID != nil && *r.ExitNodeID > 0 {
 		ids = append(ids, *r.ExitNodeID)
 	}
@@ -194,24 +269,67 @@ func (s *Server) collectRelayAffectedNodes(r *model.Relay) []int64 {
 }
 
 func (s *Server) validateAndNormalizeRelay(r *model.Relay, excludeID int64) ([]int64, error) {
-	if r.EntryNodeID <= 0 {
-		return nil, fmt.Errorf("请选择入口节点")
+	r.Name = strings.TrimSpace(r.Name)
+	r.EntryType = model.NormalizeRelayEntryType(r.EntryType)
+	r.EntryHost = strings.TrimSpace(r.EntryHost)
+	r.ShareHost = strings.TrimSpace(r.ShareHost)
+	r.EntryListen = strings.TrimSpace(r.EntryListen)
+	if r.EntryListen == "" {
+		r.EntryListen = "0.0.0.0"
 	}
-	if _, err := s.store.GetNode(r.EntryNodeID); err != nil {
-		return nil, fmt.Errorf("入口节点不存在")
+	r.Network = model.NormalizeRelayNetwork(r.Network)
+	r.TrafficBillingMode = model.NormalizeTrafficBillingMode(r.TrafficBillingMode)
+	if r.TrafficMultiplier < 0 {
+		r.TrafficMultiplier = 0
 	}
+	if r.ResetDay < 1 || r.ResetDay > 31 {
+		r.ResetDay = 1
+	}
+	r.BillingCycle = strings.TrimSpace(r.BillingCycle)
+	r.Remark = strings.TrimSpace(r.Remark)
+
 	if r.EntryPort < 1 || r.EntryPort > 65535 {
 		return nil, fmt.Errorf("入口端口必须在 1-65535 之间")
 	}
 
-	relayConflict, err := s.store.HasRelayPortConflict(r.EntryNodeID, r.EntryPort, excludeID)
+	if r.IsExternal() {
+		if r.EntryHost == "" {
+			return nil, fmt.Errorf("请填写外部中转的入口地址")
+		}
+		if r.TargetInboundID == nil || *r.TargetInboundID <= 0 {
+			return nil, fmt.Errorf("外部中转必须绑定一个落地入站以便统计隧道流量")
+		}
+		inb, err := s.store.GetInbound(*r.TargetInboundID)
+		if err != nil {
+			return nil, fmt.Errorf("目标落地入站不存在")
+		}
+		if mihomogen.IsLoopbackListen(inb.Listen) {
+			return nil, fmt.Errorf("外部中转无法连接仅监听本机回环 (127.0.0.1) 的入站，请选择监听公网地址的入站")
+		}
+		r.EntryNodeID = nil
+		r.TargetAddr = ""
+		r.ExitNodeID = nil
+		r.ExitInboundID = nil
+		return []int64{inb.NodeID}, nil
+	}
+
+	if r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
+		return nil, fmt.Errorf("请选择入口节点")
+	}
+	entryNodeID := *r.EntryNodeID
+	if _, err := s.store.GetNode(entryNodeID); err != nil {
+		return nil, fmt.Errorf("入口节点不存在")
+	}
+	r.EntryHost = ""
+
+	relayConflict, err := s.store.HasRelayPortConflict(entryNodeID, r.EntryPort, excludeID)
 	if err != nil {
 		return nil, err
 	}
 	if relayConflict {
 		return nil, fmt.Errorf("入口节点端口 %d 已被其他中转规则占用", r.EntryPort)
 	}
-	inboundConflict, err := s.store.HasInboundPortConflict(r.EntryNodeID, r.EntryPort, 0)
+	inboundConflict, err := s.store.HasInboundPortConflict(entryNodeID, r.EntryPort, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -219,15 +337,7 @@ func (s *Server) validateAndNormalizeRelay(r *model.Relay, excludeID int64) ([]i
 		return nil, fmt.Errorf("入口节点端口 %d 已被入站协议占用", r.EntryPort)
 	}
 
-	r.Name = strings.TrimSpace(r.Name)
-	r.ShareHost = strings.TrimSpace(r.ShareHost)
-	r.EntryListen = strings.TrimSpace(r.EntryListen)
-	if r.EntryListen == "" {
-		r.EntryListen = "0.0.0.0"
-	}
-	r.Network = model.NormalizeRelayNetwork(r.Network)
-
-	affected := []int64{r.EntryNodeID}
+	affected := []int64{entryNodeID}
 
 	var targetInbound *model.Inbound
 	if r.TargetInboundID != nil && *r.TargetInboundID > 0 {
@@ -237,7 +347,7 @@ func (s *Server) validateAndNormalizeRelay(r *model.Relay, excludeID int64) ([]i
 		}
 		targetInbound = inb
 		r.TargetAddr = ""
-		if targetInbound.NodeID == r.EntryNodeID {
+		if targetInbound.NodeID == entryNodeID {
 			return nil, fmt.Errorf("入口节点与目标落地节点不能为同一台服务器")
 		}
 		if mihomogen.IsLoopbackListen(targetInbound.Listen) {
@@ -263,7 +373,7 @@ func (s *Server) validateAndNormalizeRelay(r *model.Relay, excludeID int64) ([]i
 	}
 
 	if r.ExitNodeID != nil && *r.ExitNodeID > 0 {
-		if *r.ExitNodeID == r.EntryNodeID {
+		if *r.ExitNodeID == entryNodeID {
 			return nil, fmt.Errorf("隧道出口节点不能与入口节点相同")
 		}
 		if _, err := s.store.GetNode(*r.ExitNodeID); err != nil {

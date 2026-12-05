@@ -290,6 +290,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     }),
+  resetRelayTraffic: (id: number) =>
+    request<Relay>(`/api/relays/${id}/reset-traffic`, { method: "POST" }),
   deleteRelay: (id: number) =>
     request<{ status: string }>(`/api/relays/${id}`, { method: "DELETE" }),
   keygen: (

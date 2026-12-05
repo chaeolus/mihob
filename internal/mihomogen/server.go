@@ -49,8 +49,31 @@ func GenerateServerConfig(
 	var relayProxies []any
 
 	if node.Enabled && !node.IsQuotaExceeded() {
+		// Track which inbounds are bound by external relays vs currently active relays so
+		// dedicated relay_only landing listeners are stopped when their external tunnel is cut off.
+		hasExternalRelay := map[int64]bool{}
+		hasActiveRelay := map[int64]bool{}
+		if opts != nil {
+			for i := range opts.AllRelays {
+				rel := &opts.AllRelays[i]
+				if rel.TargetInboundID == nil {
+					continue
+				}
+				tid := *rel.TargetInboundID
+				if rel.IsExternal() {
+					hasExternalRelay[tid] = true
+				}
+				if rel.IsActive(now) {
+					hasActiveRelay[tid] = true
+				}
+			}
+		}
+
 		for _, in := range inbounds {
 			if !in.Enabled {
+				continue
+			}
+			if in.Settings.RelayOnly && hasExternalRelay[in.ID] && !hasActiveRelay[in.ID] && (opts == nil || !opts.RelayInboundIDs[in.ID]) {
 				continue
 			}
 			inboundUsers := make([]model.User, 0, len(activeUsers)+1)
@@ -80,7 +103,7 @@ func GenerateServerConfig(
 		if opts != nil && len(opts.AllRelays) > 0 {
 			for i := range opts.AllRelays {
 				r := &opts.AllRelays[i]
-				if !r.Enabled || r.EntryNodeID != node.ID {
+				if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
 					continue
 				}
 				targetAddr, exitNode, exitInbound, ok := ResolveRelayRuntime(r, opts.AllNodes, opts.AllInbounds)

@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import {
   ArrowRight,
+  Globe,
   GripVertical,
   Lock,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Trash2,
   Waypoints,
@@ -14,11 +16,14 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import {
+  ConfirmActionDialog,
   ConfirmDeleteDialog,
   CopyButton,
   EmptyState,
   ErrorState,
   PageHeader,
+  TrafficModeToggle,
+  TrafficProgress,
 } from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -43,26 +48,40 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
+import { daysUntil } from "@/lib/format"
+import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import { PROTOCOL_LABELS, type Inbound, type Node, type Relay } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
 import { RelayFormDialog } from "./relays/RelayFormDialog"
 
-type TargetFilter = "all" | "inbound" | "external"
+type EntryTypeFilter = "all" | "managed" | "external"
 
 function isNodeQuotaExceeded(n?: Node): boolean {
   return Boolean(n && n.traffic_limit > 0 && n.traffic_used >= n.traffic_limit)
 }
 
+function isRelayQuotaExceeded(r: Relay): boolean {
+  return r.entry_type === "external" && r.traffic_limit > 0 && r.traffic_used >= r.traffic_limit
+}
+
+function isRelayExpired(r: Relay): boolean {
+  if (r.entry_type !== "external" || !r.expire_at) return false
+  const days = daysUntil(r.expire_at)
+  return days !== null && days <= 0
+}
+
 export function RelaysPage() {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
   const [search, setSearch] = useState("")
-  const [targetFilter, setTargetFilter] = useState<TargetFilter>("all")
+  const [typeFilter, setTypeFilter] = useState<EntryTypeFilter>("all")
   const [entryFilter, setEntryFilter] = useState<string>("all")
   const [formOpen, setFormOpen] = useState(false)
   const [editingRelay, setEditingRelay] = useState<Relay | null>(null)
   const [deletingRelay, setDeletingRelay] = useState<Relay | null>(null)
+  const [resettingRelay, setResettingRelay] = useState<Relay | null>(null)
 
   const relaysQuery = useQuery({
     queryKey: queryKeys.relays,
@@ -89,6 +108,19 @@ export function RelaysPage() {
       qc.invalidateQueries({ queryKey: queryKeys.relays })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(updated.enabled ? t("relays.toastEnabled") : t("relays.toastDisabled"))
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const resetTrafficMutation = useMutation({
+    mutationFn: (id: number) => api.resetRelayTraffic(id),
+    onSuccess: (updated) => {
+      qc.setQueryData<Relay[]>(queryKeys.relays, (prev) =>
+        prev?.map((r) => (r.id === updated.id ? updated : r))
+      )
+      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      toast.success(t("relays.toastTrafficReset"))
+      setResettingRelay(null)
     },
     onError: (err: Error) => toast.error(err.message),
   })
@@ -128,26 +160,39 @@ export function RelaysPage() {
     return m
   }, [allInbounds])
 
-  const inboundCount = allRelays.filter((r) => r.target_inbound_id !== null).length
-  const externalCount = allRelays.length - inboundCount
+  const externalByInboundCount = useMemo(() => {
+    const m = new Map<number, number>()
+    for (const r of allRelays) {
+      if (r.entry_type === "external" && r.target_inbound_id) {
+        m.set(r.target_inbound_id, (m.get(r.target_inbound_id) ?? 0) + 1)
+      }
+    }
+    return m
+  }, [allRelays])
+
+  const managedCount = allRelays.filter((r) => r.entry_type !== "external").length
+  const externalCount = allRelays.length - managedCount
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
     return allRelays.filter((r) => {
-      if (targetFilter === "inbound" && r.target_inbound_id === null) return false
-      if (targetFilter === "external" && r.target_inbound_id !== null) return false
-      if (entryFilter !== "all" && String(r.entry_node_id) !== entryFilter) return false
+      const isExt = r.entry_type === "external"
+      if (typeFilter === "managed" && isExt) return false
+      if (typeFilter === "external" && !isExt) return false
+      if (entryFilter !== "all" && String(r.entry_node_id ?? "") !== entryFilter) return false
       if (!q) return true
 
-      const entry = nodeMap.get(r.entry_node_id)
+      const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
       const exit = r.exit_node_id ? nodeMap.get(r.exit_node_id) : undefined
       const targetInb = r.target_inbound_id ? inboundMap.get(r.target_inbound_id) : undefined
       const landing = targetInb ? nodeMap.get(targetInb.node_id) : undefined
 
       return [
         r.name,
+        r.entry_host,
         r.share_host,
         r.target_addr,
+        r.remark,
         String(r.entry_port),
         entry?.name,
         entry?.host,
@@ -158,9 +203,9 @@ export function RelaysPage() {
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q))
     })
-  }, [allRelays, targetFilter, entryFilter, search, nodeMap, inboundMap])
+  }, [allRelays, typeFilter, entryFilter, search, nodeMap, inboundMap])
 
-  const hasActiveFilter = Boolean(search.trim()) || targetFilter !== "all" || entryFilter !== "all"
+  const hasActiveFilter = Boolean(search.trim()) || typeFilter !== "all" || entryFilter !== "all"
   const canDrag = !hasActiveFilter && allRelays.length > 1
 
   const { draggingId, overId, getRowDragProps } = useDragReorder({
@@ -173,7 +218,23 @@ export function RelaysPage() {
   })
 
   const getHealthIssue = (r: Relay): string | null => {
-    const entry = nodeMap.get(r.entry_node_id)
+    if (r.entry_type === "external") {
+      if (isRelayExpired(r)) return t("relays.issueExpired")
+      if (isRelayQuotaExceeded(r)) return t("relays.issueQuota")
+      if (!r.target_inbound_id) return t("relays.issueTargetDisabled")
+      const inb = inboundMap.get(r.target_inbound_id)
+      if (!inb?.enabled) return t("relays.issueTargetDisabled")
+      const landing = nodeMap.get(inb.node_id)
+      if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
+        return t("relays.issueTargetUnavailable")
+      }
+      if ((externalByInboundCount.get(inb.id) ?? 0) > 1) {
+        return t("relays.issueSharedInbound")
+      }
+      return null
+    }
+
+    const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
     if (!entry) return t("relays.issueEntryMissing")
     if (!entry.enabled) return t("relays.issueEntryDisabled")
     if (isNodeQuotaExceeded(entry)) return t("relays.issueEntryQuota")
@@ -197,16 +258,18 @@ export function RelaysPage() {
 
   const formatDisplayName = (r: Relay) => {
     if (r.name.trim()) return r.name.trim()
-    const entry = nodeMap.get(r.entry_node_id)
-    const entryName = entry?.name || `#${r.entry_node_id}`
+    const entryLabel =
+      r.entry_type === "external"
+        ? r.entry_host || t("relays.modeExternal")
+        : (r.entry_node_id ? nodeMap.get(r.entry_node_id)?.name : "") || `#${r.entry_node_id ?? ""}`
     if (r.target_inbound_id) {
       const inb = inboundMap.get(r.target_inbound_id)
       const landing = inb ? nodeMap.get(inb.node_id) : undefined
       if (landing && inb) {
-        return `${entryName} → ${landing.name} · ${inb.tag || PROTOCOL_LABELS[inb.protocol]}`
+        return `${entryLabel} → ${landing.name} · ${inb.tag || PROTOCOL_LABELS[inb.protocol]}`
       }
     }
-    return `${entryName} → ${r.target_addr}`
+    return `${entryLabel} → ${r.target_addr}`
   }
 
   return (
@@ -267,25 +330,30 @@ export function RelaysPage() {
           </Select>
         </div>
 
-        <Tabs
-          value={targetFilter}
-          onValueChange={(v) => setTargetFilter((v as TargetFilter) || "all")}
-        >
-          <TabsList size="sm">
-            {(
-              [
-                { key: "all", label: t("relays.filterAll"), count: allRelays.length },
-                { key: "inbound", label: t("relays.filterInbound"), count: inboundCount },
-                { key: "external", label: t("relays.filterExternal"), count: externalCount },
-              ] as const
-            ).map((item) => (
-              <TabsTrigger key={item.key} value={item.key} className="gap-1.5">
-                <span>{item.label}</span>
-                <span className="font-mono text-[11px] opacity-70 tabular-nums">{item.count}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
+        <div className="flex flex-wrap items-center gap-2">
+          <TrafficModeToggle value={trafficMode} onChange={setTrafficMode} />
+          <Tabs
+            value={typeFilter}
+            onValueChange={(v) => setTypeFilter((v as EntryTypeFilter) || "all")}
+          >
+            <TabsList size="sm">
+              {(
+                [
+                  { key: "all", label: t("relays.filterAll"), count: allRelays.length },
+                  { key: "managed", label: t("relays.filterManaged"), count: managedCount },
+                  { key: "external", label: t("relays.filterExternalType"), count: externalCount },
+                ] as const
+              ).map((item) => (
+                <TabsTrigger key={item.key} value={item.key} className="gap-1.5">
+                  <span>{item.label}</span>
+                  <span className="font-mono text-[11px] opacity-70 tabular-nums">
+                    {item.count}
+                  </span>
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+        </div>
       </div>
 
       {relaysQuery.isError ? (
@@ -325,6 +393,7 @@ export function RelaysPage() {
                 <TableHead>{t("relays.colName")}</TableHead>
                 <TableHead>{t("relays.colTopology")}</TableHead>
                 <TableHead>{t("relays.colClientAddr")}</TableHead>
+                <TableHead className="w-48">{t("relays.colTraffic")}</TableHead>
                 <TableHead>{t("relays.colMode")}</TableHead>
                 <TableHead className="w-16 text-center">{t("relays.colEnabled")}</TableHead>
                 <TableHead className="text-right">{t("relays.colActions")}</TableHead>
@@ -332,17 +401,20 @@ export function RelaysPage() {
             </TableHeader>
             <TableBody>
               {filtered.map((r) => {
-                const entry = nodeMap.get(r.entry_node_id)
+                const isExt = r.entry_type === "external"
+                const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
                 const exit = r.exit_node_id ? nodeMap.get(r.exit_node_id) : undefined
                 const targetInb = r.target_inbound_id
                   ? inboundMap.get(r.target_inbound_id)
                   : undefined
                 const landing = targetInb ? nodeMap.get(targetInb.node_id) : undefined
-                const clientHost = r.share_host.trim() || entry?.host || ""
+                const clientHost =
+                  r.share_host.trim() || (isExt ? r.entry_host.trim() : entry?.host || "")
                 const clientEndpoint = clientHost
                   ? `${clientHost}:${r.entry_port}`
                   : `:${r.entry_port}`
                 const issue = r.enabled ? getHealthIssue(r) : null
+                const expDays = isExt ? daysUntil(r.expire_at) : null
 
                 return (
                   <TableRow
@@ -412,13 +484,22 @@ export function RelaysPage() {
                     <TableCell>
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                          <span
-                            className={cn(
-                              "size-2 shrink-0 rounded-full",
-                              entry?.online ? "bg-success" : "bg-muted-foreground/40"
-                            )}
-                          />
-                          <span>{entry?.name || `#${r.entry_node_id}`}</span>
+                          {isExt ? (
+                            <>
+                              <Globe className="size-3 shrink-0 text-muted-foreground" />
+                              <span className="font-mono">{r.entry_host}</span>
+                            </>
+                          ) : (
+                            <>
+                              <span
+                                className={cn(
+                                  "size-2 shrink-0 rounded-full",
+                                  entry?.online ? "bg-success" : "bg-muted-foreground/40"
+                                )}
+                              />
+                              <span>{entry?.name || `#${r.entry_node_id}`}</span>
+                            </>
+                          )}
                           <span className="font-mono text-muted-foreground tabular-nums">
                             :{r.entry_port}
                           </span>
@@ -426,7 +507,7 @@ export function RelaysPage() {
 
                         <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
 
-                        {exit && (
+                        {!isExt && exit && (
                           <>
                             <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground">
                               <Lock className="size-3 text-muted-foreground" />
@@ -468,16 +549,63 @@ export function RelaysPage() {
                     </TableCell>
 
                     <TableCell>
+                      {isExt ? (
+                        <div className="space-y-1">
+                          <TrafficProgress
+                            used={r.traffic_used}
+                            limit={r.traffic_limit}
+                            mode={trafficMode}
+                          />
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+                            <span>
+                              {r.traffic_multiplier > 0
+                                ? `${r.traffic_multiplier}x`
+                                : t("relays.followNodeMultiplier")}
+                            </span>
+                            <span>·</span>
+                            <span>{t("nodes.resetDayShort", { day: r.reset_day || 1 })}</span>
+                            {expDays !== null && (
+                              <>
+                                <span>·</span>
+                                <span
+                                  className={cn(
+                                    expDays <= 0
+                                      ? "font-medium text-destructive"
+                                      : expDays <= 14
+                                        ? "font-medium text-warning"
+                                        : ""
+                                  )}
+                                >
+                                  {expDays <= 0
+                                    ? t("nodes.expired")
+                                    : t("nodes.daysLeft", { days: expDays })}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">-</span>
+                      )}
+                    </TableCell>
+
+                    <TableCell>
                       <div className="flex flex-wrap items-center gap-1">
                         <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
-                          {exit ? t("relays.modeTunnel") : t("relays.modeDirect")}
+                          {isExt
+                            ? t("relays.modeExternal")
+                            : exit
+                              ? t("relays.modeTunnel")
+                              : t("relays.modeDirect")}
                         </Badge>
-                        <Badge
-                          variant="outline"
-                          className="px-1.5 py-0 font-mono text-[10px] uppercase"
-                        >
-                          {r.network === "tcp,udp" ? "TCP+UDP" : r.network}
-                        </Badge>
+                        {!isExt && (
+                          <Badge
+                            variant="outline"
+                            className="px-1.5 py-0 font-mono text-[10px] uppercase"
+                          >
+                            {r.network === "tcp,udp" ? "TCP+UDP" : r.network}
+                          </Badge>
+                        )}
                       </div>
                     </TableCell>
 
@@ -495,6 +623,24 @@ export function RelaysPage() {
 
                     <TableCell className="text-right">
                       <div className="inline-flex items-center justify-end gap-1">
+                        {isExt && (
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-8"
+                                  aria-label={t("relays.resetTrafficAria")}
+                                  onClick={() => setResettingRelay(r)}
+                                >
+                                  <RotateCcw className="size-3.5" />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t("relays.resetTraffic")}</TooltipContent>
+                          </Tooltip>
+                        )}
                         <Tooltip>
                           <TooltipTrigger
                             render={
@@ -541,6 +687,18 @@ export function RelaysPage() {
       )}
 
       <RelayFormDialog open={formOpen} onOpenChange={setFormOpen} relay={editingRelay} />
+
+      <ConfirmActionDialog
+        open={Boolean(resettingRelay)}
+        onOpenChange={(o) => !o && setResettingRelay(null)}
+        title={t("relays.resetTrafficTitle")}
+        description={t("relays.resetTrafficDesc", {
+          name: resettingRelay ? formatDisplayName(resettingRelay) : "",
+        })}
+        confirmLabel={t("relays.resetTraffic")}
+        loading={resetTrafficMutation.isPending}
+        onConfirm={() => resettingRelay && resetTrafficMutation.mutate(resettingRelay.id)}
+      />
 
       <ConfirmDeleteDialog
         open={Boolean(deletingRelay)}

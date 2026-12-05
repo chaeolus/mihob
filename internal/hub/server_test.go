@@ -17,6 +17,7 @@ import (
 
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/protocol"
 )
 
 func TestHubEndToEndAPIAndSubscription(t *testing.T) {
@@ -815,5 +816,62 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, nil)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete relay failed: %d", resp.StatusCode)
+	}
+
+	// External commercial relay CRUD, inbound attribution, multiplier override, and traffic reset
+	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+		"name":                 "Vendor-IEPL",
+		"entry_type":           "external",
+		"entry_host":           "iepl.vendor.net",
+		"entry_port":           32001,
+		"target_inbound_id":    allIns[0].ID,
+		"traffic_limit":        10000,
+		"traffic_billing_mode": "bidirectional",
+		"traffic_multiplier":   2.0,
+		"reset_day":            1,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create external relay failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var extRelay model.Relay
+	_ = json.Unmarshal(raw, &extRelay)
+	if !extRelay.IsExternal() || extRelay.EntryNodeID != nil || extRelay.EntryHost != "iepl.vendor.net" {
+		t.Fatalf("unexpected external relay payload: %+v", extRelay)
+	}
+
+	userBefore, _ := store.GetUser(user.ID)
+	srv.ws.processTrafficReport(node.ID, &protocol.TrafficReportPayload{
+		NodeUpload:   100,
+		NodeDownload: 400,
+		Users: []protocol.UserTrafficDelta{
+			{InboundName: allIns[0].Name, InboundUser: user.Username, Upload: 100, Download: 400},
+		},
+		Inbounds: []protocol.InboundTrafficDelta{
+			{InboundName: allIns[0].Name, Upload: 100, Download: 400},
+		},
+	})
+
+	extAfter, _ := store.GetRelay(extRelay.ID)
+	if extAfter.TrafficUsed != 1000 || extAfter.UploadUsed != 500 || extAfter.DownloadUsed != 500 {
+		t.Fatalf("expected bidirectional external relay traffic 1000 (500/500), got %+v", extAfter)
+	}
+	inbAfter, _ := store.GetInbound(allIns[0].ID)
+	if inbAfter.TrafficUsed != 500 {
+		t.Fatalf("expected inbound traffic_used=500, got %d", inbAfter.TrafficUsed)
+	}
+	userAfter, _ := store.GetUser(user.ID)
+	// 500 raw bytes * 2.0 external relay multiplier override = 1000
+	if userAfter.TrafficUsed-userBefore.TrafficUsed != 1000 {
+		t.Fatalf("expected user traffic delta 1000 (2x multiplier), got %d", userAfter.TrafficUsed-userBefore.TrafficUsed)
+	}
+
+	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/relays/%d/reset-traffic", extRelay.ID), tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("reset relay traffic failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var extReset model.Relay
+	_ = json.Unmarshal(raw, &extReset)
+	if extReset.TrafficUsed != 0 || extReset.UploadUsed != 0 || extReset.DownloadUsed != 0 {
+		t.Fatalf("expected external relay traffic reset to 0, got %+v", extReset)
 	}
 }

@@ -12,10 +12,11 @@ func TestTrafficCollectorDrainAndRestore(t *testing.T) {
 	c.pendingNodeUp = 100
 	c.pendingNodeDown = 250
 	c.pendingUsers[userKey{inboundName: "vless-443", inboundUser: "alice"}] = [2]int64{40, 60}
+	c.pendingInbounds["vless-443"] = [2]int64{40, 60}
 	c.mu.Unlock()
 
 	rep := c.DrainReport()
-	if rep == nil || rep.NodeUpload != 100 || rep.NodeDownload != 250 || len(rep.Users) != 1 {
+	if rep == nil || rep.NodeUpload != 100 || rep.NodeDownload != 250 || len(rep.Users) != 1 || len(rep.Inbounds) != 1 {
 		t.Fatalf("unexpected drained report: %+v", rep)
 	}
 	if empty := c.DrainReport(); empty != nil {
@@ -30,6 +31,9 @@ func TestTrafficCollectorDrainAndRestore(t *testing.T) {
 		Users: []protocol.UserTrafficDelta{
 			{InboundName: "vless-443", InboundUser: "alice", Upload: 10, Download: 20},
 		},
+		Inbounds: []protocol.InboundTrafficDelta{
+			{InboundName: "vless-443", Upload: 10, Download: 20},
+		},
 	})
 
 	merged := c.DrainReport()
@@ -38,5 +42,8 @@ func TestTrafficCollectorDrainAndRestore(t *testing.T) {
 	}
 	if len(merged.Users) != 1 || merged.Users[0].Upload != 50 || merged.Users[0].Download != 80 {
 		t.Fatalf("unexpected merged user traffic: %+v", merged.Users)
+	}
+	if len(merged.Inbounds) != 1 || merged.Inbounds[0].Upload != 50 || merged.Inbounds[0].Download != 80 {
+		t.Fatalf("unexpected merged inbound traffic: %+v", merged.Inbounds)
 	}
 }
