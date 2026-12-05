@@ -50,6 +50,9 @@ type NodeFormValues = {
   tags: string[]
   traffic_limit_gb: number
   traffic_used_gb?: number
+  traffic_source: "mihomo" | "interface"
+  traffic_billing_mode: "bidirectional" | "unidirectional"
+  traffic_interface: string
   traffic_multiplier: number
   reset_day: number
   expire_date?: string
@@ -149,6 +152,9 @@ export function NodeFormDialog({
           .number()
           .min(0, t("nodes.form.validation.trafficUsedMin"))
           .optional(),
+        traffic_source: z.enum(["mihomo", "interface"]),
+        traffic_billing_mode: z.enum(["bidirectional", "unidirectional"]),
+        traffic_interface: z.string().trim(),
         traffic_multiplier: z.coerce
           .number()
           .min(0.1, t("nodes.form.validation.multiplierMin"))
@@ -178,6 +184,9 @@ export function NodeFormDialog({
       tags: [],
       traffic_limit_gb: 0,
       traffic_used_gb: 0,
+      traffic_source: "mihomo",
+      traffic_billing_mode: "bidirectional",
+      traffic_interface: "",
       traffic_multiplier: 1,
       reset_day: 1,
       expire_date: "",
@@ -211,6 +220,9 @@ export function NodeFormDialog({
           tags: node.tags ?? [],
           traffic_limit_gb: bytesToGB(node.traffic_limit),
           traffic_used_gb: bytesToGB(node.traffic_used),
+          traffic_source: node.traffic_source || "mihomo",
+          traffic_billing_mode: node.traffic_billing_mode || "bidirectional",
+          traffic_interface: node.traffic_interface || "",
           traffic_multiplier: node.traffic_multiplier || 1,
           reset_day: node.reset_day || 1,
           expire_date: toLocalDateInput(node.expire_at),
@@ -233,6 +245,9 @@ export function NodeFormDialog({
           tags: [],
           traffic_limit_gb: 0,
           traffic_used_gb: 0,
+          traffic_source: "mihomo",
+          traffic_billing_mode: "bidirectional",
+          traffic_interface: "",
           traffic_multiplier: 1,
           reset_day: 1,
           expire_date: "",
@@ -259,6 +274,9 @@ export function NodeFormDialog({
         host: values.host,
         tags: values.tags ?? [],
         traffic_limit: gbToBytes(values.traffic_limit_gb),
+        traffic_source: values.traffic_source,
+        traffic_billing_mode: values.traffic_billing_mode,
+        traffic_interface: values.traffic_interface?.trim() || "",
         traffic_multiplier: values.traffic_multiplier,
         reset_day: values.reset_day,
         expire_at,
@@ -321,6 +339,9 @@ export function NodeFormDialog({
     } else if (
       errors.traffic_limit_gb ||
       errors.traffic_used_gb ||
+      errors.traffic_source ||
+      errors.traffic_billing_mode ||
+      errors.traffic_interface ||
       errors.traffic_multiplier ||
       errors.reset_day ||
       errors.expire_date ||
@@ -499,6 +520,136 @@ export function NodeFormDialog({
                       />
                     )}
                   </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    <FormField
+                      control={form.control}
+                      name="traffic_source"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("nodes.form.trafficSource")}</FormLabel>
+                          <Select
+                            value={field.value}
+                            onValueChange={(v) =>
+                              field.onChange((v as "mihomo" | "interface") || "mihomo")
+                            }
+                          >
+                            <FormControl>
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="mihomo">
+                                {t("nodes.form.trafficSourceMihomo")}
+                              </SelectItem>
+                              <SelectItem value="interface">
+                                {t("nodes.form.trafficSourceInterface")}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <FormDescription>{t("nodes.form.trafficSourceDesc")}</FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                    <FormField
+                      control={form.control}
+                      name="traffic_billing_mode"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("nodes.form.trafficBillingMode")}</FormLabel>
+                          <Select
+                            value={field.value}
+                            onValueChange={(v) =>
+                              field.onChange(
+                                (v as "bidirectional" | "unidirectional") || "bidirectional"
+                              )
+                            }
+                          >
+                            <FormControl>
+                              <SelectTrigger className="w-full">
+                                <SelectValue />
+                              </SelectTrigger>
+                            </FormControl>
+                            <SelectContent>
+                              <SelectItem value="bidirectional">
+                                {t("nodes.form.trafficBillingBidirectional")}
+                              </SelectItem>
+                              <SelectItem value="unidirectional">
+                                {t("nodes.form.trafficBillingUnidirectional")}
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <FormDescription>
+                            {form.watch("traffic_source") === "interface"
+                              ? form.watch("traffic_billing_mode") === "bidirectional"
+                                ? t("nodes.form.trafficBillingInterfaceBiDesc")
+                                : t("nodes.form.trafficBillingInterfaceUniDesc")
+                              : form.watch("traffic_billing_mode") === "bidirectional"
+                                ? t("nodes.form.trafficBillingMihomoBiDesc")
+                                : t("nodes.form.trafficBillingMihomoUniDesc")}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  </div>
+
+                  {form.watch("traffic_source") === "interface" && (
+                    <FormField
+                      control={form.control}
+                      name="traffic_interface"
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t("nodes.form.trafficInterface")}</FormLabel>
+                          <FormControl>
+                            <Input
+                              placeholder={
+                                node?.detected_interface
+                                  ? t("nodes.form.trafficInterfaceAutoDetected", {
+                                      iface: node.detected_interface,
+                                    })
+                                  : t("nodes.form.trafficInterfacePlaceholder")
+                              }
+                              className="font-mono text-xs"
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormDescription>{t("nodes.form.trafficInterfaceDesc")}</FormDescription>
+                          {(node?.available_interfaces?.length ?? 0) > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant={!field.value ? "default" : "outline"}
+                                className="h-6 px-2 text-[11px]"
+                                onClick={() => field.onChange("")}
+                              >
+                                {t("nodes.form.trafficInterfaceAutoBtn")}
+                              </Button>
+                              {node?.available_interfaces?.map((iface) => {
+                                const active = field.value === iface
+                                return (
+                                  <Button
+                                    key={iface}
+                                    type="button"
+                                    size="sm"
+                                    variant={active ? "default" : "outline"}
+                                    className="h-6 px-2 font-mono text-[11px]"
+                                    onClick={() => field.onChange(active ? "" : iface)}
+                                  >
+                                    {iface}
+                                  </Button>
+                                )
+                              })}
+                            </div>
+                          )}
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
 
                   <div className="grid gap-4 sm:grid-cols-2">
                     <FormField

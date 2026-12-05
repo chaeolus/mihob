@@ -19,6 +19,7 @@ func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 	err := row.Scan(
 		&n.ID, &n.Name, &n.Host, &tagsJSON, &n.Token, &enabled,
 		&n.TrafficLimit, &n.TrafficUsed, &n.UploadUsed, &n.DownloadUsed,
+		&n.TrafficSource, &n.TrafficBillingMode, &n.TrafficInterface,
 		&n.TrafficMultiplier, &n.ResetDay, &lastReset, &expireAt, &n.BillingCycle, &n.Remark,
 		&serverTmplID, &n.ServerLogLevel, &serverIPv6, &outboundJSON, &n.ExtraServerYAML,
 		&n.MihomoVersion, &n.AgentVersion, &n.ConfigHash, &n.ConfigStatus,
@@ -27,6 +28,8 @@ func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 	if err != nil {
 		return nil, err
 	}
+	n.TrafficSource = model.NormalizeTrafficSource(n.TrafficSource)
+	n.TrafficBillingMode = model.NormalizeTrafficBillingMode(n.TrafficBillingMode)
 	n.Enabled = enabled == 1
 	_ = json.Unmarshal([]byte(tagsJSON), &n.Tags)
 	n.Tags = model.NormalizeTags(n.Tags)
@@ -67,6 +70,7 @@ func nullBoolToSQL(b *bool) any {
 const nodeSelectSQL = `
 SELECT n.id, n.name, n.host, n.tags, n.token, n.enabled,
        n.traffic_limit, n.traffic_used, n.upload_used, n.download_used,
+       n.traffic_source, n.traffic_billing_mode, n.traffic_interface,
        n.traffic_multiplier, n.reset_day, n.last_reset_at, n.expire_at, n.billing_cycle, n.remark,
        n.server_template_id, n.server_log_level, n.server_ipv6, n.outbound_config, n.extra_server_yaml,
        n.mihomo_version, n.agent_version, n.config_hash, n.config_status,
@@ -125,15 +129,17 @@ func (s *Store) CreateNode(n *model.Node) error {
 	if n.ResetDay < 1 || n.ResetDay > 31 {
 		n.ResetDay = 1
 	}
+	n.TrafficSource = model.NormalizeTrafficSource(n.TrafficSource)
+	n.TrafficBillingMode = model.NormalizeTrafficBillingMode(n.TrafficBillingMode)
 	n.Tags = model.NormalizeTags(n.Tags)
 	tagsJSON, _ := json.Marshal(n.Tags)
 	n.OutboundConfig.Normalize()
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	res, err := s.db.Exec(
-		`INSERT INTO nodes(name, host, tags, token, enabled, traffic_limit, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+		`INSERT INTO nodes(name, host, tags, token, enabled, traffic_limit, traffic_source, traffic_billing_mode, traffic_interface, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
 		n.Name, n.Host, string(tagsJSON), n.Token, boolToInt(n.Enabled),
-		n.TrafficLimit, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
+		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, now,
 	)
 	if err != nil {
@@ -153,15 +159,17 @@ func (s *Store) UpdateNode(n *model.Node) error {
 	if n.ResetDay < 1 || n.ResetDay > 31 {
 		n.ResetDay = 1
 	}
+	n.TrafficSource = model.NormalizeTrafficSource(n.TrafficSource)
+	n.TrafficBillingMode = model.NormalizeTrafficBillingMode(n.TrafficBillingMode)
 	n.Tags = model.NormalizeTags(n.Tags)
 	tagsJSON, _ := json.Marshal(n.Tags)
 	n.OutboundConfig.Normalize()
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	now := time.Now().UTC()
 	_, err := s.db.Exec(
-		`UPDATE nodes SET name=?, host=?, tags=?, enabled=?, traffic_limit=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
+		`UPDATE nodes SET name=?, host=?, tags=?, enabled=?, traffic_limit=?, traffic_source=?, traffic_billing_mode=?, traffic_interface=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
 		n.Name, n.Host, string(tagsJSON), boolToInt(n.Enabled),
-		n.TrafficLimit, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
+		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, n.ID,
 	)
 	return err
@@ -196,10 +204,22 @@ func (s *Store) SetNodeTraffic(id, trafficUsed int64) error {
 	if trafficUsed < 0 {
 		trafficUsed = 0
 	}
+	var oldUp, oldDown int64
+	_ = s.db.QueryRow(`SELECT upload_used, download_used FROM nodes WHERE id = ?`, id).Scan(&oldUp, &oldDown)
+
+	var newUp, newDown int64
+	if oldSum := oldUp + oldDown; oldSum > 0 && trafficUsed > 0 {
+		newUp = int64(float64(trafficUsed) * (float64(oldUp) / float64(oldSum)))
+		newDown = trafficUsed - newUp
+	} else {
+		newUp = trafficUsed / 2
+		newDown = trafficUsed - newUp
+	}
+
 	now := time.Now().UTC()
 	_, err := s.db.Exec(
-		`UPDATE nodes SET traffic_used=?, upload_used=0, download_used=?, updated_at=? WHERE id=?`,
-		trafficUsed, trafficUsed, now, id,
+		`UPDATE nodes SET traffic_used=?, upload_used=?, download_used=?, updated_at=? WHERE id=?`,
+		trafficUsed, newUp, newDown, now, id,
 	)
 	return err
 }
@@ -264,12 +284,16 @@ func (s *Store) UpdateNodeConfigStatus(id int64, hash, status, errMsg string) er
 }
 
 func (s *Store) AddNodeTraffic(id, up, down int64) error {
-	if up <= 0 && down <= 0 {
+	return s.AddNodeTrafficDetailed(id, up, down, up+down)
+}
+
+func (s *Store) AddNodeTrafficDetailed(id, up, down, usedDelta int64) error {
+	if up <= 0 && down <= 0 && usedDelta <= 0 {
 		return nil
 	}
 	_, err := s.db.Exec(
 		`UPDATE nodes SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
-		up, down, up+down, time.Now().UTC(), id,
+		up, down, usedDelta, time.Now().UTC(), id,
 	)
 	return err
 }

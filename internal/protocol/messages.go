@@ -54,16 +54,20 @@ type HelloPayload struct {
 }
 
 type HeartbeatPayload struct {
-	MihomoRunning     bool    `json:"mihomo_running"`
-	MihomoVersion     string  `json:"mihomo_version"`
-	CPUPercent        float64 `json:"cpu_percent"`
-	MemUsed           uint64  `json:"mem_used"`
-	MemTotal          uint64  `json:"mem_total"`
-	ActiveConnections int     `json:"active_connections"`
-	UpRate            int64   `json:"up_rate"`
-	DownRate          int64   `json:"down_rate"`
-	ConfigHash        string  `json:"config_hash"`
-	UptimeSec         int64   `json:"uptime_sec"`
+	MihomoRunning       bool     `json:"mihomo_running"`
+	MihomoVersion       string   `json:"mihomo_version"`
+	CPUPercent          float64  `json:"cpu_percent"`
+	MemUsed             uint64   `json:"mem_used"`
+	MemTotal            uint64   `json:"mem_total"`
+	ActiveConnections   int      `json:"active_connections"`
+	UpRate              int64    `json:"up_rate"`
+	DownRate            int64    `json:"down_rate"`
+	NicUpRate           int64    `json:"nic_up_rate"`
+	NicDownRate         int64    `json:"nic_down_rate"`
+	NicName             string   `json:"nic_name,omitempty"`
+	AvailableInterfaces []string `json:"available_interfaces,omitempty"`
+	ConfigHash          string   `json:"config_hash"`
+	UptimeSec           int64    `json:"uptime_sec"`
 }
 
 type CertFile struct {
@@ -73,9 +77,10 @@ type CertFile struct {
 }
 
 type PushConfigPayload struct {
-	ConfigYAML string     `json:"config_yaml"`
-	ConfigHash string     `json:"config_hash"`
-	Certs      []CertFile `json:"certs"`
+	ConfigYAML       string     `json:"config_yaml"`
+	ConfigHash       string     `json:"config_hash"`
+	Certs            []CertFile `json:"certs"`
+	TrafficInterface string     `json:"traffic_interface,omitempty"`
 }
 
 type ConfigAckPayload struct {
@@ -98,6 +103,9 @@ type UserTrafficDelta struct {
 type TrafficReportPayload struct {
 	NodeUpload   int64              `json:"node_upload"`
 	NodeDownload int64              `json:"node_download"`
+	NicUpload    int64              `json:"nic_upload"`
+	NicDownload  int64              `json:"nic_download"`
+	NicAvailable bool               `json:"nic_available,omitempty"`
 	Users        []UserTrafficDelta `json:"users"`
 }
 

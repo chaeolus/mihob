@@ -23,24 +23,28 @@ import (
 )
 
 type NodeRuntime struct {
-	Online            bool
-	MihomoRunning     bool
-	MihomoVersion     string
-	OS                string
-	Arch              string
-	UpgradeStatus     string
-	UpgradeError      string
-	UpgradeTarget     string
-	UpgradeRequestID  string
-	UpgradeStartedAt  time.Time
-	CPUPercent        float64
-	MemUsed           uint64
-	MemTotal          uint64
-	ActiveConnections int
-	UpRate            int64
-	DownRate          int64
-	ConfigHash        string
-	ConnectedAt       time.Time
+	Online              bool
+	MihomoRunning       bool
+	MihomoVersion       string
+	OS                  string
+	Arch                string
+	UpgradeStatus       string
+	UpgradeError        string
+	UpgradeTarget       string
+	UpgradeRequestID    string
+	UpgradeStartedAt    time.Time
+	CPUPercent          float64
+	MemUsed             uint64
+	MemTotal            uint64
+	ActiveConnections   int
+	UpRate              int64
+	DownRate            int64
+	NicUpRate           int64
+	NicDownRate         int64
+	DetectedInterface   string
+	AvailableInterfaces []string
+	ConfigHash          string
+	ConnectedAt         time.Time
 }
 
 type AgentConn struct {
@@ -103,8 +107,22 @@ func (m *WSManager) EnrichNode(n *model.Node) {
 	n.MemUsed = rt.MemUsed
 	n.MemTotal = rt.MemTotal
 	n.ActiveConnections = rt.ActiveConnections
-	n.UpRate = rt.UpRate
-	n.DownRate = rt.DownRate
+	n.DetectedInterface = rt.DetectedInterface
+	n.AvailableInterfaces = rt.AvailableInterfaces
+
+	src := model.NormalizeTrafficSource(n.TrafficSource)
+	billing := model.NormalizeTrafficBillingMode(n.TrafficBillingMode)
+	if src == model.TrafficSourceInterface && rt.DetectedInterface != "" {
+		n.UpRate = rt.NicUpRate
+		n.DownRate = rt.NicDownRate
+	} else if billing == model.TrafficBillingBidirectional {
+		leg := rt.UpRate + rt.DownRate
+		n.UpRate = leg
+		n.DownRate = leg
+	} else {
+		n.UpRate = rt.UpRate
+		n.DownRate = rt.DownRate
+	}
 	if rt.MihomoVersion != "" {
 		n.MihomoVersion = rt.MihomoVersion
 	}
@@ -248,6 +266,10 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 			ac.runtime.ActiveConnections = p.ActiveConnections
 			ac.runtime.UpRate = p.UpRate
 			ac.runtime.DownRate = p.DownRate
+			ac.runtime.NicUpRate = p.NicUpRate
+			ac.runtime.NicDownRate = p.NicDownRate
+			ac.runtime.DetectedInterface = p.NicName
+			ac.runtime.AvailableInterfaces = p.AvailableInterfaces
 			ac.runtime.ConfigHash = p.ConfigHash
 			if ac.runtime.UpgradeStatus == "upgrading" && p.MihomoVersion != "" && ac.runtime.UpgradeTarget != "" &&
 				compareSemver(p.MihomoVersion, ac.runtime.UpgradeTarget) >= 0 {
@@ -334,9 +356,10 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 	}
 	wasNodeExceeded := node.IsQuotaExceeded()
 
-	if report.NodeUpload > 0 || report.NodeDownload > 0 {
-		_ = m.store.AddNodeTraffic(nodeID, report.NodeUpload, report.NodeDownload)
-		_ = m.store.RecordTrafficHourly(nodeID, report.NodeUpload, report.NodeDownload)
+	nodeUp, nodeDown, nodeUsedDelta := computeNodeTrafficDelta(node, report)
+	if nodeUp > 0 || nodeDown > 0 || nodeUsedDelta > 0 {
+		_ = m.store.AddNodeTrafficDetailed(nodeID, nodeUp, nodeDown, nodeUsedDelta)
+		_ = m.store.RecordTrafficHourly(nodeID, nodeUp, nodeDown)
 	}
 
 	mult := node.TrafficMultiplier
@@ -397,8 +420,8 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 
 	// Re-check node quota
 	prevNodeUsed := node.TrafficUsed
-	node.TrafficUsed += report.NodeUpload + report.NodeDownload
-	if m.notify != nil && (report.NodeUpload > 0 || report.NodeDownload > 0) {
+	node.TrafficUsed += nodeUsedDelta
+	if m.notify != nil && nodeUsedDelta > 0 {
 		m.notify.NotifyNodeTrafficThreshold(node, prevNodeUsed, node.TrafficUsed)
 	}
 	if !wasNodeExceeded && node.IsQuotaExceeded() {
@@ -522,9 +545,10 @@ func (m *WSManager) PushConfigToNode(nodeID int64) error {
 	}
 
 	env, err := protocol.NewEnvelope(protocol.MsgPushConfig, crypto.RandomHex(6), protocol.PushConfigPayload{
-		ConfigYAML: bundle.ConfigYAML,
-		ConfigHash: bundle.ConfigHash,
-		Certs:      bundle.Certs,
+		ConfigYAML:       bundle.ConfigYAML,
+		ConfigHash:       bundle.ConfigHash,
+		Certs:            bundle.Certs,
+		TrafficInterface: node.TrafficInterface,
 	})
 	if err != nil {
 		return err
@@ -665,6 +689,34 @@ func (m *WSManager) IsNodeOnline(nodeID int64) bool {
 	_, ok := m.conns[nodeID]
 	m.mu.RUnlock()
 	return ok
+}
+
+func computeNodeTrafficDelta(node *model.Node, report *protocol.TrafficReportPayload) (up, down, usedDelta int64) {
+	if node == nil || report == nil {
+		return 0, 0, 0
+	}
+	src := model.NormalizeTrafficSource(node.TrafficSource)
+	billing := model.NormalizeTrafficBillingMode(node.TrafficBillingMode)
+
+	if src == model.TrafficSourceInterface && report.NicAvailable {
+		up = max(report.NicUpload, 0)
+		down = max(report.NicDownload, 0)
+		if billing == model.TrafficBillingBidirectional {
+			usedDelta = up + down
+		} else {
+			// Single-direction VPS billing typically meters outbound TX
+			usedDelta = up
+		}
+		return up, down, usedDelta
+	}
+
+	rawUp := max(report.NodeUpload, 0)
+	rawDown := max(report.NodeDownload, 0)
+	if billing == model.TrafficBillingBidirectional {
+		leg := rawUp + rawDown
+		return leg, leg, 2 * leg
+	}
+	return rawUp, rawDown, rawUp + rawDown
 }
 
 func (m *WSManager) RegisterWARPOnNode(ctx context.Context, nodeID int64, protocolName, license, jwt string) (*warp.Result, error) {

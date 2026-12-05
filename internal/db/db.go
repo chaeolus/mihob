@@ -104,6 +104,9 @@ CREATE TABLE IF NOT EXISTS nodes (
 	traffic_used INTEGER NOT NULL DEFAULT 0,
 	upload_used INTEGER NOT NULL DEFAULT 0,
 	download_used INTEGER NOT NULL DEFAULT 0,
+	traffic_source TEXT NOT NULL DEFAULT 'mihomo',
+	traffic_billing_mode TEXT NOT NULL DEFAULT 'bidirectional',
+	traffic_interface TEXT NOT NULL DEFAULT '',
 	traffic_multiplier REAL NOT NULL DEFAULT 1.0,
 	reset_day INTEGER NOT NULL DEFAULT 1,
 	last_reset_at DATETIME,
@@ -357,6 +360,15 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 		return err
 	}
 	if err := s.ensureColumn("nodes", "extra_server_yaml", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("nodes", "traffic_source", "TEXT NOT NULL DEFAULT 'mihomo'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("nodes", "traffic_billing_mode", "TEXT NOT NULL DEFAULT 'bidirectional'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("nodes", "traffic_interface", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS user_nodes`)

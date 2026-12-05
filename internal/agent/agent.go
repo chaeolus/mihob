@@ -33,6 +33,7 @@ type Agent struct {
 	sup       *MihomoSupervisor
 	cfSup     *CloudflaredSupervisor
 	collector *TrafficCollector
+	nic       *NICCollector
 	startedAt time.Time
 }
 
@@ -43,6 +44,7 @@ func New(cfg Config) *Agent {
 		sup:       sup,
 		cfSup:     NewCloudflaredSupervisor(cfg.Cloudflared),
 		collector: NewTrafficCollector(sup),
+		nic:       NewNICCollector(),
 		startedAt: time.Now(),
 	}
 }
@@ -53,6 +55,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}
 	a.cfSup.Start(ctx)
 	a.collector.Start(ctx)
+	a.nic.Start(ctx)
 
 	wsURL, err := buildAgentWSURL(a.cfg.HubURL)
 	if err != nil {
@@ -155,23 +158,39 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 			case <-hbTicker.C:
 				running, mVer, cfgHash := a.sup.Status()
 				conns, upRate, downRate, memUsed := a.collector.SnapshotLive()
+				nicName, availIfaces, nicUpRate, nicDownRate := a.nic.SnapshotLive()
 				if err := sendEnv(protocol.MsgHeartbeat, "", protocol.HeartbeatPayload{
-					MihomoRunning:     running,
-					MihomoVersion:     mVer,
-					MemUsed:           memUsed,
-					ActiveConnections: conns,
-					UpRate:            upRate,
-					DownRate:          downRate,
-					ConfigHash:        cfgHash,
-					UptimeSec:         int64(time.Since(a.startedAt).Seconds()),
+					MihomoRunning:       running,
+					MihomoVersion:       mVer,
+					MemUsed:             memUsed,
+					ActiveConnections:   conns,
+					UpRate:              upRate,
+					DownRate:            downRate,
+					NicUpRate:           nicUpRate,
+					NicDownRate:         nicDownRate,
+					NicName:             nicName,
+					AvailableInterfaces: availIfaces,
+					ConfigHash:          cfgHash,
+					UptimeSec:           int64(time.Since(a.startedAt).Seconds()),
 				}); err != nil {
 					cancel()
 					return
 				}
 			case <-trTicker.C:
-				if rep := a.collector.DrainReport(); rep != nil {
+				rep := a.collector.DrainReport()
+				nicUp, nicDown, nicOK := a.nic.Drain()
+				if rep == nil && nicOK && (nicUp > 0 || nicDown > 0) {
+					rep = &protocol.TrafficReportPayload{}
+				}
+				if rep != nil {
+					rep.NicUpload = nicUp
+					rep.NicDownload = nicDown
+					rep.NicAvailable = nicOK
 					if err := sendEnv(protocol.MsgTrafficReport, "", rep); err != nil {
 						a.collector.RestoreReport(rep)
+						if nicOK {
+							a.nic.Restore(nicUp, nicDown)
+						}
 						cancel()
 						return
 					}
@@ -192,6 +211,7 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
 				continue
 			}
+			a.nic.SetTargetInterface(p.TrafficInterface)
 			log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d)", p.ConfigHash, len(p.Certs))
 			err := a.sup.ApplyConfig(&p)
 			ack := protocol.ConfigAckPayload{

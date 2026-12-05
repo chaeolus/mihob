@@ -44,6 +44,8 @@ export type OutboundType = "wireguard" | "masque" | "socks5" | "http" | "mihob-n
 export type OutboundRouteMode = "none" | "split" | "global"
 export type OutboundIPVersion = "" | "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer"
 export type MASQUENetwork = "" | "quic" | "h2" | "h3-l4proxy"
+export type TrafficSource = "mihomo" | "interface"
+export type TrafficBillingMode = "bidirectional" | "unidirectional"
 
 export interface NodeOutbound {
   name: string
@@ -114,6 +116,9 @@ export interface Node {
   traffic_used: number
   upload_used: number
   download_used: number
+  traffic_source: TrafficSource
+  traffic_billing_mode: TrafficBillingMode
+  traffic_interface: string
   traffic_multiplier: number
   reset_day: number
   last_reset_at: string | null
@@ -146,6 +151,8 @@ export interface Node {
   active_connections: number
   up_rate: number
   down_rate: number
+  detected_interface?: string
+  available_interfaces?: string[]
   inbound_count: number
 }
 

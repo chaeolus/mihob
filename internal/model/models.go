@@ -47,10 +47,28 @@ func IsValidProtocol(p string) bool {
 }
 
 const (
-	TemplateKindClient = "client"
-	TemplateKindServer = "server"
-	RelayUsername      = "_mihob_relay"
+	TemplateKindClient           = "client"
+	TemplateKindServer           = "server"
+	RelayUsername                = "_mihob_relay"
+	TrafficSourceMihomo          = "mihomo"
+	TrafficSourceInterface       = "interface"
+	TrafficBillingBidirectional  = "bidirectional"
+	TrafficBillingUnidirectional = "unidirectional"
 )
+
+func NormalizeTrafficSource(s string) string {
+	if strings.EqualFold(strings.TrimSpace(s), TrafficSourceInterface) {
+		return TrafficSourceInterface
+	}
+	return TrafficSourceMihomo
+}
+
+func NormalizeTrafficBillingMode(m string) string {
+	if strings.EqualFold(strings.TrimSpace(m), TrafficBillingUnidirectional) {
+		return TrafficBillingUnidirectional
+	}
+	return TrafficBillingBidirectional
+}
 
 func NormalizeTemplateKind(kind string) string {
 	if kind == TemplateKindServer {
@@ -77,51 +95,56 @@ type Admin struct {
 }
 
 type Node struct {
-	ID                int64              `json:"id"`
-	Name              string             `json:"name"`
-	Host              string             `json:"host"`
-	Tags              []string           `json:"tags"`
-	Token             string             `json:"token"`
-	Enabled           bool               `json:"enabled"`
-	TrafficLimit      int64              `json:"traffic_limit"`
-	TrafficUsed       int64              `json:"traffic_used"`
-	UploadUsed        int64              `json:"upload_used"`
-	DownloadUsed      int64              `json:"download_used"`
-	TrafficMultiplier float64            `json:"traffic_multiplier"`
-	ResetDay          int                `json:"reset_day"`
-	LastResetAt       *time.Time         `json:"last_reset_at"`
-	ExpireAt          *time.Time         `json:"expire_at"`
-	BillingCycle      string             `json:"billing_cycle"`
-	Remark            string             `json:"remark"`
-	ServerTemplateID  *int64             `json:"server_template_id"`
-	ServerLogLevel    string             `json:"server_log_level"`
-	ServerIPv6        *bool              `json:"server_ipv6"`
-	OutboundConfig    NodeOutboundConfig `json:"outbound_config"`
-	ExtraServerYAML   string             `json:"extra_server_yaml"`
-	MihomoVersion     string             `json:"mihomo_version"`
-	AgentVersion      string             `json:"agent_version"`
-	ConfigHash        string             `json:"config_hash"`
-	ConfigStatus      string             `json:"config_status"`
-	ConfigError       string             `json:"config_error"`
-	LastSeenAt        *time.Time         `json:"last_seen_at"`
-	CreatedAt         time.Time          `json:"created_at"`
-	UpdatedAt         time.Time          `json:"updated_at"`
+	ID                 int64              `json:"id"`
+	Name               string             `json:"name"`
+	Host               string             `json:"host"`
+	Tags               []string           `json:"tags"`
+	Token              string             `json:"token"`
+	Enabled            bool               `json:"enabled"`
+	TrafficLimit       int64              `json:"traffic_limit"`
+	TrafficUsed        int64              `json:"traffic_used"`
+	UploadUsed         int64              `json:"upload_used"`
+	DownloadUsed       int64              `json:"download_used"`
+	TrafficSource      string             `json:"traffic_source"`
+	TrafficBillingMode string             `json:"traffic_billing_mode"`
+	TrafficInterface   string             `json:"traffic_interface"`
+	TrafficMultiplier  float64            `json:"traffic_multiplier"`
+	ResetDay           int                `json:"reset_day"`
+	LastResetAt        *time.Time         `json:"last_reset_at"`
+	ExpireAt           *time.Time         `json:"expire_at"`
+	BillingCycle       string             `json:"billing_cycle"`
+	Remark             string             `json:"remark"`
+	ServerTemplateID   *int64             `json:"server_template_id"`
+	ServerLogLevel     string             `json:"server_log_level"`
+	ServerIPv6         *bool              `json:"server_ipv6"`
+	OutboundConfig     NodeOutboundConfig `json:"outbound_config"`
+	ExtraServerYAML    string             `json:"extra_server_yaml"`
+	MihomoVersion      string             `json:"mihomo_version"`
+	AgentVersion       string             `json:"agent_version"`
+	ConfigHash         string             `json:"config_hash"`
+	ConfigStatus       string             `json:"config_status"`
+	ConfigError        string             `json:"config_error"`
+	LastSeenAt         *time.Time         `json:"last_seen_at"`
+	CreatedAt          time.Time          `json:"created_at"`
+	UpdatedAt          time.Time          `json:"updated_at"`
 
 	// Runtime fields populated from WS manager
-	Online            bool    `json:"online"`
-	MihomoRunning     bool    `json:"mihomo_running"`
-	OS                string  `json:"os,omitempty"`
-	Arch              string  `json:"arch,omitempty"`
-	UpgradeStatus     string  `json:"upgrade_status,omitempty"` // "" | "upgrading" | "success" | "error"
-	UpgradeError      string  `json:"upgrade_error,omitempty"`
-	UpgradeTarget     string  `json:"upgrade_target,omitempty"`
-	CPUPercent        float64 `json:"cpu_percent"`
-	MemUsed           uint64  `json:"mem_used"`
-	MemTotal          uint64  `json:"mem_total"`
-	ActiveConnections int     `json:"active_connections"`
-	UpRate            int64   `json:"up_rate"`
-	DownRate          int64   `json:"down_rate"`
-	InboundCount      int     `json:"inbound_count"`
+	Online              bool     `json:"online"`
+	MihomoRunning       bool     `json:"mihomo_running"`
+	OS                  string   `json:"os,omitempty"`
+	Arch                string   `json:"arch,omitempty"`
+	UpgradeStatus       string   `json:"upgrade_status,omitempty"` // "" | "upgrading" | "success" | "error"
+	UpgradeError        string   `json:"upgrade_error,omitempty"`
+	UpgradeTarget       string   `json:"upgrade_target,omitempty"`
+	CPUPercent          float64  `json:"cpu_percent"`
+	MemUsed             uint64   `json:"mem_used"`
+	MemTotal            uint64   `json:"mem_total"`
+	ActiveConnections   int      `json:"active_connections"`
+	UpRate              int64    `json:"up_rate"`
+	DownRate            int64    `json:"down_rate"`
+	DetectedInterface   string   `json:"detected_interface,omitempty"`
+	AvailableInterfaces []string `json:"available_interfaces,omitempty"`
+	InboundCount        int      `json:"inbound_count"`
 }
 
 type ClientEndpointSource struct {

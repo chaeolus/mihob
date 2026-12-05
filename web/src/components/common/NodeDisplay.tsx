@@ -233,6 +233,18 @@ export function NodeMetaSummary({ node }: { node: Node }) {
 
   const tooltipLines: string[] = [
     t("nodes.metaTooltipMultiplier", { value: node.traffic_multiplier }),
+    t("nodes.metaTooltipTrafficMode", {
+      source:
+        node.traffic_source === "interface"
+          ? node.traffic_interface ||
+            node.detected_interface ||
+            t("nodes.form.trafficSourceInterface")
+          : t("nodes.form.trafficSourceMihomo"),
+      billing:
+        node.traffic_billing_mode === "unidirectional"
+          ? t("nodes.billingUniShort")
+          : t("nodes.billingBiShort"),
+    }),
     t("nodes.metaTooltipReset", { day: node.reset_day }),
   ]
   if (node.billing_cycle) {

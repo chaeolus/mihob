@@ -62,21 +62,24 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name              string                    `json:"name"`
-		Host              string                    `json:"host"`
-		Tags              []string                  `json:"tags"`
-		Enabled           *bool                     `json:"enabled"`
-		TrafficLimit      int64                     `json:"traffic_limit"`
-		TrafficMultiplier float64                   `json:"traffic_multiplier"`
-		ResetDay          int                       `json:"reset_day"`
-		ExpireAt          *time.Time                `json:"expire_at"`
-		BillingCycle      string                    `json:"billing_cycle"`
-		Remark            string                    `json:"remark"`
-		ServerTemplateID  *int64                    `json:"server_template_id"`
-		ServerLogLevel    string                    `json:"server_log_level"`
-		ServerIPv6        *bool                     `json:"server_ipv6"`
-		OutboundConfig    *model.NodeOutboundConfig `json:"outbound_config"`
-		ExtraServerYAML   string                    `json:"extra_server_yaml"`
+		Name               string                    `json:"name"`
+		Host               string                    `json:"host"`
+		Tags               []string                  `json:"tags"`
+		Enabled            *bool                     `json:"enabled"`
+		TrafficLimit       int64                     `json:"traffic_limit"`
+		TrafficSource      string                    `json:"traffic_source"`
+		TrafficBillingMode string                    `json:"traffic_billing_mode"`
+		TrafficInterface   string                    `json:"traffic_interface"`
+		TrafficMultiplier  float64                   `json:"traffic_multiplier"`
+		ResetDay           int                       `json:"reset_day"`
+		ExpireAt           *time.Time                `json:"expire_at"`
+		BillingCycle       string                    `json:"billing_cycle"`
+		Remark             string                    `json:"remark"`
+		ServerTemplateID   *int64                    `json:"server_template_id"`
+		ServerLogLevel     string                    `json:"server_log_level"`
+		ServerIPv6         *bool                     `json:"server_ipv6"`
+		OutboundConfig     *model.NodeOutboundConfig `json:"outbound_config"`
+		ExtraServerYAML    string                    `json:"extra_server_yaml"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -116,21 +119,24 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 	node := &model.Node{
-		Name:              strings.TrimSpace(req.Name),
-		Host:              strings.TrimSpace(req.Host),
-		Tags:              model.NormalizeTags(req.Tags),
-		Enabled:           enabled,
-		TrafficLimit:      req.TrafficLimit,
-		TrafficMultiplier: req.TrafficMultiplier,
-		ResetDay:          req.ResetDay,
-		ExpireAt:          req.ExpireAt,
-		BillingCycle:      strings.TrimSpace(req.BillingCycle),
-		Remark:            strings.TrimSpace(req.Remark),
-		ServerTemplateID:  req.ServerTemplateID,
-		ServerLogLevel:    req.ServerLogLevel,
-		ServerIPv6:        req.ServerIPv6,
-		OutboundConfig:    outboundCfg,
-		ExtraServerYAML:   req.ExtraServerYAML,
+		Name:               strings.TrimSpace(req.Name),
+		Host:               strings.TrimSpace(req.Host),
+		Tags:               model.NormalizeTags(req.Tags),
+		Enabled:            enabled,
+		TrafficLimit:       req.TrafficLimit,
+		TrafficSource:      model.NormalizeTrafficSource(req.TrafficSource),
+		TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
+		TrafficInterface:   strings.TrimSpace(req.TrafficInterface),
+		TrafficMultiplier:  req.TrafficMultiplier,
+		ResetDay:           req.ResetDay,
+		ExpireAt:           req.ExpireAt,
+		BillingCycle:       strings.TrimSpace(req.BillingCycle),
+		Remark:             strings.TrimSpace(req.Remark),
+		ServerTemplateID:   req.ServerTemplateID,
+		ServerLogLevel:     req.ServerLogLevel,
+		ServerIPv6:         req.ServerIPv6,
+		OutboundConfig:     outboundCfg,
+		ExtraServerYAML:    req.ExtraServerYAML,
 	}
 	if err := s.store.CreateNode(node); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -152,22 +158,25 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name              string                    `json:"name"`
-		Host              string                    `json:"host"`
-		Tags              []string                  `json:"tags"`
-		Enabled           *bool                     `json:"enabled"`
-		TrafficLimit      int64                     `json:"traffic_limit"`
-		TrafficUsed       *int64                    `json:"traffic_used"`
-		TrafficMultiplier float64                   `json:"traffic_multiplier"`
-		ResetDay          int                       `json:"reset_day"`
-		ExpireAt          *time.Time                `json:"expire_at"`
-		BillingCycle      string                    `json:"billing_cycle"`
-		Remark            string                    `json:"remark"`
-		ServerTemplateID  *int64                    `json:"server_template_id"`
-		ServerLogLevel    string                    `json:"server_log_level"`
-		ServerIPv6        *bool                     `json:"server_ipv6"`
-		OutboundConfig    *model.NodeOutboundConfig `json:"outbound_config"`
-		ExtraServerYAML   string                    `json:"extra_server_yaml"`
+		Name               string                    `json:"name"`
+		Host               string                    `json:"host"`
+		Tags               []string                  `json:"tags"`
+		Enabled            *bool                     `json:"enabled"`
+		TrafficLimit       int64                     `json:"traffic_limit"`
+		TrafficUsed        *int64                    `json:"traffic_used"`
+		TrafficSource      string                    `json:"traffic_source"`
+		TrafficBillingMode string                    `json:"traffic_billing_mode"`
+		TrafficInterface   string                    `json:"traffic_interface"`
+		TrafficMultiplier  float64                   `json:"traffic_multiplier"`
+		ResetDay           int                       `json:"reset_day"`
+		ExpireAt           *time.Time                `json:"expire_at"`
+		BillingCycle       string                    `json:"billing_cycle"`
+		Remark             string                    `json:"remark"`
+		ServerTemplateID   *int64                    `json:"server_template_id"`
+		ServerLogLevel     string                    `json:"server_log_level"`
+		ServerIPv6         *bool                     `json:"server_ipv6"`
+		OutboundConfig     *model.NodeOutboundConfig `json:"outbound_config"`
+		ExtraServerYAML    string                    `json:"extra_server_yaml"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -214,6 +223,13 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		existing.Enabled = *req.Enabled
 	}
 	existing.TrafficLimit = req.TrafficLimit
+	if strings.TrimSpace(req.TrafficSource) != "" {
+		existing.TrafficSource = model.NormalizeTrafficSource(req.TrafficSource)
+	}
+	if strings.TrimSpace(req.TrafficBillingMode) != "" {
+		existing.TrafficBillingMode = model.NormalizeTrafficBillingMode(req.TrafficBillingMode)
+	}
+	existing.TrafficInterface = strings.TrimSpace(req.TrafficInterface)
 	existing.TrafficMultiplier = req.TrafficMultiplier
 	existing.ResetDay = req.ResetDay
 	existing.ExpireAt = req.ExpireAt
@@ -237,9 +253,13 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		existing.TrafficUsed = val
-		existing.UploadUsed = 0
-		existing.DownloadUsed = val
+		if reloaded, err := s.store.GetNode(existing.ID); err == nil {
+			existing.TrafficUsed = reloaded.TrafficUsed
+			existing.UploadUsed = reloaded.UploadUsed
+			existing.DownloadUsed = reloaded.DownloadUsed
+		} else {
+			existing.TrafficUsed = val
+		}
 	}
 	s.ws.PushConfigToNodes(append([]int64{existing.ID}, prevTargets...))
 	s.ws.EnrichNode(existing)
