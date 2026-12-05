@@ -241,9 +241,16 @@ export function NodeMetaSummary({ node }: { node: Node }) {
             t("nodes.form.trafficSourceInterface")
           : t("nodes.form.trafficSourceMihomo"),
       billing:
-        node.traffic_billing_mode === "unidirectional"
-          ? t("nodes.billingUniShort")
-          : t("nodes.billingBiShort"),
+        node.traffic_billing_mode === "inbound"
+          ? t("nodes.form.trafficBillingInbound")
+          : node.traffic_billing_mode === "max"
+            ? t("nodes.form.trafficBillingMax")
+            : node.traffic_billing_mode === "outbound" ||
+                String(node.traffic_billing_mode) === "unidirectional"
+              ? node.traffic_source === "interface"
+                ? t("nodes.form.trafficBillingOutbound")
+                : t("nodes.billingUniShort")
+              : t("nodes.billingBiShort"),
     }),
     t("nodes.metaTooltipReset", { day: node.reset_day }),
   ]

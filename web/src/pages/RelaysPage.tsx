@@ -929,7 +929,8 @@ export function RelaysPage() {
                             />
                             <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                               <span>
-                                {pool.traffic_billing_mode === "unidirectional"
+                                {pool.traffic_billing_mode &&
+                                pool.traffic_billing_mode !== "bidirectional"
                                   ? t("nodes.form.trafficBillingUnidirectional")
                                   : t("nodes.form.trafficBillingBidirectional")}
                               </span>

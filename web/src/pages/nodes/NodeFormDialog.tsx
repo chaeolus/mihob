@@ -40,9 +40,15 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
 import { bytesToGB, gbToBytes } from "@/lib/format"
-import type { Node, NodeOutboundConfig } from "@/lib/types"
+import type { Node, NodeOutboundConfig, TrafficBillingMode } from "@/lib/types"
 import { NodeOutboundEditor } from "./NodeOutboundEditor"
 import { ServerConfigPreviewCard } from "./ServerConfigPreviewCard"
+
+function normalizeBillingMode(raw?: string): TrafficBillingMode {
+  if (raw === "outbound" || raw === "unidirectional") return "outbound"
+  if (raw === "inbound" || raw === "max") return raw
+  return "bidirectional"
+}
 
 type NodeFormValues = {
   name: string
@@ -51,7 +57,7 @@ type NodeFormValues = {
   traffic_limit_gb: number
   traffic_used_gb?: number
   traffic_source: "mihomo" | "interface"
-  traffic_billing_mode: "bidirectional" | "unidirectional"
+  traffic_billing_mode: TrafficBillingMode
   traffic_interface: string
   traffic_multiplier: number
   reset_day: number
@@ -153,7 +159,7 @@ export function NodeFormDialog({
           .min(0, t("nodes.form.validation.trafficUsedMin"))
           .optional(),
         traffic_source: z.enum(["mihomo", "interface"]),
-        traffic_billing_mode: z.enum(["bidirectional", "unidirectional"]),
+        traffic_billing_mode: z.enum(["bidirectional", "outbound", "inbound", "max"]),
         traffic_interface: z.string().trim(),
         traffic_multiplier: z.coerce
           .number()
@@ -221,7 +227,7 @@ export function NodeFormDialog({
           traffic_limit_gb: bytesToGB(node.traffic_limit),
           traffic_used_gb: bytesToGB(node.traffic_used),
           traffic_source: node.traffic_source || "mihomo",
-          traffic_billing_mode: node.traffic_billing_mode || "bidirectional",
+          traffic_billing_mode: normalizeBillingMode(node.traffic_billing_mode),
           traffic_interface: node.traffic_interface || "",
           traffic_multiplier: node.traffic_multiplier || 1,
           reset_day: node.reset_day || 1,
@@ -521,7 +527,7 @@ export function NodeFormDialog({
                     )}
                   </div>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="grid items-start gap-4 sm:grid-cols-2">
                     <FormField
                       control={form.control}
                       name="traffic_source"
@@ -530,9 +536,17 @@ export function NodeFormDialog({
                           <FormLabel>{t("nodes.form.trafficSource")}</FormLabel>
                           <Select
                             value={field.value}
-                            onValueChange={(v) =>
-                              field.onChange((v as "mihomo" | "interface") || "mihomo")
-                            }
+                            onValueChange={(v) => {
+                              const nextSource = (v as "mihomo" | "interface") || "mihomo"
+                              field.onChange(nextSource)
+                              const curDir = form.getValues("traffic_billing_mode")
+                              if (
+                                nextSource === "mihomo" &&
+                                (curDir === "inbound" || curDir === "max")
+                              ) {
+                                form.setValue("traffic_billing_mode", "outbound")
+                              }
+                            }}
                           >
                             <FormControl>
                               <SelectTrigger className="w-full">
@@ -556,43 +570,62 @@ export function NodeFormDialog({
                     <FormField
                       control={form.control}
                       name="traffic_billing_mode"
-                      render={({ field }) => (
-                        <FormItem>
-                          <FormLabel>{t("nodes.form.trafficBillingMode")}</FormLabel>
-                          <Select
-                            value={field.value}
-                            onValueChange={(v) =>
-                              field.onChange(
-                                (v as "bidirectional" | "unidirectional") || "bidirectional"
-                              )
-                            }
-                          >
-                            <FormControl>
-                              <SelectTrigger className="w-full">
-                                <SelectValue />
-                              </SelectTrigger>
-                            </FormControl>
-                            <SelectContent>
-                              <SelectItem value="bidirectional">
-                                {t("nodes.form.trafficBillingBidirectional")}
-                              </SelectItem>
-                              <SelectItem value="unidirectional">
-                                {t("nodes.form.trafficBillingUnidirectional")}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                          <FormDescription>
-                            {form.watch("traffic_source") === "interface"
-                              ? form.watch("traffic_billing_mode") === "bidirectional"
-                                ? t("nodes.form.trafficBillingInterfaceBiDesc")
+                      render={({ field }) => {
+                        const isNIC = form.watch("traffic_source") === "interface"
+                        const mode = field.value
+                        const desc = isNIC
+                          ? mode === "bidirectional"
+                            ? t("nodes.form.trafficBillingInterfaceBiDesc")
+                            : mode === "inbound"
+                              ? t("nodes.form.trafficBillingInterfaceInDesc")
+                              : mode === "max"
+                                ? t("nodes.form.trafficBillingInterfaceMaxDesc")
                                 : t("nodes.form.trafficBillingInterfaceUniDesc")
-                              : form.watch("traffic_billing_mode") === "bidirectional"
-                                ? t("nodes.form.trafficBillingMihomoBiDesc")
-                                : t("nodes.form.trafficBillingMihomoUniDesc")}
-                          </FormDescription>
-                          <FormMessage />
-                        </FormItem>
-                      )}
+                          : mode === "bidirectional"
+                            ? t("nodes.form.trafficBillingMihomoBiDesc")
+                            : t("nodes.form.trafficBillingMihomoUniDesc")
+                        return (
+                          <FormItem>
+                            <FormLabel>{t("nodes.form.trafficBillingMode")}</FormLabel>
+                            <Select
+                              value={field.value}
+                              onValueChange={(v) =>
+                                field.onChange((v as TrafficBillingMode) || "bidirectional")
+                              }
+                            >
+                              <FormControl>
+                                <SelectTrigger className="w-full">
+                                  <SelectValue />
+                                </SelectTrigger>
+                              </FormControl>
+                              <SelectContent>
+                                <SelectItem value="bidirectional">
+                                  {t("nodes.form.trafficBillingBidirectional")}
+                                </SelectItem>
+                                {isNIC ? (
+                                  <>
+                                    <SelectItem value="outbound">
+                                      {t("nodes.form.trafficBillingOutbound")}
+                                    </SelectItem>
+                                    <SelectItem value="inbound">
+                                      {t("nodes.form.trafficBillingInbound")}
+                                    </SelectItem>
+                                    <SelectItem value="max">
+                                      {t("nodes.form.trafficBillingMax")}
+                                    </SelectItem>
+                                  </>
+                                ) : (
+                                  <SelectItem value="outbound">
+                                    {t("nodes.form.trafficBillingUnidirectional")}
+                                  </SelectItem>
+                                )}
+                              </SelectContent>
+                            </Select>
+                            <FormDescription>{desc}</FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )
+                      }}
                     />
                   </div>
 

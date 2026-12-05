@@ -36,7 +36,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { api, queryKeys } from "@/lib/api"
 import { bytesToGB, gbToBytes } from "@/lib/format"
-import type { RelayPool, RelayPoolInput, TrafficBillingMode } from "@/lib/types"
+import type { RelayPool, RelayPoolInput } from "@/lib/types"
 
 function toLocalDateInput(iso: string | null): string {
   if (!iso) return ""
@@ -51,7 +51,7 @@ type PoolFormValues = {
   default_host: string
   traffic_limit_gb: number
   traffic_used_gb?: number
-  traffic_billing_mode: TrafficBillingMode
+  traffic_billing_mode: "bidirectional" | "outbound"
   traffic_multiplier: number
   reset_day: number
   billing_cycle: string
@@ -81,7 +81,7 @@ export function RelayPoolDialog({
         default_host: z.string().trim(),
         traffic_limit_gb: z.coerce.number().min(0),
         traffic_used_gb: z.coerce.number().min(0).optional(),
-        traffic_billing_mode: z.enum(["bidirectional", "unidirectional"]),
+        traffic_billing_mode: z.enum(["bidirectional", "outbound"]),
         traffic_multiplier: z.coerce.number().min(0).max(100),
         reset_day: z.coerce.number().int().min(1).max(31),
         billing_cycle: z.string(),
@@ -124,7 +124,10 @@ export function RelayPoolDialog({
         default_host: pool.default_host || "",
         traffic_limit_gb: bytesToGB(pool.traffic_limit || 0),
         traffic_used_gb: bytesToGB(pool.traffic_used || 0),
-        traffic_billing_mode: pool.traffic_billing_mode || "bidirectional",
+        traffic_billing_mode:
+          pool.traffic_billing_mode && pool.traffic_billing_mode !== "bidirectional"
+            ? "outbound"
+            : "bidirectional",
         traffic_multiplier: pool.traffic_multiplier || 0,
         reset_day: pool.reset_day || 1,
         billing_cycle: pool.billing_cycle || "none",
@@ -361,7 +364,7 @@ export function RelayPoolDialog({
                           <SelectItem value="bidirectional">
                             {t("nodes.form.trafficBillingBidirectional")}
                           </SelectItem>
-                          <SelectItem value="unidirectional">
+                          <SelectItem value="outbound">
                             {t("nodes.form.trafficBillingUnidirectional")}
                           </SelectItem>
                         </SelectContent>

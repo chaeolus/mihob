@@ -45,7 +45,7 @@ export type OutboundRouteMode = "none" | "split" | "global"
 export type OutboundIPVersion = "" | "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer"
 export type MASQUENetwork = "" | "quic" | "h2" | "h3-l4proxy"
 export type TrafficSource = "mihomo" | "interface"
-export type TrafficBillingMode = "bidirectional" | "unidirectional"
+export type TrafficBillingMode = "bidirectional" | "outbound" | "inbound" | "max"
 
 export interface NodeOutbound {
   name: string

@@ -53,7 +53,10 @@ const (
 	TrafficSourceMihomo          = "mihomo"
 	TrafficSourceInterface       = "interface"
 	TrafficBillingBidirectional  = "bidirectional"
-	TrafficBillingUnidirectional = "unidirectional"
+	TrafficBillingOutbound       = "outbound"
+	TrafficBillingInbound        = "inbound"
+	TrafficBillingMax            = "max"
+	TrafficBillingUnidirectional = "unidirectional" // normalized alias for outbound
 )
 
 func NormalizeTrafficSource(s string) string {
@@ -64,10 +67,16 @@ func NormalizeTrafficSource(s string) string {
 }
 
 func NormalizeTrafficBillingMode(m string) string {
-	if strings.EqualFold(strings.TrimSpace(m), TrafficBillingUnidirectional) {
-		return TrafficBillingUnidirectional
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case TrafficBillingOutbound, TrafficBillingUnidirectional:
+		return TrafficBillingOutbound
+	case TrafficBillingInbound:
+		return TrafficBillingInbound
+	case TrafficBillingMax:
+		return TrafficBillingMax
+	default:
+		return TrafficBillingBidirectional
 	}
-	return TrafficBillingBidirectional
 }
 
 func NormalizeTemplateKind(kind string) string {
@@ -132,7 +141,7 @@ func (q *TrafficQuota) ComputeMihomoDelta(rawUp, rawDown int64) (outUp, outDown,
 	return up, down, up + down
 }
 
-// ComputeNICDelta converts host NIC RX/TX byte counters according to the billing mode.
+// ComputeNICDelta converts host NIC RX/TX byte counters according to the traffic direction mode.
 func (q *TrafficQuota) ComputeNICDelta(nicUp, nicDown int64) (outUp, outDown, usedDelta int64) {
 	up := max(nicUp, 0)
 	down := max(nicDown, 0)
@@ -140,10 +149,16 @@ func (q *TrafficQuota) ComputeNICDelta(nicUp, nicDown int64) (outUp, outDown, us
 	if q != nil {
 		mode = NormalizeTrafficBillingMode(q.TrafficBillingMode)
 	}
-	if mode == TrafficBillingBidirectional {
+	switch mode {
+	case TrafficBillingOutbound:
+		return up, down, up
+	case TrafficBillingInbound:
+		return up, down, down
+	case TrafficBillingMax:
+		return up, down, max(up, down)
+	default:
 		return up, down, up + down
 	}
-	return up, down, up
 }
 
 func daysInMonth(year int, month time.Month) int {
