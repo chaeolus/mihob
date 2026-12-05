@@ -464,6 +464,59 @@ export interface ProtocolTrafficStat {
   total: number
 }
 
+export interface TrafficBreakdownSummary {
+  upload: number
+  download: number
+  total: number
+}
+
+export interface TrafficBreakdownNode {
+  node_id: number
+  node_name: string
+  online: boolean
+  deleted: boolean
+  upload: number
+  download: number
+  total: number
+  active_users: number
+}
+
+export interface TrafficBreakdownUser {
+  user_id: number
+  username: string
+  upload: number
+  download: number
+  total: number
+  active_nodes: number
+  traffic_limit: number
+  traffic_used: number
+}
+
+export interface TrafficBreakdownUserNode {
+  user_id: number
+  username: string
+  node_id: number
+  node_name: string
+  deleted: boolean
+  upload: number
+  download: number
+  total: number
+}
+
+export interface TrafficBreakdown {
+  range: DashboardRange
+  start?: string
+  end?: string
+  timezone: string
+  granularity: "hour" | "day"
+  bucket_count: number
+  summary: TrafficBreakdownSummary
+  nodes: TrafficBreakdownNode[]
+  users: TrafficBreakdownUser[]
+  user_nodes: TrafficBreakdownUserNode[]
+  protocols: ProtocolTrafficStat[]
+}
+
 export interface DashboardData {
   range: DashboardRange
   start?: string

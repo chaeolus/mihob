@@ -424,6 +424,59 @@ type ProtocolTrafficStat struct {
 	Total    int64  `json:"total"`
 }
 
+type TrafficBreakdownSummary struct {
+	Upload   int64 `json:"upload"`
+	Download int64 `json:"download"`
+	Total    int64 `json:"total"`
+}
+
+type TrafficBreakdownNode struct {
+	NodeID      int64  `json:"node_id"`
+	NodeName    string `json:"node_name"`
+	Online      bool   `json:"online"`
+	Deleted     bool   `json:"deleted"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+	Total       int64  `json:"total"`
+	ActiveUsers int    `json:"active_users"`
+}
+
+type TrafficBreakdownUser struct {
+	UserID       int64  `json:"user_id"`
+	Username     string `json:"username"`
+	Upload       int64  `json:"upload"`
+	Download     int64  `json:"download"`
+	Total        int64  `json:"total"`
+	ActiveNodes  int    `json:"active_nodes"`
+	TrafficLimit int64  `json:"traffic_limit"`
+	TrafficUsed  int64  `json:"traffic_used"`
+}
+
+type TrafficBreakdownUserNode struct {
+	UserID   int64  `json:"user_id"`
+	Username string `json:"username"`
+	NodeID   int64  `json:"node_id"`
+	NodeName string `json:"node_name"`
+	Deleted  bool   `json:"deleted"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
+	Total    int64  `json:"total"`
+}
+
+type TrafficBreakdown struct {
+	Range       string                     `json:"range"`
+	Start       string                     `json:"start,omitempty"`
+	End         string                     `json:"end,omitempty"`
+	Timezone    string                     `json:"timezone"`
+	Granularity string                     `json:"granularity"`
+	BucketCount int                        `json:"bucket_count"`
+	Summary     TrafficBreakdownSummary    `json:"summary"`
+	Nodes       []TrafficBreakdownNode     `json:"nodes"`
+	Users       []TrafficBreakdownUser     `json:"users"`
+	UserNodes   []TrafficBreakdownUserNode `json:"user_nodes"`
+	Protocols   []ProtocolTrafficStat      `json:"protocols"`
+}
+
 type GeoXURLs struct {
 	GeoSite string `json:"geosite"`
 	GeoIP   string `json:"geoip"`

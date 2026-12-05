@@ -32,6 +32,7 @@ import type {
   SystemSettings,
   Template,
   ThemeConfig,
+  TrafficBreakdown,
   User,
   WARPRegisterResult,
 } from "./types"
@@ -103,6 +104,8 @@ export const queryKeys = {
   dashboard: ["dashboard"] as const,
   dashboardRange: (range: DashboardRange, start = "", end = "") =>
     ["dashboard", range, start, end] as const,
+  dashboardTrafficBreakdown: (range: DashboardRange, start = "", end = "") =>
+    ["dashboard", "traffic-breakdown", range, start, end] as const,
   dashboardTrafficSeries: (
     range: DashboardRange,
     dimension: DashboardTrafficDimension,
@@ -157,6 +160,15 @@ export const api = {
       qs.set("end", p.end)
     }
     return request<DashboardData>(`/api/dashboard?${qs.toString()}`)
+  },
+  dashboardTrafficBreakdown: (params: DashboardRangeParams | DashboardRange = "24h") => {
+    const p: DashboardRangeParams = typeof params === "string" ? { range: params } : params
+    const qs = new URLSearchParams({ range: p.range })
+    if (p.range === "custom" && p.start && p.end) {
+      qs.set("start", p.start)
+      qs.set("end", p.end)
+    }
+    return request<TrafficBreakdown>(`/api/dashboard/traffic-breakdown?${qs.toString()}`)
   },
   dashboardTrafficSeries: (
     range: DashboardRange,

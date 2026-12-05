@@ -323,3 +323,22 @@ func (s *Server) handleDashboardTrafficSeries(w http.ResponseWriter, r *http.Req
 		"series":      entitySeries,
 	})
 }
+
+func (s *Server) handleDashboardTrafficBreakdown(w http.ResponseWriter, r *http.Request) {
+	win, err := s.parseDashboardWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	breakdown, err := s.store.QueryTrafficBreakdown(win)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	for i := range breakdown.Nodes {
+		if !breakdown.Nodes[i].Deleted {
+			breakdown.Nodes[i].Online = s.ws.IsNodeOnline(breakdown.Nodes[i].NodeID)
+		}
+	}
+	writeJSON(w, http.StatusOK, breakdown)
+}

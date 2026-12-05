@@ -1053,3 +1053,150 @@ func (s *Store) QueryUserNodeTrafficSeries(w TrafficWindow, buckets []string, us
 	}
 	return out, nil
 }
+
+func (s *Store) QueryTrafficBreakdown(w TrafficWindow) (*model.TrafficBreakdown, error) {
+	granularity := "hour"
+	if w.ByDay {
+		granularity = "day"
+	}
+	out := &model.TrafficBreakdown{
+		Range:       w.RangeKey,
+		Start:       w.StartDate,
+		End:         w.EndDate,
+		Timezone:    w.TimezoneName,
+		Granularity: granularity,
+		BucketCount: len(w.Buckets),
+		Nodes:       []model.TrafficBreakdownNode{},
+		Users:       []model.TrafficBreakdownUser{},
+		UserNodes:   []model.TrafficBreakdownUserNode{},
+		Protocols:   []model.ProtocolTrafficStat{},
+	}
+
+	// 1. User x Node pairs (used both for tab and drill-down counts)
+	unConds := []string{"t.user_id > 0", "t.node_id > 0"}
+	var unArgs []any
+	unConds, unArgs = appendWindowBucketConds(unConds, unArgs, "t.bucket", w)
+	unRows, err := s.db.Query(
+		`SELECT t.user_id, COALESCE(u.username, '#' || t.user_id),
+		        t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
+		        CASE WHEN n.id IS NULL AND dn.id IS NOT NULL THEN 1 ELSE 0 END AS is_deleted,
+		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
+		 FROM traffic_user_node_hourly t
+		 LEFT JOIN users u ON u.id = t.user_id
+		 LEFT JOIN nodes n ON n.id = t.node_id
+		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
+		 WHERE `+strings.Join(unConds, " AND ")+`
+		 GROUP BY t.user_id, t.node_id
+		 HAVING (up_sum + down_sum) > 0
+		 ORDER BY (up_sum + down_sum) DESC`,
+		unArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer unRows.Close()
+
+	nodeUserCounts := map[int64]int{}
+	userNodeCounts := map[int64]int{}
+	for unRows.Next() {
+		var (
+			item model.TrafficBreakdownUserNode
+			del  int
+		)
+		if err := unRows.Scan(&item.UserID, &item.Username, &item.NodeID, &item.NodeName, &del, &item.Upload, &item.Download); err != nil {
+			return nil, err
+		}
+		item.Deleted = del == 1
+		item.Total = item.Upload + item.Download
+		out.UserNodes = append(out.UserNodes, item)
+		nodeUserCounts[item.NodeID]++
+		userNodeCounts[item.UserID]++
+	}
+	if err := unRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 2. Full node aggregation
+	nConds := []string{"t.node_id > 0"}
+	var nArgs []any
+	nConds, nArgs = appendWindowBucketConds(nConds, nArgs, "t.bucket", w)
+	nRows, err := s.db.Query(
+		`SELECT t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
+		        CASE WHEN n.id IS NULL AND dn.id IS NOT NULL THEN 1 ELSE 0 END AS is_deleted,
+		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
+		 FROM traffic_hourly t
+		 LEFT JOIN nodes n ON n.id = t.node_id
+		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
+		 WHERE `+strings.Join(nConds, " AND ")+`
+		 GROUP BY t.node_id
+		 HAVING (up_sum + down_sum) > 0
+		 ORDER BY (up_sum + down_sum) DESC`,
+		nArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer nRows.Close()
+
+	for nRows.Next() {
+		var (
+			item model.TrafficBreakdownNode
+			del  int
+		)
+		if err := nRows.Scan(&item.NodeID, &item.NodeName, &del, &item.Upload, &item.Download); err != nil {
+			return nil, err
+		}
+		item.Deleted = del == 1
+		item.Total = item.Upload + item.Download
+		item.ActiveUsers = nodeUserCounts[item.NodeID]
+		out.Nodes = append(out.Nodes, item)
+		out.Summary.Upload += item.Upload
+		out.Summary.Download += item.Download
+		out.Summary.Total += item.Total
+	}
+	if err := nRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 3. Full user aggregation
+	uConds := []string{"t.user_id > 0"}
+	var uArgs []any
+	uConds, uArgs = appendWindowBucketConds(uConds, uArgs, "t.bucket", w)
+	uRows, err := s.db.Query(
+		`SELECT t.user_id, COALESCE(u.username, '#' || t.user_id),
+		        COALESCE(u.traffic_limit, 0), COALESCE(u.traffic_used, 0),
+		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
+		 FROM traffic_user_hourly t
+		 LEFT JOIN users u ON u.id = t.user_id
+		 WHERE `+strings.Join(uConds, " AND ")+`
+		 GROUP BY t.user_id
+		 HAVING (up_sum + down_sum) > 0
+		 ORDER BY (up_sum + down_sum) DESC`,
+		uArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer uRows.Close()
+
+	for uRows.Next() {
+		var item model.TrafficBreakdownUser
+		if err := uRows.Scan(&item.UserID, &item.Username, &item.TrafficLimit, &item.TrafficUsed, &item.Upload, &item.Download); err != nil {
+			return nil, err
+		}
+		item.Total = item.Upload + item.Download
+		item.ActiveNodes = userNodeCounts[item.UserID]
+		out.Users = append(out.Users, item)
+	}
+	if err := uRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// 4. Full protocol aggregation
+	protos, err := s.QueryProtocolTrafficByRange(w)
+	if err != nil {
+		return nil, err
+	}
+	out.Protocols = protos
+	return out, nil
+}

@@ -310,6 +310,15 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("expected hourly granularity for 1-day custom range: %s", string(raw))
 	}
 
+	_ = store.RecordUserNodeTrafficHourly(user.ID, node.ID, 256, 512)
+	resp, raw = doJSON(http.MethodGet, "/api/dashboard/traffic-breakdown?range=24h", tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard breakdown failed: %d %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"user_nodes"`) || !strings.Contains(string(raw), `"summary"`) {
+		t.Fatalf("dashboard breakdown missing expected fields: %s", string(raw))
+	}
+
 	// 11. Check theme settings persistence, public theme endpoint, CSS sanitization, and SSRF protection
 	resp, raw = doJSON(http.MethodGet, "/api/public/theme", "", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"default"`) {
