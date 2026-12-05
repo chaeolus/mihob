@@ -19,6 +19,7 @@ import {
   Pie,
   PieChart,
   Tooltip as RechartsTooltip,
+  ResponsiveContainer,
   XAxis,
   YAxis,
 } from "recharts"
@@ -468,43 +469,43 @@ export function DashboardPage() {
               />
             ) : (
               <div className="h-56 w-full">
-                <BarChart
-                  responsive
-                  style={{ width: "100%", height: "100%" }}
-                  data={nodeTrafficData}
-                  margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tickFormatter={(v) => formatBytesCompact(Number(v))}
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={72}
-                  />
-                  <RechartsTooltip
-                    contentStyle={TOOLTIP_STYLE}
-                    formatter={(val, _name, item) => {
-                      const p = item?.payload
-                      return [
-                        `${formatBytes(Number(val ?? 0))} (${t("dashboard.upload")} ${formatBytes(Number(p?.upload ?? 0))} · ${t("dashboard.download")} ${formatBytes(Number(p?.download ?? 0))})`,
-                        String(p?.fullName ?? metricLabel(nodeMetric)),
-                      ]
-                    }}
-                  />
-                  <Bar
-                    dataKey="value"
-                    fill={metricStrokeColor(nodeMetric)}
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={36}
-                  />
-                </BarChart>
+                <ResponsiveContainer width="100%" height="100%" debounce={180}>
+                  <BarChart
+                    data={nodeTrafficData}
+                    margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(v) => formatBytesCompact(Number(v))}
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={72}
+                    />
+                    <RechartsTooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      formatter={(val, _name, item) => {
+                        const p = item?.payload
+                        return [
+                          `${formatBytes(Number(val ?? 0))} (${t("dashboard.upload")} ${formatBytes(Number(p?.upload ?? 0))} · ${t("dashboard.download")} ${formatBytes(Number(p?.download ?? 0))})`,
+                          String(p?.fullName ?? metricLabel(nodeMetric)),
+                        ]
+                      }}
+                    />
+                    <Bar
+                      dataKey="value"
+                      fill={metricStrokeColor(nodeMetric)}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={36}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             )}
           </CardContent>
@@ -535,43 +536,43 @@ export function DashboardPage() {
               />
             ) : (
               <div className="h-56 w-full">
-                <BarChart
-                  responsive
-                  style={{ width: "100%", height: "100%" }}
-                  data={userTrafficData}
-                  margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    tickFormatter={(v) => formatBytesCompact(Number(v))}
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={72}
-                  />
-                  <RechartsTooltip
-                    contentStyle={TOOLTIP_STYLE}
-                    formatter={(val, _name, item) => {
-                      const p = item?.payload
-                      return [
-                        `${formatBytes(Number(val ?? 0))} (${t("dashboard.upload")} ${formatBytes(Number(p?.upload ?? 0))} · ${t("dashboard.download")} ${formatBytes(Number(p?.download ?? 0))})`,
-                        String(p?.fullName ?? metricLabel(userMetric)),
-                      ]
-                    }}
-                  />
-                  <Bar
-                    dataKey="value"
-                    fill={metricStrokeColor(userMetric)}
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={36}
-                  />
-                </BarChart>
+                <ResponsiveContainer width="100%" height="100%" debounce={180}>
+                  <BarChart
+                    data={userTrafficData}
+                    margin={{ top: 6, right: 8, left: 0, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      tickFormatter={(v) => formatBytesCompact(Number(v))}
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={72}
+                    />
+                    <RechartsTooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      formatter={(val, _name, item) => {
+                        const p = item?.payload
+                        return [
+                          `${formatBytes(Number(val ?? 0))} (${t("dashboard.upload")} ${formatBytes(Number(p?.upload ?? 0))} · ${t("dashboard.download")} ${formatBytes(Number(p?.download ?? 0))})`,
+                          String(p?.fullName ?? metricLabel(userMetric)),
+                        ]
+                      }}
+                    />
+                    <Bar
+                      dataKey="value"
+                      fill={metricStrokeColor(userMetric)}
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={36}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             )}
           </CardContent>
@@ -615,30 +616,32 @@ export function DashboardPage() {
             ) : (
               <div className="grid h-56 grid-cols-1 items-center gap-3 sm:grid-cols-12">
                 <div className="h-44 w-full sm:col-span-6 sm:h-56">
-                  <PieChart responsive style={{ width: "100%", height: "100%" }}>
-                    <Pie
-                      data={protocolData.items}
-                      dataKey="value"
-                      nameKey="label"
-                      innerRadius="54%"
-                      outerRadius="84%"
-                      paddingAngle={2}
-                    />
-                    <RechartsTooltip
-                      contentStyle={TOOLTIP_STYLE}
-                      formatter={(val, name) => {
-                        const numVal = Number(val ?? 0)
-                        const pct =
-                          protocolData.sum > 0
-                            ? Math.round((numVal / protocolData.sum) * 1000) / 10
-                            : 0
-                        return [
-                          `${formatBytes(numVal)} (${t("dashboard.shareLabel", { percent: pct })})`,
-                          String(name ?? ""),
-                        ]
-                      }}
-                    />
-                  </PieChart>
+                  <ResponsiveContainer width="100%" height="100%" debounce={180}>
+                    <PieChart>
+                      <Pie
+                        data={protocolData.items}
+                        dataKey="value"
+                        nameKey="label"
+                        innerRadius="54%"
+                        outerRadius="84%"
+                        paddingAngle={2}
+                      />
+                      <RechartsTooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(val, name) => {
+                          const numVal = Number(val ?? 0)
+                          const pct =
+                            protocolData.sum > 0
+                              ? Math.round((numVal / protocolData.sum) * 1000) / 10
+                              : 0
+                          return [
+                            `${formatBytes(numVal)} (${t("dashboard.shareLabel", { percent: pct })})`,
+                            String(name ?? ""),
+                          ]
+                        }}
+                      />
+                    </PieChart>
+                  </ResponsiveContainer>
                 </div>
                 <div className="max-h-52 space-y-2 overflow-y-auto pr-1 sm:col-span-6">
                   {protocolData.items.map((item, idx) => {
@@ -702,45 +705,55 @@ export function DashboardPage() {
               <ChartEmpty icon={<Cpu className="size-4" />} text={t("dashboard.nodeLoadEmpty")} />
             ) : (
               <div className="h-56 w-full">
-                <BarChart
-                  responsive
-                  style={{ width: "100%", height: "100%" }}
-                  data={onlineNodeLoadData}
-                  margin={{ top: 6, right: 8, left: -12, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    domain={[0, 100]}
-                    tickFormatter={(v) => `${v}%`}
-                    tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
-                    axisLine={false}
-                    tickLine={false}
-                    width={46}
-                  />
-                  <RechartsTooltip
-                    contentStyle={TOOLTIP_STYLE}
-                    formatter={(val, name, item) => {
-                      const numVal = Number(val ?? 0)
-                      if (name === "mem") {
-                        const p = item?.payload
-                        const detail =
-                          Number(p?.memTotal ?? 0) > 0
-                            ? ` (${formatBytes(Number(p?.memUsed ?? 0))} / ${formatBytes(Number(p?.memTotal ?? 0))})`
-                            : ""
-                        return [`${numVal}%${detail}`, t("dashboard.memLabel")]
-                      }
-                      return [`${numVal}%`, t("dashboard.cpuLabel")]
-                    }}
-                  />
-                  <Bar dataKey="cpu" fill="var(--chart-1)" radius={[4, 4, 0, 0]} maxBarSize={22} />
-                  <Bar dataKey="mem" fill="var(--chart-2)" radius={[4, 4, 0, 0]} maxBarSize={22} />
-                </BarChart>
+                <ResponsiveContainer width="100%" height="100%" debounce={180}>
+                  <BarChart
+                    data={onlineNodeLoadData}
+                    margin={{ top: 6, right: 8, left: -12, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tickFormatter={(v) => `${v}%`}
+                      tick={{ fontSize: 11, fill: "var(--muted-foreground)" }}
+                      axisLine={false}
+                      tickLine={false}
+                      width={46}
+                    />
+                    <RechartsTooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      formatter={(val, name, item) => {
+                        const numVal = Number(val ?? 0)
+                        if (name === "mem") {
+                          const p = item?.payload
+                          const detail =
+                            Number(p?.memTotal ?? 0) > 0
+                              ? ` (${formatBytes(Number(p?.memUsed ?? 0))} / ${formatBytes(Number(p?.memTotal ?? 0))})`
+                              : ""
+                          return [`${numVal}%${detail}`, t("dashboard.memLabel")]
+                        }
+                        return [`${numVal}%`, t("dashboard.cpuLabel")]
+                      }}
+                    />
+                    <Bar
+                      dataKey="cpu"
+                      fill="var(--chart-1)"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={22}
+                    />
+                    <Bar
+                      dataKey="mem"
+                      fill="var(--chart-2)"
+                      radius={[4, 4, 0, 0]}
+                      maxBarSize={22}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
               </div>
             )}
           </CardContent>

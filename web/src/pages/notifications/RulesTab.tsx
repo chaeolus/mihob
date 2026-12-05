@@ -6,7 +6,7 @@ import { toast } from "sonner"
 import { ErrorState } from "@/components/common/CommonUI"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-field"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { api, queryKeys } from "@/lib/api"
@@ -131,16 +131,15 @@ export function RulesTab() {
               extra={
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span>{t("notifications.rules.offlineDelayLabel")}</span>
-                  <Input
-                    type="number"
+                  <NumberInput
+                    size="sm"
                     min={0}
                     max={3600}
+                    step={10}
                     value={form.node_offline_delay_sec}
                     disabled={disabled}
-                    onChange={(e) =>
-                      update("node_offline_delay_sec", Math.max(0, Number(e.target.value) || 0))
-                    }
-                    className="h-7 w-20 text-xs tabular-nums"
+                    onValueChange={(v) => update("node_offline_delay_sec", Math.max(0, v ?? 0))}
+                    className="w-28"
                   />
                   <span>{t("notifications.rules.secondsUnit")}</span>
                 </div>
@@ -206,16 +205,15 @@ export function RulesTab() {
               extra={
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span>{t("notifications.rules.advanceDaysLabel")}</span>
-                  <Input
-                    type="number"
+                  <NumberInput
+                    size="sm"
                     min={1}
                     max={90}
+                    step={1}
                     value={form.node_expiring_days}
                     disabled={disabled}
-                    onChange={(e) =>
-                      update("node_expiring_days", Math.max(1, Number(e.target.value) || 7))
-                    }
-                    className="h-7 w-20 text-xs tabular-nums"
+                    onValueChange={(v) => update("node_expiring_days", Math.max(1, v ?? 7))}
+                    className="w-28"
                   />
                   <span>{t("notifications.rules.daysUnit")}</span>
                 </div>
@@ -259,16 +257,15 @@ export function RulesTab() {
               extra={
                 <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                   <span>{t("notifications.rules.advanceDaysLabel")}</span>
-                  <Input
-                    type="number"
+                  <NumberInput
+                    size="sm"
                     min={1}
                     max={90}
+                    step={1}
                     value={form.cert_expiring_days}
                     disabled={disabled}
-                    onChange={(e) =>
-                      update("cert_expiring_days", Math.max(1, Number(e.target.value) || 14))
-                    }
-                    className="h-7 w-20 text-xs tabular-nums"
+                    onValueChange={(v) => update("cert_expiring_days", Math.max(1, v ?? 14))}
+                    className="w-28"
                   />
                   <span>{t("notifications.rules.daysUnit")}</span>
                 </div>

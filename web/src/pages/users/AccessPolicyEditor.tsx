@@ -33,23 +33,15 @@ function ModeToggle({
   labels: Record<AccessMode, string>
 }) {
   return (
-    <div className="inline-flex items-center rounded-md border border-border bg-muted/50 p-0.5">
-      {(["all", "rule", "manual"] as const).map((m) => (
-        <button
-          key={m}
-          type="button"
-          onClick={() => onChange(m)}
-          className={cn(
-            "rounded px-2.5 py-1 text-xs font-medium transition-colors",
-            value === m
-              ? "bg-background text-foreground shadow-xs"
-              : "text-muted-foreground hover:text-foreground"
-          )}
-        >
-          {labels[m]}
-        </button>
-      ))}
-    </div>
+    <Tabs value={value} onValueChange={(v) => onChange((v as AccessMode) || "all")}>
+      <TabsList size="sm">
+        {(["all", "rule", "manual"] as const).map((m) => (
+          <TabsTrigger key={m} value={m}>
+            {labels[m]}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+    </Tabs>
   )
 }
 

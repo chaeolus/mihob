@@ -27,6 +27,7 @@ import {
   FormMessage,
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-field"
 import {
   Select,
   SelectContent,
@@ -273,13 +274,7 @@ export function UserFormDialog({
                         <FormItem>
                           <FormLabel>{t("users.form.trafficLimit")}</FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              min="0"
-                              step="1"
-                              className="tabular-nums"
-                              {...field}
-                            />
+                            <NumberInput min={0} step={1} unit="GB" {...field} />
                           </FormControl>
                           <FormDescription>{t("users.form.trafficLimitDesc")}</FormDescription>
                           <FormMessage />

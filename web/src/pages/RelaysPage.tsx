@@ -480,7 +480,7 @@ export function RelaysPage() {
                   type="button"
                   onClick={() => setRouteSearch("")}
                   aria-label={t("common.clearSearch")}
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-xs p-0.5 text-muted-foreground hover:text-foreground"
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
                 >
                   <X className="size-3.5" />
                 </button>
@@ -508,30 +508,25 @@ export function RelaysPage() {
               </Select>
             )}
 
-            <div className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-muted/40 p-1">
-              {(
-                [
-                  { key: "all", label: t("relays.filterAll"), count: allRoutes.length },
-                  { key: "node", label: t("relays.modeNode"), count: nodeCount },
-                  { key: "external", label: t("relays.modeExternal"), count: externalCount },
-                ] as const
-              ).map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => setModeFilter(item.key)}
-                  className={cn(
-                    "inline-flex h-7 items-center gap-1 rounded-xs px-2.5 text-xs font-medium transition-colors",
-                    modeFilter === item.key
-                      ? "bg-background text-foreground shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  <span>{item.label}</span>
-                  <span className="tabular-nums opacity-65">{item.count}</span>
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={modeFilter}
+              onValueChange={(v) => setModeFilter((v as typeof modeFilter) || "all")}
+            >
+              <TabsList size="default">
+                {(
+                  [
+                    { key: "all", label: t("relays.filterAll"), count: allRoutes.length },
+                    { key: "node", label: t("relays.modeNode"), count: nodeCount },
+                    { key: "external", label: t("relays.modeExternal"), count: externalCount },
+                  ] as const
+                ).map((item) => (
+                  <TabsTrigger key={item.key} value={item.key} className="gap-1 text-xs">
+                    <span>{item.label}</span>
+                    <span className="tabular-nums opacity-65">{item.count}</span>
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
           </div>
 
           {routesQuery.isError ? (
@@ -788,7 +783,7 @@ export function RelaysPage() {
                 type="button"
                 onClick={() => setPoolSearch("")}
                 aria-label={t("common.clearSearch")}
-                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-xs p-0.5 text-muted-foreground hover:text-foreground"
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
               >
                 <X className="size-3.5" />
               </button>

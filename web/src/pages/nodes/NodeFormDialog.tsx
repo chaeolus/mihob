@@ -29,6 +29,7 @@ import {
   FormMessage,
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-field"
 import {
   Select,
   SelectContent,
@@ -490,13 +491,7 @@ export function NodeFormDialog({
                         <FormItem>
                           <FormLabel>{t("nodes.form.trafficLimit")}</FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              step="0.5"
-                              min="0"
-                              className="tabular-nums"
-                              {...field}
-                            />
+                            <NumberInput min={0} step={1} smallStep={0.5} unit="GB" {...field} />
                           </FormControl>
                           <FormDescription>{t("nodes.form.trafficLimitDesc")}</FormDescription>
                           <FormMessage />
@@ -511,13 +506,7 @@ export function NodeFormDialog({
                           <FormItem>
                             <FormLabel>{t("nodes.form.trafficUsed")}</FormLabel>
                             <FormControl>
-                              <Input
-                                type="number"
-                                step="0.01"
-                                min="0"
-                                className="tabular-nums"
-                                {...field}
-                              />
+                              <NumberInput min={0} step={1} smallStep={0.01} unit="GB" {...field} />
                             </FormControl>
                             <FormDescription>{t("nodes.form.trafficUsedDesc")}</FormDescription>
                             <FormMessage />
@@ -692,13 +681,7 @@ export function NodeFormDialog({
                         <FormItem>
                           <FormLabel>{t("nodes.form.multiplier")}</FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              step="0.1"
-                              min="0.1"
-                              className="tabular-nums"
-                              {...field}
-                            />
+                            <NumberInput min={0.1} max={100} step={0.1} unit="x" {...field} />
                           </FormControl>
                           <FormDescription>{t("nodes.form.multiplierDesc")}</FormDescription>
                           <FormMessage />
@@ -712,14 +695,7 @@ export function NodeFormDialog({
                         <FormItem>
                           <FormLabel>{t("nodes.form.resetDay")}</FormLabel>
                           <FormControl>
-                            <Input
-                              type="number"
-                              min={1}
-                              max={31}
-                              step={1}
-                              className="tabular-nums"
-                              {...field}
-                            />
+                            <NumberInput min={1} max={31} step={1} {...field} />
                           </FormControl>
                           <FormDescription>{t("nodes.form.resetDayDesc")}</FormDescription>
                           <FormMessage />

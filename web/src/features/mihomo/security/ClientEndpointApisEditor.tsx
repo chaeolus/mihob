@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Switch } from "@/components/ui/switch"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api } from "@/lib/api"
 import type { ClientEndpointTestResult } from "@/lib/types"
@@ -269,25 +270,22 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
                       <span className="text-[11px] font-medium text-muted-foreground">
                         {t("nodes.inbound.fields.cfApiFilterTitle")}
                       </span>
-                      <div className="inline-flex rounded-md border border-border bg-background p-0.5">
-                        {(["keyword", "regex"] as const).map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => patchItem(idx, { match_mode: m })}
-                            className={cn(
-                              "rounded-sm px-2 py-0.5 text-[11px] transition-colors",
-                              matchMode === m
-                                ? "bg-secondary font-medium text-secondary-foreground"
-                                : "text-muted-foreground hover:text-foreground"
-                            )}
-                          >
-                            {m === "keyword"
-                              ? t("nodes.inbound.fields.cfApiModeKeyword")
-                              : t("nodes.inbound.fields.cfApiModeRegex")}
-                          </button>
-                        ))}
-                      </div>
+                      <Tabs
+                        value={matchMode}
+                        onValueChange={(v) =>
+                          patchItem(idx, { match_mode: (v as "keyword" | "regex") || "keyword" })
+                        }
+                      >
+                        <TabsList size="xs">
+                          {(["keyword", "regex"] as const).map((m) => (
+                            <TabsTrigger key={m} value={m} className="text-[11px]">
+                              {m === "keyword"
+                                ? t("nodes.inbound.fields.cfApiModeKeyword")
+                                : t("nodes.inbound.fields.cfApiModeRegex")}
+                            </TabsTrigger>
+                          ))}
+                        </TabsList>
+                      </Tabs>
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">

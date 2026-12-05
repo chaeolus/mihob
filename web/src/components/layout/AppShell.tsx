@@ -86,8 +86,8 @@ function SidebarNavItem({
       <Icon className="size-4 shrink-0" />
       <span
         className={cn(
-          "overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] duration-200 ease-in-out",
-          collapsed ? "ml-0 max-w-0 opacity-0" : "ml-2.5 max-w-40 opacity-100"
+          "ml-2.5 min-w-0 truncate whitespace-nowrap transition-opacity duration-150",
+          collapsed ? "pointer-events-none opacity-0" : "opacity-100"
         )}
       >
         {label}
@@ -95,10 +95,8 @@ function SidebarNavItem({
     </NavLink>
   )
 
-  if (!collapsed) return link
-
   return (
-    <Tooltip>
+    <Tooltip disabled={!collapsed}>
       <TooltipTrigger render={link} />
       <TooltipContent side="right" sideOffset={8}>
         {label}
@@ -267,10 +265,7 @@ function SidebarFooter({
   const accountButton = (
     <Button
       variant="ghost"
-      className={cn(
-        "h-9 w-full justify-start px-2 font-normal text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-        collapsed && "px-0 justify-center"
-      )}
+      className="h-9 w-full justify-start px-2 font-normal text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
       aria-label={t("nav.adminAccount")}
     >
       <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary">
@@ -278,8 +273,8 @@ function SidebarFooter({
       </span>
       <span
         className={cn(
-          "flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-[opacity,max-width,margin] duration-200 ease-in-out",
-          collapsed ? "ml-0 max-w-0 opacity-0" : "ml-2 max-w-40 opacity-100"
+          "ml-2 flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-opacity duration-150",
+          collapsed ? "pointer-events-none opacity-0" : "opacity-100"
         )}
       >
         <span className="truncate text-sm font-medium">{username}</span>
@@ -290,12 +285,7 @@ function SidebarFooter({
 
   return (
     <div className="border-t border-sidebar-border/60 p-3 dark:border-sidebar-border/45">
-      <div
-        className={cn(
-          "flex gap-1.5 transition-all duration-200",
-          collapsed ? "flex-col items-center" : "flex-col"
-        )}
-      >
+      <div className={cn("flex gap-1.5", collapsed ? "flex-col items-center" : "flex-col")}>
         <div
           className={cn(
             "flex items-center gap-1",
@@ -304,8 +294,8 @@ function SidebarFooter({
         >
           <span
             className={cn(
-              "overflow-hidden whitespace-nowrap text-xs text-muted-foreground transition-[opacity,max-width] duration-200",
-              collapsed ? "max-w-0 opacity-0" : "max-w-25 opacity-100"
+              "truncate whitespace-nowrap text-xs text-muted-foreground",
+              collapsed && "hidden"
             )}
           >
             {t("nav.preferences")}
@@ -331,16 +321,12 @@ function SidebarFooter({
         </div>
 
         <DropdownMenu>
-          {collapsed ? (
-            <Tooltip>
-              <TooltipTrigger render={<DropdownMenuTrigger render={accountButton} />} />
-              <TooltipContent side="right" sideOffset={8}>
-                {username}
-              </TooltipContent>
-            </Tooltip>
-          ) : (
-            <DropdownMenuTrigger render={accountButton} />
-          )}
+          <Tooltip disabled={!collapsed}>
+            <TooltipTrigger render={<DropdownMenuTrigger render={accountButton} />} />
+            <TooltipContent side="right" sideOffset={8}>
+              {username}
+            </TooltipContent>
+          </Tooltip>
           <DropdownMenuContent
             side={collapsed ? "right" : "top"}
             align={collapsed ? "end" : "start"}
@@ -410,7 +396,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 flex-col border-r border-sidebar-border/80 bg-sidebar transition-[width] duration-200 ease-in-out dark:border-sidebar-border/55 lg:flex",
+          "sticky top-0 hidden h-screen shrink-0 flex-col overflow-x-hidden border-r border-sidebar-border/80 bg-sidebar transition-[width] duration-150 ease-out will-change-[width] dark:border-sidebar-border/55 lg:flex",
           collapsed ? "w-16" : "w-60"
         )}
       >
@@ -422,8 +408,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         >
           <div
             className={cn(
-              "flex min-w-0 items-center overflow-hidden transition-[opacity,max-width] duration-200 ease-in-out",
-              collapsed ? "max-w-0 opacity-0" : "max-w-40 gap-2.5 pl-1 opacity-100"
+              "min-w-0 flex-1 items-center gap-2.5 overflow-hidden pl-1",
+              collapsed ? "hidden" : "flex"
             )}
           >
             <div className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground">

@@ -29,6 +29,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
 import type { MASQUENetwork, NodeOutbound } from "@/lib/types"
 import {
@@ -175,27 +176,29 @@ export function OutboundTunnelFields({
         </span>
         <div className="flex flex-wrap items-center gap-1.5">
           {canRegisterViaAgent && (
-            <div className="inline-flex rounded-md border border-border bg-background p-0.5">
-              {(["agent", "hub"] as const).map((src) => (
-                <button
-                  key={src}
-                  type="button"
-                  disabled={isRegistering}
-                  onClick={() => onChangeRegisterSource(src)}
-                  className={
-                    registerSource === src
-                      ? "rounded-sm bg-secondary px-1.5 py-0.5 text-[11px] font-medium text-secondary-foreground"
-                      : "rounded-sm px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                  }
-                >
-                  {t(
-                    src === "agent"
-                      ? "nodes.form.outbound.warpSourceAgent"
-                      : "nodes.form.outbound.warpSourceHub"
-                  )}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={registerSource}
+              onValueChange={(v) => {
+                if (!isRegistering) onChangeRegisterSource((v as "agent" | "hub") || "agent")
+              }}
+            >
+              <TabsList size="xs">
+                {(["agent", "hub"] as const).map((src) => (
+                  <TabsTrigger
+                    key={src}
+                    value={src}
+                    disabled={isRegistering}
+                    className="text-[11px]"
+                  >
+                    {t(
+                      src === "agent"
+                        ? "nodes.form.outbound.warpSourceAgent"
+                        : "nodes.form.outbound.warpSourceHub"
+                    )}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
           )}
           <Button
             type="button"
@@ -413,28 +416,24 @@ export function OutboundTunnelFields({
             <span className="text-xs text-muted-foreground">
               {t("nodes.form.outbound.tunnelStackLabel")}
             </span>
-            <div className="inline-flex rounded-md border border-border bg-background p-0.5">
-              {(
-                [
-                  { id: "dual", active: Boolean(item.ip && item.ipv6), key: "stackDual" },
-                  { id: "v4", active: Boolean(item.ip && !item.ipv6), key: "stackV4Only" },
-                  { id: "v6", active: Boolean(!item.ip && item.ipv6), key: "stackV6Only" },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => handleTunnelStackMode(opt.id)}
-                  className={
-                    opt.active
-                      ? "rounded-sm bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground"
-                      : "rounded-sm px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:text-foreground"
-                  }
-                >
-                  {t(`nodes.form.outbound.${opt.key}`)}
-                </button>
-              ))}
-            </div>
+            <Tabs
+              value={item.ip && item.ipv6 ? "dual" : item.ip ? "v4" : "v6"}
+              onValueChange={(v) => handleTunnelStackMode((v as "dual" | "v4" | "v6") || "dual")}
+            >
+              <TabsList size="xs">
+                {(
+                  [
+                    { id: "dual", key: "stackDual" },
+                    { id: "v4", key: "stackV4Only" },
+                    { id: "v6", key: "stackV6Only" },
+                  ] as const
+                ).map((opt) => (
+                  <TabsTrigger key={opt.id} value={opt.id}>
+                    {t(`nodes.form.outbound.${opt.key}`)}
+                  </TabsTrigger>
+                ))}
+              </TabsList>
+            </Tabs>
           </div>
 
           <div

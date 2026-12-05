@@ -546,7 +546,7 @@ export function RelayRouteDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
+      <DialogContent className="flex h-[min(640px,88vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-xl">
         <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pb-4">
           <DialogTitle className="flex items-center gap-2">
             <Waypoints className="size-4 text-muted-foreground" />
@@ -560,8 +560,8 @@ export function RelayRouteDialog({
             onSubmit={form.handleSubmit((v) => mutation.mutate(v))}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
-              {/* Route Mode Selector */}
+            {/* Fixed Route Mode Bar */}
+            <div className="shrink-0 border-b border-border bg-muted/20 px-6 py-3">
               <FormField
                 control={form.control}
                 name="mode"
@@ -598,7 +598,9 @@ export function RelayRouteDialog({
                   </FormItem>
                 )}
               />
+            </div>
 
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
               {/* Compact Route Preview */}
               <div className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
                 <div className="flex flex-wrap items-center gap-1.5 font-medium text-foreground">

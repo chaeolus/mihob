@@ -26,6 +26,7 @@ import {
   FormMessage,
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-field"
 import {
   Select,
   SelectContent,
@@ -187,7 +188,7 @@ export function RelayPoolDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[88vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+      <DialogContent className="flex h-[min(620px,86vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
         <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pb-4">
           <DialogTitle className="flex items-center gap-2">
             <Layers className="size-4 text-muted-foreground" />
@@ -244,18 +245,7 @@ export function RelayPoolDialog({
                     <FormItem>
                       <FormLabel>{t("relays.poolForm.trafficLimit")}</FormLabel>
                       <FormControl>
-                        <div className="relative">
-                          <Input
-                            type="number"
-                            min={0}
-                            step="any"
-                            className="pr-10 tabular-nums"
-                            {...field}
-                          />
-                          <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">
-                            GB
-                          </span>
-                        </div>
+                        <NumberInput min={0} step={1} smallStep={0.1} unit="GB" {...field} />
                       </FormControl>
                       <FormDescription>{t("relays.poolForm.trafficLimitDesc")}</FormDescription>
                       <FormMessage />
@@ -271,18 +261,7 @@ export function RelayPoolDialog({
                       <FormItem>
                         <FormLabel>{t("relays.poolForm.trafficUsed")}</FormLabel>
                         <FormControl>
-                          <div className="relative">
-                            <Input
-                              type="number"
-                              min={0}
-                              step="any"
-                              className="pr-10 tabular-nums"
-                              {...field}
-                            />
-                            <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">
-                              GB
-                            </span>
-                          </div>
+                          <NumberInput min={0} step={1} smallStep={0.01} unit="GB" {...field} />
                         </FormControl>
                         <FormMessage />
                       </FormItem>
@@ -326,19 +305,7 @@ export function RelayPoolDialog({
                     <FormItem>
                       <FormLabel>{t("relays.poolForm.multiplier")}</FormLabel>
                       <FormControl>
-                        <div className="relative">
-                          <Input
-                            type="number"
-                            min={0}
-                            max={100}
-                            step={0.1}
-                            className="pr-8 tabular-nums"
-                            {...field}
-                          />
-                          <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">
-                            x
-                          </span>
-                        </div>
+                        <NumberInput min={0.1} max={100} step={0.1} unit="x" {...field} />
                       </FormControl>
                       <FormDescription>{t("relays.poolForm.multiplierDesc")}</FormDescription>
                       <FormMessage />
@@ -381,7 +348,7 @@ export function RelayPoolDialog({
                     <FormItem>
                       <FormLabel>{t("relays.poolForm.resetDay")}</FormLabel>
                       <FormControl>
-                        <Input type="number" min={1} max={31} className="tabular-nums" {...field} />
+                        <NumberInput min={1} max={31} step={1} {...field} />
                       </FormControl>
                       <FormMessage />
                     </FormItem>
