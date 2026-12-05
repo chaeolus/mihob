@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/mihob/mihob/internal/agent"
 	"github.com/mihob/mihob/internal/config"

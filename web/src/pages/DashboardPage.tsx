@@ -29,6 +29,7 @@ import {
   TrafficModeToggle,
   TrafficProgress,
 } from "@/components/common/CommonUI"
+import { DateRangePicker, type DateRangeValue } from "@/components/common/DateRangePicker"
 import { NodeStatusPreviewRow } from "@/components/common/NodeDisplay"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -108,13 +109,23 @@ export function DashboardPage() {
   const { t } = useTranslation()
   const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
   const [range, setRange] = useState<DashboardRange>("24h")
+  const [customRange, setCustomRange] = useState<DateRangeValue | null>(null)
   const [nodeMetric, setNodeMetric] = useState<TrafficMetric>("total")
   const [userMetric, setUserMetric] = useState<TrafficMetric>("total")
   const [protoMetric, setProtoMetric] = useState<TrafficMetric>("total")
 
   const query = useQuery({
-    queryKey: queryKeys.dashboardRange(range),
-    queryFn: () => api.dashboard(range),
+    queryKey: queryKeys.dashboardRange(
+      range,
+      range === "custom" ? (customRange?.start ?? "") : "",
+      range === "custom" ? (customRange?.end ?? "") : ""
+    ),
+    queryFn: () =>
+      api.dashboard(
+        range === "custom" && customRange
+          ? { range: "custom", start: customRange.start, end: customRange.end }
+          : { range }
+      ),
     refetchInterval: 10_000,
     placeholderData: (prev) => prev,
   })
@@ -253,7 +264,12 @@ export function DashboardPage() {
         description={t("dashboard.description")}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Tabs value={range} onValueChange={(v) => setRange(v as DashboardRange)}>
+            <Tabs
+              value={range === "custom" ? "" : range}
+              onValueChange={(v) => {
+                if (v) setRange(v as DashboardRange)
+              }}
+            >
               <TabsList size="sm">
                 <TabsTrigger value="24h">{t("dashboard.range24h")}</TabsTrigger>
                 <TabsTrigger value="7d">{t("dashboard.range7d")}</TabsTrigger>
@@ -261,6 +277,26 @@ export function DashboardPage() {
                 <TabsTrigger value="all">{t("dashboard.rangeAll")}</TabsTrigger>
               </TabsList>
             </Tabs>
+            <DateRangePicker
+              value={customRange}
+              active={range === "custom"}
+              onChange={(next) => {
+                setCustomRange(next)
+                setRange("custom")
+              }}
+              onClear={() => {
+                setCustomRange(null)
+                if (range === "custom") setRange("24h")
+              }}
+            />
+            {data?.timezone && (
+              <Badge
+                variant="outline"
+                className="hidden h-7 px-2 font-mono text-[11px] font-normal text-muted-foreground sm:inline-flex"
+              >
+                {data.timezone}
+              </Badge>
+            )}
             <Button size="sm" render={<Link to="/nodes" />} nativeButton={false}>
               {t("dashboard.manageNodes")}
             </Button>
@@ -329,6 +365,9 @@ export function DashboardPage() {
       <div className="grid gap-4 lg:grid-cols-12">
         <ClusterTrafficTrendCard
           range={range}
+          customStart={range === "custom" ? customRange?.start : undefined}
+          customEnd={range === "custom" ? customRange?.end : undefined}
+          granularity={data?.granularity}
           loading={query.isLoading}
           trafficSeries={data?.traffic_series ?? []}
           nodeTrafficSeries={data?.node_traffic_series ?? []}

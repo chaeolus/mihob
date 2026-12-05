@@ -160,6 +160,9 @@ function TrendTooltip({
 
 export function ClusterTrafficTrendCard({
   range,
+  customStart,
+  customEnd,
+  granularity,
   loading,
   trafficSeries,
   nodeTrafficSeries,
@@ -170,6 +173,9 @@ export function ClusterTrafficTrendCard({
   className,
 }: {
   range: DashboardRange
+  customStart?: string
+  customEnd?: string
+  granularity?: "hour" | "day"
   loading: boolean
   trafficSeries: TrafficPoint[]
   nodeTrafficSeries: EntityTrafficSeries[]
@@ -242,12 +248,16 @@ export function ClusterTrafficTrendCard({
       apiDimension,
       sortedIdsKey,
       queryUserId,
-      queryNodeId
+      queryNodeId,
+      customStart ?? "",
+      customEnd ?? ""
     ),
     queryFn: () =>
       api.dashboardTrafficSeries(range, apiDimension, activeSelectedIds, {
         userId: queryUserId,
         nodeId: queryNodeId,
+        start: customStart,
+        end: customEnd,
       }),
     enabled: dimension === "user_node" || (dimension !== "cluster" && activeSelectedIds.length > 0),
     refetchInterval: 10_000,
@@ -388,18 +398,28 @@ export function ClusterTrafficTrendCard({
   }, [seriesDescriptors])
 
   const chartData = useMemo(() => {
+    const isHourly =
+      granularity === "hour" ||
+      range === "24h" ||
+      (trafficSeries.length > 0 && trafficSeries[0].bucket.length > 10)
+
     const spansMultiYear =
-      range === "all" &&
       trafficSeries.length > 1 &&
       trafficSeries[0].bucket.slice(0, 4) !==
         trafficSeries[trafficSeries.length - 1].bucket.slice(0, 4)
 
-    const formatBucketLabel = (bucket: string) =>
-      range === "24h"
-        ? bucket.slice(11, 16)
-        : spansMultiYear
-          ? bucket.slice(0, 10)
-          : bucket.slice(5, 10)
+    const spansMultiDay =
+      isHourly &&
+      trafficSeries.length > 1 &&
+      trafficSeries[0].bucket.slice(0, 10) !==
+        trafficSeries[trafficSeries.length - 1].bucket.slice(0, 10)
+
+    const formatBucketLabel = (bucket: string) => {
+      if (isHourly) {
+        return spansMultiDay && range !== "24h" ? bucket.slice(5, 16) : bucket.slice(11, 16)
+      }
+      return spansMultiYear ? bucket.slice(0, 10) : bucket.slice(5, 10)
+    }
 
     if (dimension === "cluster") {
       return trafficSeries.map((pt) => ({
@@ -431,7 +451,7 @@ export function ClusterTrafficTrendCard({
       }
       return row
     })
-  }, [range, trafficSeries, dimension, activeEntitySeries, seriesDescriptors, metric])
+  }, [range, granularity, trafficSeries, dimension, activeEntitySeries, seriesDescriptors, metric])
 
   const visibleSeries = useMemo(
     () => seriesDescriptors.filter((d) => !hiddenKeys.has(d.key)),

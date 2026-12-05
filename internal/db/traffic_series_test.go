@@ -35,7 +35,11 @@ func TestQueryEntityTrafficSeriesTopNAndFilter(t *testing.T) {
 		}
 	}
 
-	series, err := store.QueryTrafficSeries("24h")
+	win, err := ResolveTrafficWindow("24h", "", "", time.UTC, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("resolve window: %v", err)
+	}
+	series, err := store.QueryTrafficSeries(win)
 	if err != nil {
 		t.Fatalf("query traffic series: %v", err)
 	}
@@ -45,7 +49,7 @@ func TestQueryEntityTrafficSeriesTopNAndFilter(t *testing.T) {
 	}
 
 	// Default Top-5 + Others folding when > 5 nodes exist
-	topSeries, err := store.QueryNodeTrafficSeries("24h", buckets, nil, 5)
+	topSeries, err := store.QueryNodeTrafficSeries(win, buckets, nil, 5)
 	if err != nil {
 		t.Fatalf("query top node series: %v", err)
 	}
@@ -64,7 +68,7 @@ func TestQueryEntityTrafficSeriesTopNAndFilter(t *testing.T) {
 	}
 
 	// Explicit filter picks specific lower-traffic nodes directly without Others
-	filtered, err := store.QueryNodeTrafficSeries("24h", buckets, []int64{nodeIDs[0], nodeIDs[1]}, 5)
+	filtered, err := store.QueryNodeTrafficSeries(win, buckets, []int64{nodeIDs[0], nodeIDs[1]}, 5)
 	if err != nil {
 		t.Fatalf("query filtered node series: %v", err)
 	}
@@ -73,5 +77,43 @@ func TestQueryEntityTrafficSeriesTopNAndFilter(t *testing.T) {
 	}
 	if filtered[0].Name != "Node-2" || filtered[1].Name != "Node-1" {
 		t.Fatalf("unexpected filtered ordering: %+v", filtered)
+	}
+
+	// Verify timezone re-bucketing and custom range (2026-03-14 17:00 UTC -> 2026-03-15 01:00 +08:00)
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	if _, err := store.db.Exec(
+		`INSERT INTO traffic_hourly(bucket, node_id, upload, download) VALUES('2026-03-14 17:00', ?, 500, 1500)`,
+		nodeIDs[0],
+	); err != nil {
+		t.Fatalf("insert cross-midnight bucket: %v", err)
+	}
+	customWin1d, err := ResolveTrafficWindow("custom", "2026-03-15", "2026-03-15", shanghai, time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("resolve custom 1d window: %v", err)
+	}
+	if customWin1d.ByDay || len(customWin1d.Buckets) != 24 {
+		t.Fatalf("expected hourly 24 buckets for 1d custom range, got byDay=%v len=%d", customWin1d.ByDay, len(customWin1d.Buckets))
+	}
+	customSeries1d, err := store.QueryTrafficSeries(customWin1d)
+	if err != nil {
+		t.Fatalf("query custom 1d series: %v", err)
+	}
+	if customSeries1d[1].Bucket != "2026-03-15 01:00" || customSeries1d[1].Upload != 500 || customSeries1d[1].Download != 1500 {
+		t.Fatalf("unexpected re-bucketed point at 01:00 +08:00: %+v", customSeries1d[1])
+	}
+
+	customWinMulti, err := ResolveTrafficWindow("custom", "2026-03-14", "2026-03-16", shanghai, time.Date(2026, 3, 20, 0, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatalf("resolve custom multi-day window: %v", err)
+	}
+	if !customWinMulti.ByDay || len(customWinMulti.Buckets) != 3 {
+		t.Fatalf("expected daily 3 buckets for 3d custom range, got byDay=%v len=%d", customWinMulti.ByDay, len(customWinMulti.Buckets))
+	}
+	nodeStatsMulti, err := store.QueryNodeTrafficByRange(customWinMulti, 10)
+	if err != nil {
+		t.Fatalf("query custom multi-day node stats: %v", err)
+	}
+	if len(nodeStatsMulti) != 1 || nodeStatsMulti[0].Total != 2000 {
+		t.Fatalf("unexpected custom multi-day node stats: %+v", nodeStatsMulti)
 	}
 }

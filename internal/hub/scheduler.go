@@ -121,6 +121,7 @@ func (s *Scheduler) tickExpirationAndResets() {
 	}
 
 	// 2. Check monthly node traffic reset day & expiring nodes
+	_, loc := s.store.GetEffectiveLocation()
 	nodes, err := s.store.ListNodes()
 	if err == nil {
 		for i := range nodes {
@@ -129,7 +130,7 @@ func (s *Scheduler) tickExpirationAndResets() {
 				daysLeft := int(math.Ceil(n.ExpireAt.Sub(now).Hours() / 24))
 				s.notify.NotifyNodeExpiring(&n, daysLeft)
 			}
-			if !shouldResetNodeTraffic(n.ResetDay, n.LastResetAt, now) {
+			if !shouldResetNodeTraffic(n.ResetDay, n.LastResetAt, now, loc) {
 				continue
 			}
 			wasExceeded := n.IsQuotaExceeded()
@@ -163,20 +164,23 @@ func daysInMonth(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
-func shouldResetNodeTraffic(resetDay int, lastResetAt *time.Time, now time.Time) bool {
+func shouldResetNodeTraffic(resetDay int, lastResetAt *time.Time, now time.Time, loc *time.Location) bool {
 	if resetDay < 1 || resetDay > 31 {
 		return false
 	}
-	nowUTC := now.UTC()
-	effectiveDay := min(resetDay, daysInMonth(nowUTC.Year(), nowUTC.Month()))
-	if nowUTC.Day() != effectiveDay {
+	if loc == nil {
+		loc = time.UTC
+	}
+	nowLoc := now.In(loc)
+	effectiveDay := min(resetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
+	if nowLoc.Day() != effectiveDay {
 		return false
 	}
 	if lastResetAt != nil {
-		lastUTC := lastResetAt.UTC()
-		if lastUTC.Year() == nowUTC.Year() &&
-			lastUTC.Month() == nowUTC.Month() &&
-			lastUTC.Day() == nowUTC.Day() {
+		lastLoc := lastResetAt.In(loc)
+		if lastLoc.Year() == nowLoc.Year() &&
+			lastLoc.Month() == nowLoc.Month() &&
+			lastLoc.Day() == nowLoc.Day() {
 			return false
 		}
 	}

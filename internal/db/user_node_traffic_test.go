@@ -43,7 +43,11 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 		t.Fatalf("record u2 n1: %v", err)
 	}
 
-	base, err := store.QueryTrafficSeries("24h")
+	win, err := ResolveTrafficWindow("24h", "", "", time.UTC, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("resolve window: %v", err)
+	}
+	base, err := store.QueryTrafficSeries(win)
 	if err != nil {
 		t.Fatalf("query base: %v", err)
 	}
@@ -53,7 +57,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 	}
 
 	// Mode 1: Fixed user u1 -> split by node
-	byNode, err := store.QueryUserNodeTrafficSeries("24h", buckets, u1.ID, 0, nil, 5)
+	byNode, err := store.QueryUserNodeTrafficSeries(win, buckets, u1.ID, 0, nil, 5)
 	if err != nil {
 		t.Fatalf("query by user: %v", err)
 	}
@@ -62,7 +66,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 	}
 
 	// Mode 2: Fixed node n1 -> split by user
-	byUser, err := store.QueryUserNodeTrafficSeries("24h", buckets, 0, n1.ID, nil, 5)
+	byUser, err := store.QueryUserNodeTrafficSeries(win, buckets, 0, n1.ID, nil, 5)
 	if err != nil {
 		t.Fatalf("query by node: %v", err)
 	}
@@ -71,7 +75,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 	}
 
 	// Mode 3: All pairs -> top 2 + other
-	allPairs, err := store.QueryUserNodeTrafficSeries("24h", buckets, 0, 0, nil, 2)
+	allPairs, err := store.QueryUserNodeTrafficSeries(win, buckets, 0, 0, nil, 2)
 	if err != nil {
 		t.Fatalf("query all pairs: %v", err)
 	}
@@ -103,7 +107,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 		t.Fatalf("delete n1: %v", err)
 	}
 
-	nodeStats, err := store.QueryNodeTrafficByRange("24h", 10)
+	nodeStats, err := store.QueryNodeTrafficByRange(win, 10)
 	if err != nil {
 		t.Fatalf("query node traffic by range: %v", err)
 	}
@@ -111,7 +115,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 		t.Fatalf("expected deleted node name JP-01 in nodeStats, got %+v", nodeStats)
 	}
 
-	nodeSeries, err := store.QueryNodeTrafficSeries("24h", buckets, []int64{n1.ID}, 5)
+	nodeSeries, err := store.QueryNodeTrafficSeries(win, buckets, []int64{n1.ID}, 5)
 	if err != nil {
 		t.Fatalf("query node series after delete: %v", err)
 	}
@@ -119,7 +123,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 		t.Fatalf("expected deleted node name JP-01 in nodeSeries, got %+v", nodeSeries)
 	}
 
-	byNodeAfterDelete, err := store.QueryUserNodeTrafficSeries("24h", buckets, u1.ID, 0, nil, 5)
+	byNodeAfterDelete, err := store.QueryUserNodeTrafficSeries(win, buckets, u1.ID, 0, nil, 5)
 	if err != nil {
 		t.Fatalf("query user->node series after delete: %v", err)
 	}
@@ -127,7 +131,7 @@ func TestUserNodeTrafficSeriesAndPrune(t *testing.T) {
 		t.Fatalf("expected deleted node name JP-01 in user->node series, got %+v", byNodeAfterDelete)
 	}
 
-	allPairsAfterDelete, err := store.QueryUserNodeTrafficSeries("24h", buckets, 0, 0, nil, 2)
+	allPairsAfterDelete, err := store.QueryUserNodeTrafficSeries(win, buckets, 0, 0, nil, 2)
 	if err != nil {
 		t.Fatalf("query all pairs after delete: %v", err)
 	}

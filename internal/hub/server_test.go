@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -299,6 +300,14 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		if !strings.Contains(string(raw), `"traffic_series"`) || !strings.Contains(string(raw), `"node_traffic"`) || !strings.Contains(string(raw), `"user_traffic"`) || !strings.Contains(string(raw), `"protocol_traffic"`) {
 			t.Fatalf("dashboard (%s) missing new traffic fields: %s", rng, string(raw))
 		}
+	}
+	todayStr := time.Now().UTC().Format("2006-01-02")
+	resp, raw = doJSON(http.MethodGet, "/api/dashboard?range=custom&start="+todayStr+"&end="+todayStr, tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("dashboard custom range failed: %d %s", resp.StatusCode, string(raw))
+	}
+	if !strings.Contains(string(raw), `"granularity":"hour"`) {
+		t.Fatalf("expected hourly granularity for 1-day custom range: %s", string(raw))
 	}
 
 	// 11. Check theme settings persistence, public theme endpoint, CSS sanitization, and SSRF protection

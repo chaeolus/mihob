@@ -1,7 +1,6 @@
 package db
 
 import (
-	"database/sql"
 	"fmt"
 	"sort"
 	"strings"
@@ -223,60 +222,164 @@ func (s *Store) PruneOldTrafficHourly(keepDays int) error {
 
 func NormalizeDashboardRange(r string) string {
 	switch r {
-	case "7d", "30d", "all":
+	case "7d", "30d", "all", "custom":
 		return r
 	default:
 		return "24h"
 	}
 }
 
-func rangeSinceBucket(rangeKey string, now time.Time) (since string, days int, byDay bool) {
-	now = now.UTC()
-	switch NormalizeDashboardRange(rangeKey) {
-	case "7d":
-		startDay := now.Truncate(24*time.Hour).AddDate(0, 0, -6)
-		return startDay.Format("2006-01-02") + " 00:00", 7, true
-	case "30d":
-		startDay := now.Truncate(24*time.Hour).AddDate(0, 0, -29)
-		return startDay.Format("2006-01-02") + " 00:00", 30, true
-	case "all":
-		return "", 0, true
-	default:
-		startHour := now.Truncate(time.Hour).Add(-23 * time.Hour)
-		return startHour.Format("2006-01-02 15:00"), 1, false
-	}
+type TrafficWindow struct {
+	RangeKey     string
+	StartDate    string
+	EndDate      string
+	SinceUTCBkt  string
+	UntilUTCBkt  string
+	ByDay        bool
+	Location     *time.Location
+	TimezoneName string
+	Buckets      []string
 }
 
-func (s *Store) QueryTrafficSeries(rangeKey string) ([]model.TrafficPoint, error) {
-	now := time.Now().UTC()
+func ResolveTrafficWindow(rangeKey, startDate, endDate string, loc *time.Location, now time.Time) (TrafficWindow, error) {
+	if loc == nil {
+		loc = time.UTC
+	}
 	norm := NormalizeDashboardRange(rangeKey)
-	since, days, byDay := rangeSinceBucket(norm, now)
+	nowLoc := now.In(loc)
+	todayLocal := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, loc)
 
-	if !byDay {
-		return s.QueryTrafficHourly(24)
+	w := TrafficWindow{
+		RangeKey:     norm,
+		Location:     loc,
+		TimezoneName: loc.String(),
 	}
 
-	var (
-		rows *sql.Rows
-		err  error
+	switch norm {
+	case "24h":
+		w.ByDay = false
+		curHourLoc := nowLoc.Truncate(time.Hour)
+		startHourLoc := curHourLoc.Add(-23 * time.Hour)
+		w.SinceUTCBkt = startHourLoc.UTC().Format("2006-01-02 15:00")
+		w.UntilUTCBkt = curHourLoc.UTC().Format("2006-01-02 15:00")
+		w.Buckets = make([]string, 0, 24)
+		for i := range 24 {
+			w.Buckets = append(w.Buckets, startHourLoc.Add(time.Duration(i)*time.Hour).Format("2006-01-02 15:00"))
+		}
+		return w, nil
+
+	case "7d":
+		w.ByDay = true
+		startDayLoc := todayLocal.AddDate(0, 0, -6)
+		w.SinceUTCBkt = startDayLoc.UTC().Format("2006-01-02 15:00")
+		w.Buckets = make([]string, 0, 7)
+		for i := range 7 {
+			w.Buckets = append(w.Buckets, startDayLoc.AddDate(0, 0, i).Format("2006-01-02"))
+		}
+		return w, nil
+
+	case "30d":
+		w.ByDay = true
+		startDayLoc := todayLocal.AddDate(0, 0, -29)
+		w.SinceUTCBkt = startDayLoc.UTC().Format("2006-01-02 15:00")
+		w.Buckets = make([]string, 0, 30)
+		for i := range 30 {
+			w.Buckets = append(w.Buckets, startDayLoc.AddDate(0, 0, i).Format("2006-01-02"))
+		}
+		return w, nil
+
+	case "all":
+		w.ByDay = true
+		return w, nil
+
+	case "custom":
+		startDate = strings.TrimSpace(startDate)
+		endDate = strings.TrimSpace(endDate)
+		if startDate == "" || endDate == "" {
+			return TrafficWindow{}, fmt.Errorf("custom range requires start and end dates (YYYY-MM-DD)")
+		}
+		startDayLoc, err1 := time.ParseInLocation("2006-01-02", startDate, loc)
+		endDayLoc, err2 := time.ParseInLocation("2006-01-02", endDate, loc)
+		if err1 != nil || err2 != nil {
+			return TrafficWindow{}, fmt.Errorf("invalid date format, expected YYYY-MM-DD")
+		}
+		if endDayLoc.Before(startDayLoc) {
+			return TrafficWindow{}, fmt.Errorf("end date cannot be before start date")
+		}
+		spanDays := int(endDayLoc.Sub(startDayLoc)/(24*time.Hour)) + 1
+		if spanDays > 731 {
+			return TrafficWindow{}, fmt.Errorf("custom date range cannot exceed 731 days")
+		}
+		w.StartDate = startDate
+		w.EndDate = endDate
+		endHourLoc := time.Date(endDayLoc.Year(), endDayLoc.Month(), endDayLoc.Day(), 23, 0, 0, 0, loc)
+		w.SinceUTCBkt = startDayLoc.UTC().Format("2006-01-02 15:00")
+		w.UntilUTCBkt = endHourLoc.UTC().Format("2006-01-02 15:00")
+
+		if spanDays <= 2 {
+			w.ByDay = false
+			totalHours := spanDays * 24
+			w.Buckets = make([]string, 0, totalHours)
+			for i := range totalHours {
+				w.Buckets = append(w.Buckets, startDayLoc.Add(time.Duration(i)*time.Hour).Format("2006-01-02 15:00"))
+			}
+		} else {
+			w.ByDay = true
+			w.Buckets = make([]string, 0, spanDays)
+			for i := range spanDays {
+				w.Buckets = append(w.Buckets, startDayLoc.AddDate(0, 0, i).Format("2006-01-02"))
+			}
+		}
+		return w, nil
+	}
+
+	return w, nil
+}
+
+func convertUTCBucket(utcBucket string, loc *time.Location, byDay bool) string {
+	t, err := time.ParseInLocation("2006-01-02 15:00", utcBucket, time.UTC)
+	if err != nil {
+		if byDay && len(utcBucket) >= 10 {
+			return utcBucket[:10]
+		}
+		return utcBucket
+	}
+	localT := t.In(loc)
+	if byDay {
+		return localT.Format("2006-01-02")
+	}
+	return localT.Format("2006-01-02 15:00")
+}
+
+func appendWindowBucketConds(conds []string, args []any, col string, w TrafficWindow) ([]string, []any) {
+	if w.SinceUTCBkt != "" {
+		conds = append(conds, col+" >= ?")
+		args = append(args, w.SinceUTCBkt)
+	}
+	if w.UntilUTCBkt != "" {
+		conds = append(conds, col+" <= ?")
+		args = append(args, w.UntilUTCBkt)
+	}
+	return conds, args
+}
+
+func (s *Store) QueryTrafficSeries(w TrafficWindow) ([]model.TrafficPoint, error) {
+	loc := w.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	conds := []string{"1=1"}
+	var args []any
+	conds, args = appendWindowBucketConds(conds, args, "bucket", w)
+
+	rows, err := s.db.Query(
+		`SELECT bucket, SUM(upload), SUM(download)
+		 FROM traffic_hourly
+		 WHERE `+strings.Join(conds, " AND ")+`
+		 GROUP BY bucket
+		 ORDER BY bucket ASC`,
+		args...,
 	)
-	if norm == "all" {
-		rows, err = s.db.Query(
-			`SELECT substr(bucket, 1, 10) AS day_bucket, SUM(upload), SUM(download)
-			 FROM traffic_hourly
-			 GROUP BY day_bucket
-			 ORDER BY day_bucket ASC`,
-		)
-	} else {
-		rows, err = s.db.Query(
-			`SELECT substr(bucket, 1, 10) AS day_bucket, SUM(upload), SUM(download)
-			 FROM traffic_hourly
-			 WHERE bucket >= ?
-			 GROUP BY day_bucket
-			 ORDER BY day_bucket ASC`,
-			since,
-		)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -285,25 +388,34 @@ func (s *Store) QueryTrafficSeries(rangeKey string) ([]model.TrafficPoint, error
 	byBucket := map[string]model.TrafficPoint{}
 	earliestDay := ""
 	for rows.Next() {
-		var p model.TrafficPoint
-		if err := rows.Scan(&p.Bucket, &p.Upload, &p.Download); err != nil {
+		var (
+			utcBkt string
+			up     int64
+			down   int64
+		)
+		if err := rows.Scan(&utcBkt, &up, &down); err != nil {
 			return nil, err
 		}
-		if earliestDay == "" || p.Bucket < earliestDay {
-			earliestDay = p.Bucket
+		bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
+		if w.RangeKey == "all" && (earliestDay == "" || bkt < earliestDay) {
+			earliestDay = bkt
 		}
-		byBucket[p.Bucket] = p
+		p := byBucket[bkt]
+		p.Bucket = bkt
+		p.Upload += up
+		p.Download += down
+		byBucket[bkt] = p
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 
-	today := now.Truncate(24 * time.Hour)
-	if norm == "all" {
-		// Span from the earliest recorded day to today (minimum 7 days so the chart has a clean axis).
+	if w.RangeKey == "all" {
+		nowLoc := time.Now().In(loc)
+		today := time.Date(nowLoc.Year(), nowLoc.Month(), nowLoc.Day(), 0, 0, 0, 0, loc)
 		startDay := today.AddDate(0, 0, -6)
 		if earliestDay != "" {
-			if parsed, parseErr := time.Parse("2006-01-02", earliestDay); parseErr == nil && parsed.Before(startDay) {
+			if parsed, parseErr := time.ParseInLocation("2006-01-02", earliestDay, loc); parseErr == nil && parsed.Before(startDay) {
 				startDay = parsed
 			}
 		}
@@ -320,9 +432,8 @@ func (s *Store) QueryTrafficSeries(rangeKey string) ([]model.TrafficPoint, error
 		return out, nil
 	}
 
-	out := make([]model.TrafficPoint, 0, days)
-	for i := days - 1; i >= 0; i-- {
-		b := today.AddDate(0, 0, -i).Format("2006-01-02")
+	out := make([]model.TrafficPoint, 0, len(w.Buckets))
+	for _, b := range w.Buckets {
 		if p, ok := byBucket[b]; ok {
 			out = append(out, p)
 		} else {
@@ -332,23 +443,26 @@ func (s *Store) QueryTrafficSeries(rangeKey string) ([]model.TrafficPoint, error
 	return out, nil
 }
 
-func (s *Store) QueryNodeTrafficByRange(rangeKey string, limit int) ([]model.NodeTrafficStat, error) {
+func (s *Store) QueryNodeTrafficByRange(w TrafficWindow, limit int) ([]model.NodeTrafficStat, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	since, _, _ := rangeSinceBucket(rangeKey, time.Now().UTC())
+	conds := []string{"t.node_id > 0"}
+	var args []any
+	conds, args = appendWindowBucketConds(conds, args, "t.bucket", w)
+	args = append(args, limit)
 	rows, err := s.db.Query(
 		`SELECT t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
 		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
 		 FROM traffic_hourly t
 		 LEFT JOIN nodes n ON n.id = t.node_id
 		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
-		 WHERE t.bucket >= ? AND t.node_id > 0
+		 WHERE `+strings.Join(conds, " AND ")+`
 		 GROUP BY t.node_id
 		 HAVING (up_sum + down_sum) > 0
 		 ORDER BY (up_sum + down_sum) DESC
 		 LIMIT ?`,
-		since, limit,
+		args...,
 	)
 	if err != nil {
 		return nil, err
@@ -367,22 +481,25 @@ func (s *Store) QueryNodeTrafficByRange(rangeKey string, limit int) ([]model.Nod
 	return out, rows.Err()
 }
 
-func (s *Store) QueryUserTrafficByRange(rangeKey string, limit int) ([]model.UserTrafficStat, error) {
+func (s *Store) QueryUserTrafficByRange(w TrafficWindow, limit int) ([]model.UserTrafficStat, error) {
 	if limit <= 0 {
 		limit = 8
 	}
-	since, _, _ := rangeSinceBucket(rangeKey, time.Now().UTC())
+	conds := []string{"t.user_id > 0"}
+	var args []any
+	conds, args = appendWindowBucketConds(conds, args, "t.bucket", w)
+	args = append(args, limit)
 	rows, err := s.db.Query(
 		`SELECT t.user_id, COALESCE(u.username, '#' || t.user_id),
 		        SUM(t.upload) AS up_sum, SUM(t.download) AS down_sum
 		 FROM traffic_user_hourly t
 		 LEFT JOIN users u ON u.id = t.user_id
-		 WHERE t.bucket >= ? AND t.user_id > 0
+		 WHERE `+strings.Join(conds, " AND ")+`
 		 GROUP BY t.user_id
 		 HAVING (up_sum + down_sum) > 0
 		 ORDER BY (up_sum + down_sum) DESC
 		 LIMIT ?`,
-		since, limit,
+		args...,
 	)
 	if err != nil {
 		return nil, err
@@ -401,16 +518,18 @@ func (s *Store) QueryUserTrafficByRange(rangeKey string, limit int) ([]model.Use
 	return out, rows.Err()
 }
 
-func (s *Store) QueryProtocolTrafficByRange(rangeKey string) ([]model.ProtocolTrafficStat, error) {
-	since, _, _ := rangeSinceBucket(rangeKey, time.Now().UTC())
+func (s *Store) QueryProtocolTrafficByRange(w TrafficWindow) ([]model.ProtocolTrafficStat, error) {
+	conds := []string{"protocol != ''"}
+	var args []any
+	conds, args = appendWindowBucketConds(conds, args, "bucket", w)
 	rows, err := s.db.Query(
 		`SELECT protocol, SUM(upload) AS up_sum, SUM(download) AS down_sum
 		 FROM traffic_protocol_hourly
-		 WHERE bucket >= ? AND protocol != ''
+		 WHERE `+strings.Join(conds, " AND ")+`
 		 GROUP BY protocol
 		 HAVING (up_sum + down_sum) > 0
 		 ORDER BY (up_sum + down_sum) DESC`,
-		since,
+		args...,
 	)
 	if err != nil {
 		return nil, err
@@ -429,64 +548,21 @@ func (s *Store) QueryProtocolTrafficByRange(rangeKey string) ([]model.ProtocolTr
 	return out, rows.Err()
 }
 
-func (s *Store) QueryTrafficHourly(hours int) ([]model.TrafficPoint, error) {
-	if hours <= 0 {
-		hours = 24
-	}
-	since := time.Now().UTC().Add(-time.Duration(hours) * time.Hour).Format("2006-01-02 15:00")
-	rows, err := s.db.Query(
-		`SELECT bucket, SUM(upload), SUM(download) FROM traffic_hourly WHERE bucket >= ? GROUP BY bucket ORDER BY bucket ASC`,
-		since,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	byBucket := map[string]model.TrafficPoint{}
-	for rows.Next() {
-		var p model.TrafficPoint
-		if err := rows.Scan(&p.Bucket, &p.Upload, &p.Download); err != nil {
-			return nil, err
-		}
-		byBucket[p.Bucket] = p
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
-	// Fill continuous hourly series so dashboard chart has no gaps
-	out := make([]model.TrafficPoint, 0, hours)
-	now := time.Now().UTC().Truncate(time.Hour)
-	for i := hours - 1; i >= 0; i-- {
-		b := now.Add(-time.Duration(i) * time.Hour).Format("2006-01-02 15:00")
-		if p, ok := byBucket[b]; ok {
-			out = append(out, p)
-		} else {
-			out = append(out, model.TrafficPoint{Bucket: b})
-		}
-	}
-	return out, nil
+func (s *Store) QueryNodeTrafficSeries(w TrafficWindow, buckets []string, nodeIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
+	return s.queryEntityTrafficSeries("node", w, buckets, nodeIDs, topN)
 }
 
-func (s *Store) QueryNodeTrafficSeries(rangeKey string, buckets []string, nodeIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
-	return s.queryEntityTrafficSeries("node", rangeKey, buckets, nodeIDs, topN)
+func (s *Store) QueryUserTrafficSeries(w TrafficWindow, buckets []string, userIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
+	return s.queryEntityTrafficSeries("user", w, buckets, userIDs, topN)
 }
 
-func (s *Store) QueryUserTrafficSeries(rangeKey string, buckets []string, userIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
-	return s.queryEntityTrafficSeries("user", rangeKey, buckets, userIDs, topN)
-}
-
-func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string, filterIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
+func (s *Store) queryEntityTrafficSeries(kind string, w TrafficWindow, buckets []string, filterIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
 	if topN <= 0 {
 		topN = 5
 	}
-	norm := NormalizeDashboardRange(rangeKey)
-	since, _, byDay := rangeSinceBucket(norm, time.Now().UTC())
-
-	bucketExpr := "t.bucket"
-	if byDay {
-		bucketExpr = "substr(t.bucket, 1, 10)"
+	loc := w.Location
+	if loc == nil {
+		loc = time.UTC
 	}
 
 	var (
@@ -508,13 +584,9 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 	}
 
 	conds := []string{fmt.Sprintf("t.%s > 0", idCol)}
-	args := []any{}
-	if norm != "all" {
-		conds = append(conds, "t.bucket >= ?")
-		args = append(args, since)
-	}
+	var args []any
+	conds, args = appendWindowBucketConds(conds, args, "t.bucket", w)
 
-	// Sanitize and cap explicit ID filters
 	cleanIDs := make([]int64, 0, len(filterIDs))
 	seenIDs := make(map[int64]bool, len(filterIDs))
 	for _, id := range filterIDs {
@@ -536,13 +608,12 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 	}
 
 	query := fmt.Sprintf(
-		`SELECT t.%s, %s, %s AS bkt, SUM(t.upload), SUM(t.download)
+		`SELECT t.%s, %s, t.bucket, t.upload, t.download
 		 FROM %s t
 		 %s
 		 WHERE %s
-		 GROUP BY t.%s, bkt
-		 ORDER BY bkt ASC`,
-		idCol, nameExpr, bucketExpr, tableName, joinSQL, strings.Join(conds, " AND "), idCol,
+		 ORDER BY t.bucket ASC`,
+		idCol, nameExpr, tableName, joinSQL, strings.Join(conds, " AND "),
 	)
 
 	rows, err := s.db.Query(query, args...)
@@ -566,15 +637,16 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 
 	for rows.Next() {
 		var (
-			id   int64
-			name string
-			bkt  string
-			up   int64
-			down int64
+			id     int64
+			name   string
+			utcBkt string
+			up     int64
+			down   int64
 		)
-		if err := rows.Scan(&id, &name, &bkt, &up, &down); err != nil {
+		if err := rows.Scan(&id, &name, &utcBkt, &up, &down); err != nil {
 			return nil, err
 		}
+		bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
 		if len(bucketSet) > 0 && !bucketSet[bkt] {
 			continue
 		}
@@ -601,7 +673,6 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 		return nil, err
 	}
 
-	// Ensure explicitly requested IDs still appear even if their traffic in the window is 0
 	if len(cleanIDs) > 0 {
 		for _, id := range cleanIDs {
 			if _, exists := byEntity[id]; exists {
@@ -668,7 +739,6 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 		return out, nil
 	}
 
-	// Keep Top-N individually and fold the rest into an aggregated "Other" bucket
 	out := make([]model.EntityTrafficSeries, 0, topN+1)
 	for _, acc := range list[:topN] {
 		out = append(out, model.EntityTrafficSeries{
@@ -704,23 +774,16 @@ func (s *Store) queryEntityTrafficSeries(kind, rangeKey string, buckets []string
 	return out, nil
 }
 
-// QueryUserNodeTrafficSeries queries hourly/daily traffic trends from traffic_user_node_hourly:
-//   - userID > 0: breakdown by node for that user (optional filterIDs = node IDs)
-//   - nodeID > 0: breakdown by user for that node (optional filterIDs = user IDs)
-//   - both 0: Top-N (user · node) pairs across the cluster + aggregated Others
-func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, userID, nodeID int64, filterIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
+// QueryUserNodeTrafficSeries queries hourly/daily traffic trends from traffic_user_node_hourly.
+func (s *Store) QueryUserNodeTrafficSeries(w TrafficWindow, buckets []string, userID, nodeID int64, filterIDs []int64, topN int) ([]model.EntityTrafficSeries, error) {
 	if topN <= 0 {
 		topN = 5
 	}
-	norm := NormalizeDashboardRange(rangeKey)
-	since, _, byDay := rangeSinceBucket(norm, time.Now().UTC())
-
-	bucketExpr := "t.bucket"
-	if byDay {
-		bucketExpr = "substr(t.bucket, 1, 10)"
+	loc := w.Location
+	if loc == nil {
+		loc = time.UTC
 	}
 
-	// Sanitize and cap explicit secondary ID filters
 	cleanIDs := make([]int64, 0, len(filterIDs))
 	seenIDs := make(map[int64]bool, len(filterIDs))
 	for _, id := range filterIDs {
@@ -774,10 +837,7 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 
 		conds := []string{fmt.Sprintf("t.%s = ?", fixedCol), fmt.Sprintf("t.%s > 0", splitCol)}
 		args := []any{fixedVal}
-		if norm != "all" {
-			conds = append(conds, "t.bucket >= ?")
-			args = append(args, since)
-		}
+		conds, args = appendWindowBucketConds(conds, args, "t.bucket", w)
 		if len(cleanIDs) > 0 {
 			placeholders := make([]string, len(cleanIDs))
 			for i, id := range cleanIDs {
@@ -788,13 +848,12 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 		}
 
 		query := fmt.Sprintf(
-			`SELECT t.%s, %s, %s AS bkt, SUM(t.upload), SUM(t.download)
+			`SELECT t.%s, %s, t.bucket, t.upload, t.download
 			 FROM traffic_user_node_hourly t
 			 %s
 			 WHERE %s
-			 GROUP BY t.%s, bkt
-			 ORDER BY bkt ASC`,
-			splitCol, nameExpr, bucketExpr, joinSQL, strings.Join(conds, " AND "), splitCol,
+			 ORDER BY t.bucket ASC`,
+			splitCol, nameExpr, joinSQL, strings.Join(conds, " AND "),
 		)
 		rows, err := s.db.Query(query, args...)
 		if err != nil {
@@ -804,15 +863,16 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 
 		for rows.Next() {
 			var (
-				id   int64
-				name string
-				bkt  string
-				up   int64
-				down int64
+				id     int64
+				name   string
+				utcBkt string
+				up     int64
+				down   int64
 			)
-			if err := rows.Scan(&id, &name, &bkt, &up, &down); err != nil {
+			if err := rows.Scan(&id, &name, &utcBkt, &up, &down); err != nil {
 				return nil, err
 			}
+			bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
 			if len(bucketSet) > 0 && !bucketSet[bkt] {
 				continue
 			}
@@ -854,24 +914,20 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 		}
 	} else {
 		conds := []string{"t.user_id > 0", "t.node_id > 0"}
-		args := []any{}
-		if norm != "all" {
-			conds = append(conds, "t.bucket >= ?")
-			args = append(args, since)
-		}
+		var args []any
+		conds, args = appendWindowBucketConds(conds, args, "t.bucket", w)
 		query := fmt.Sprintf(
 			`SELECT t.user_id, t.node_id,
 			        COALESCE(u.username, '#' || t.user_id),
 			        COALESCE(n.name, dn.name, '#' || t.node_id),
-			        %s AS bkt, SUM(t.upload), SUM(t.download)
+			        t.bucket, t.upload, t.download
 			 FROM traffic_user_node_hourly t
 			 LEFT JOIN users u ON u.id = t.user_id
 			 LEFT JOIN nodes n ON n.id = t.node_id
 			 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
 			 WHERE %s
-			 GROUP BY t.user_id, t.node_id, bkt
-			 ORDER BY bkt ASC`,
-			bucketExpr, strings.Join(conds, " AND "),
+			 ORDER BY t.bucket ASC`,
+			strings.Join(conds, " AND "),
 		)
 		rows, err := s.db.Query(query, args...)
 		if err != nil {
@@ -885,13 +941,14 @@ func (s *Store) QueryUserNodeTrafficSeries(rangeKey string, buckets []string, us
 				nid      int64
 				username string
 				nodeName string
-				bkt      string
+				utcBkt   string
 				up       int64
 				down     int64
 			)
-			if err := rows.Scan(&uid, &nid, &username, &nodeName, &bkt, &up, &down); err != nil {
+			if err := rows.Scan(&uid, &nid, &username, &nodeName, &utcBkt, &up, &down); err != nil {
 				return nil, err
 			}
+			bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
 			if len(bucketSet) > 0 && !bucketSet[bkt] {
 				continue
 			}

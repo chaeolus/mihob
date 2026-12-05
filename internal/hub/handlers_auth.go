@@ -105,6 +105,19 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) parseDashboardWindow(r *http.Request) (db.TrafficWindow, error) {
+	rangeKey := r.URL.Query().Get("range")
+	start := r.URL.Query().Get("start")
+	end := r.URL.Query().Get("end")
+	tzName, loc := s.store.GetEffectiveLocation()
+	w, err := db.ResolveTrafficWindow(rangeKey, start, end, loc, time.Now().UTC())
+	if err != nil {
+		return db.TrafficWindow{}, err
+	}
+	w.TimezoneName = tzName
+	return w, nil
+}
+
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	nodes, err := s.store.ListNodes()
 	if err != nil {
@@ -121,8 +134,12 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	rangeKey := db.NormalizeDashboardRange(r.URL.Query().Get("range"))
-	series, err := s.store.QueryTrafficSeries(rangeKey)
+	win, err := s.parseDashboardWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	series, err := s.store.QueryTrafficSeries(win)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -131,27 +148,27 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	for i, pt := range series {
 		buckets[i] = pt.Bucket
 	}
-	nodeTrafficSeries, err := s.store.QueryNodeTrafficSeries(rangeKey, buckets, nil, 5)
+	nodeTrafficSeries, err := s.store.QueryNodeTrafficSeries(win, buckets, nil, 5)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	userTrafficSeries, err := s.store.QueryUserTrafficSeries(rangeKey, buckets, nil, 5)
+	userTrafficSeries, err := s.store.QueryUserTrafficSeries(win, buckets, nil, 5)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	nodeTraffic, err := s.store.QueryNodeTrafficByRange(rangeKey, 10)
+	nodeTraffic, err := s.store.QueryNodeTrafficByRange(win, 10)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	userTraffic, err := s.store.QueryUserTrafficByRange(rangeKey, 10)
+	userTraffic, err := s.store.QueryUserTrafficByRange(win, 10)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	protocolTraffic, err := s.store.QueryProtocolTrafficByRange(rangeKey)
+	protocolTraffic, err := s.store.QueryProtocolTrafficByRange(win)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -202,6 +219,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	granularity := "hour"
+	if win.ByDay {
+		granularity = "day"
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"summary": map[string]any{
 			"total_nodes":         len(nodes),
@@ -217,7 +239,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			"down_rate":           totalDownRate,
 			"total_traffic":       totalNodeTraffic,
 		},
-		"range":               rangeKey,
+		"range":               win.RangeKey,
+		"start":               win.StartDate,
+		"end":                 win.EndDate,
+		"timezone":            win.TimezoneName,
+		"granularity":         granularity,
 		"nodes":               nodes,
 		"top_users":           topUsers,
 		"traffic_series":      series,
@@ -230,7 +256,11 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDashboardTrafficSeries(w http.ResponseWriter, r *http.Request) {
-	rangeKey := db.NormalizeDashboardRange(r.URL.Query().Get("range"))
+	win, err := s.parseDashboardWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	dimension := strings.TrimSpace(r.URL.Query().Get("dimension"))
 	if dimension != "node" && dimension != "user" && dimension != "user_node" {
 		writeError(w, http.StatusBadRequest, "invalid dimension")
@@ -256,7 +286,7 @@ func (s *Server) handleDashboardTrafficSeries(w http.ResponseWriter, r *http.Req
 		}
 	}
 
-	baseSeries, err := s.store.QueryTrafficSeries(rangeKey)
+	baseSeries, err := s.store.QueryTrafficSeries(win)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -269,19 +299,27 @@ func (s *Server) handleDashboardTrafficSeries(w http.ResponseWriter, r *http.Req
 	var entitySeries []model.EntityTrafficSeries
 	switch dimension {
 	case "user":
-		entitySeries, err = s.store.QueryUserTrafficSeries(rangeKey, buckets, ids, 5)
+		entitySeries, err = s.store.QueryUserTrafficSeries(win, buckets, ids, 5)
 	case "user_node":
-		entitySeries, err = s.store.QueryUserNodeTrafficSeries(rangeKey, buckets, userID, nodeID, ids, 5)
+		entitySeries, err = s.store.QueryUserNodeTrafficSeries(win, buckets, userID, nodeID, ids, 5)
 	default:
-		entitySeries, err = s.store.QueryNodeTrafficSeries(rangeKey, buckets, ids, 5)
+		entitySeries, err = s.store.QueryNodeTrafficSeries(win, buckets, ids, 5)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	granularity := "hour"
+	if win.ByDay {
+		granularity = "day"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"range":     rangeKey,
-		"dimension": dimension,
-		"series":    entitySeries,
+		"range":       win.RangeKey,
+		"start":       win.StartDate,
+		"end":         win.EndDate,
+		"timezone":    win.TimezoneName,
+		"granularity": granularity,
+		"dimension":   dimension,
+		"series":      entitySeries,
 	})
 }

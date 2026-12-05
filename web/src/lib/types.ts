@@ -406,7 +406,13 @@ export interface Template {
   updated_at: string
 }
 
-export type DashboardRange = "24h" | "7d" | "30d" | "all"
+export type DashboardRange = "24h" | "7d" | "30d" | "all" | "custom"
+
+export interface DashboardRangeParams {
+  range: DashboardRange
+  start?: string
+  end?: string
+}
 
 export interface TrafficPoint {
   bucket: string
@@ -427,6 +433,10 @@ export type DashboardTrafficDimension = "node" | "user" | "user_node"
 
 export interface DashboardTrafficSeriesResponse {
   range: DashboardRange
+  start?: string
+  end?: string
+  timezone?: string
+  granularity?: "hour" | "day"
   dimension: DashboardTrafficDimension
   series: EntityTrafficSeries[]
 }
@@ -456,6 +466,10 @@ export interface ProtocolTrafficStat {
 
 export interface DashboardData {
   range: DashboardRange
+  start?: string
+  end?: string
+  timezone?: string
+  granularity?: "hour" | "day"
   summary: {
     total_nodes: number
     online_nodes: number
@@ -502,6 +516,8 @@ export interface SystemSettings {
   hub_public_url: string
   site_title?: string
   site_description?: string
+  timezone?: string
+  effective_timezone?: string
   acme_email: string
   agent_image: string
   sub_path: string

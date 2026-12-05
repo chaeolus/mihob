@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/mihomogen"
 	"github.com/mihob/mihob/internal/model"
 )
@@ -986,6 +987,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		model.SystemSettings
 		SiteTitle       *string `json:"site_title"`
 		SiteDescription *string `json:"site_description"`
+		Timezone        *string `json:"timezone"`
 	}
 	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -1003,6 +1005,18 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		req.SiteDescription = sanitizeSingleLine(*raw.SiteDescription, 200)
 	} else if existing != nil {
 		req.SiteDescription = existing.SiteDescription
+	}
+	if raw.Timezone != nil {
+		tz := strings.TrimSpace(*raw.Timezone)
+		if tz != "" {
+			if _, err := time.LoadLocation(tz); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid timezone: "+tz)
+				return
+			}
+		}
+		req.Timezone = tz
+	} else if existing != nil {
+		req.Timezone = existing.Timezone
 	}
 
 	req.HubPublicURL = strings.TrimRight(strings.TrimSpace(req.HubPublicURL), "/")
@@ -1065,6 +1079,8 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	effTZ, _ := db.ResolveTimezone(req.Timezone)
+	req.EffectiveTimezone = effTZ
 	writeJSON(w, http.StatusOK, maskSettingsForAPI(&req))
 }
 

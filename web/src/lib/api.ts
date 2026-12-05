@@ -6,6 +6,7 @@ import type {
   ClientEndpointTestResult,
   DashboardData,
   DashboardRange,
+  DashboardRangeParams,
   DashboardTrafficDimension,
   DashboardTrafficSeriesResponse,
   DatabaseCleanupResult,
@@ -100,14 +101,18 @@ async function request<T>(
 export const queryKeys = {
   me: ["auth", "me"] as const,
   dashboard: ["dashboard"] as const,
-  dashboardRange: (range: DashboardRange) => ["dashboard", range] as const,
+  dashboardRange: (range: DashboardRange, start = "", end = "") =>
+    ["dashboard", range, start, end] as const,
   dashboardTrafficSeries: (
     range: DashboardRange,
     dimension: DashboardTrafficDimension,
     idsKey: string,
     userId = 0,
-    nodeId = 0
-  ) => ["dashboard", "traffic-series", range, dimension, userId, nodeId, idsKey] as const,
+    nodeId = 0,
+    start = "",
+    end = ""
+  ) =>
+    ["dashboard", "traffic-series", range, start, end, dimension, userId, nodeId, idsKey] as const,
   nodes: ["nodes"] as const,
   mihomoLatest: ["mihomo", "latest"] as const,
   nodeInstall: (id: number) => ["nodes", id, "install"] as const,
@@ -144,15 +149,26 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  dashboard: (range: DashboardRange = "24h") =>
-    request<DashboardData>(`/api/dashboard?range=${encodeURIComponent(range)}`),
+  dashboard: (params: DashboardRangeParams | DashboardRange = "24h") => {
+    const p: DashboardRangeParams = typeof params === "string" ? { range: params } : params
+    const qs = new URLSearchParams({ range: p.range })
+    if (p.range === "custom" && p.start && p.end) {
+      qs.set("start", p.start)
+      qs.set("end", p.end)
+    }
+    return request<DashboardData>(`/api/dashboard?${qs.toString()}`)
+  },
   dashboardTrafficSeries: (
     range: DashboardRange,
     dimension: DashboardTrafficDimension,
     ids: number[],
-    opts?: { userId?: number; nodeId?: number }
+    opts?: { userId?: number; nodeId?: number; start?: string; end?: string }
   ) => {
     const params = new URLSearchParams({ range, dimension })
+    if (range === "custom" && opts?.start && opts?.end) {
+      params.set("start", opts.start)
+      params.set("end", opts.end)
+    }
     if (ids.length > 0) {
       params.set("ids", ids.join(","))
     }

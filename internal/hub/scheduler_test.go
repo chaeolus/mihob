@@ -84,9 +84,18 @@ func TestShouldResetNodeTraffic(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := shouldResetNodeTraffic(tc.resetDay, tc.lastResetAt, tc.now); got != tc.want {
+			if got := shouldResetNodeTraffic(tc.resetDay, tc.lastResetAt, tc.now, time.UTC); got != tc.want {
 				t.Fatalf("shouldResetNodeTraffic(%d, %v, %v) = %v, want %v", tc.resetDay, tc.lastResetAt, tc.now, got, tc.want)
 			}
 		})
+	}
+
+	shanghai := time.FixedZone("Asia/Shanghai", 8*3600)
+	utcLate := time.Date(2026, time.March, 14, 16, 30, 0, 0, time.UTC) // 2026-03-15 00:30 +0800
+	if !shouldResetNodeTraffic(15, nil, utcLate, shanghai) {
+		t.Fatalf("expected reset to trigger on local 2026-03-15 00:30 +0800")
+	}
+	if shouldResetNodeTraffic(15, nil, utcLate, time.UTC) {
+		t.Fatalf("expected reset NOT to trigger in UTC at 2026-03-14 16:30")
 	}
 }

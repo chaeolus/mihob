@@ -599,6 +599,30 @@ func (s *Store) SetSetting(key, value string) error {
 	return err
 }
 
+func ResolveTimezone(configured string) (string, *time.Location) {
+	if tz := strings.TrimSpace(configured); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return tz, loc
+		}
+	}
+	if tz := strings.TrimSpace(os.Getenv("TZ")); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return tz, loc
+		}
+	}
+	if localName := time.Local.String(); localName != "" && localName != "Local" {
+		if loc, err := time.LoadLocation(localName); err == nil {
+			return localName, loc
+		}
+	}
+	return "UTC", time.UTC
+}
+
+func (s *Store) GetEffectiveLocation() (string, *time.Location) {
+	tz, _ := s.GetSetting("timezone")
+	return ResolveTimezone(tz)
+}
+
 func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	out := &model.SystemSettings{
 		AgentImage: "ghcr.io/tom2almighty/mihob-agent:latest",
@@ -614,6 +638,11 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	if v, err := s.GetSetting("site_description"); err == nil {
 		out.SiteDescription = v
 	}
+	if v, err := s.GetSetting("timezone"); err == nil {
+		out.Timezone = strings.TrimSpace(v)
+	}
+	effTZ, _ := ResolveTimezone(out.Timezone)
+	out.EffectiveTimezone = effTZ
 	if v, err := s.GetSetting("acme_email"); err == nil {
 		out.ACMEEmail = v
 	}
@@ -666,6 +695,9 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 		return err
 	}
 	if err := s.SetSetting("site_description", st.SiteDescription); err != nil {
+		return err
+	}
+	if err := s.SetSetting("timezone", strings.TrimSpace(st.Timezone)); err != nil {
 		return err
 	}
 	if err := s.SetSetting("acme_email", st.ACMEEmail); err != nil {

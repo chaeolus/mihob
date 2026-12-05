@@ -444,6 +444,8 @@ type SystemSettings struct {
 	HubPublicURL      string   `json:"hub_public_url"`
 	SiteTitle         string   `json:"site_title"`
 	SiteDescription   string   `json:"site_description"`
+	Timezone          string   `json:"timezone"`
+	EffectiveTimezone string   `json:"effective_timezone,omitempty"`
 	ACMEEmail         string   `json:"acme_email"`
 	AgentImage        string   `json:"agent_image"`
 	SubPath           string   `json:"sub_path"`
