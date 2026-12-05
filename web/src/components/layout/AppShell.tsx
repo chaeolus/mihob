@@ -84,12 +84,7 @@ function SidebarNavItem({
       )}
     >
       <Icon className="size-4 shrink-0" />
-      <span
-        className={cn(
-          "ml-2.5 min-w-0 truncate whitespace-nowrap transition-opacity duration-150",
-          collapsed ? "pointer-events-none opacity-0" : "opacity-100"
-        )}
-      >
+      <span className={cn("ml-2.5 min-w-0 truncate whitespace-nowrap", collapsed && "hidden")}>
         {label}
       </span>
     </NavLink>
@@ -273,8 +268,8 @@ function SidebarFooter({
       </span>
       <span
         className={cn(
-          "ml-2 flex min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap transition-opacity duration-150",
-          collapsed ? "pointer-events-none opacity-0" : "opacity-100"
+          "ml-2 min-w-0 flex-1 items-center justify-between overflow-hidden whitespace-nowrap",
+          collapsed ? "hidden" : "flex"
         )}
       >
         <span className="truncate text-sm font-medium">{username}</span>
@@ -396,7 +391,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={cn(
-          "sticky top-0 hidden h-screen shrink-0 flex-col overflow-x-hidden border-r border-sidebar-border/80 bg-sidebar transition-[width] duration-150 ease-out will-change-[width] dark:border-sidebar-border/55 lg:flex",
+          "sticky top-0 hidden h-screen shrink-0 flex-col overflow-x-hidden border-r border-sidebar-border/80 bg-sidebar dark:border-sidebar-border/55 lg:flex",
           collapsed ? "w-16" : "w-60"
         )}
       >
@@ -467,7 +462,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-background/95 px-4 backdrop-blur-sm dark:border-border/60 lg:px-6">
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-background px-4 dark:border-border/60 lg:px-6">
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
