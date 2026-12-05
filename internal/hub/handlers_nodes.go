@@ -119,24 +119,26 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 	node := &model.Node{
-		Name:               strings.TrimSpace(req.Name),
-		Host:               strings.TrimSpace(req.Host),
-		Tags:               model.NormalizeTags(req.Tags),
-		Enabled:            enabled,
-		TrafficLimit:       req.TrafficLimit,
-		TrafficSource:      model.NormalizeTrafficSource(req.TrafficSource),
-		TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
-		TrafficInterface:   strings.TrimSpace(req.TrafficInterface),
-		TrafficMultiplier:  req.TrafficMultiplier,
-		ResetDay:           req.ResetDay,
-		ExpireAt:           req.ExpireAt,
-		BillingCycle:       strings.TrimSpace(req.BillingCycle),
-		Remark:             strings.TrimSpace(req.Remark),
-		ServerTemplateID:   req.ServerTemplateID,
-		ServerLogLevel:     req.ServerLogLevel,
-		ServerIPv6:         req.ServerIPv6,
-		OutboundConfig:     outboundCfg,
-		ExtraServerYAML:    req.ExtraServerYAML,
+		Name:    strings.TrimSpace(req.Name),
+		Host:    strings.TrimSpace(req.Host),
+		Tags:    model.NormalizeTags(req.Tags),
+		Enabled: enabled,
+		TrafficQuota: model.TrafficQuota{
+			TrafficLimit:       req.TrafficLimit,
+			TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
+			TrafficMultiplier:  req.TrafficMultiplier,
+			ResetDay:           req.ResetDay,
+			ExpireAt:           req.ExpireAt,
+			BillingCycle:       strings.TrimSpace(req.BillingCycle),
+		},
+		TrafficSource:    model.NormalizeTrafficSource(req.TrafficSource),
+		TrafficInterface: strings.TrimSpace(req.TrafficInterface),
+		Remark:           strings.TrimSpace(req.Remark),
+		ServerTemplateID: req.ServerTemplateID,
+		ServerLogLevel:   req.ServerLogLevel,
+		ServerIPv6:       req.ServerIPv6,
+		OutboundConfig:   outboundCfg,
+		ExtraServerYAML:  req.ExtraServerYAML,
 	}
 	if err := s.store.CreateNode(node); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -523,8 +525,8 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "端口必须在 1-65535 之间")
 		return
 	}
-	if conflict, err := s.store.HasRelayPortConflict(nodeID, req.Port, 0); err == nil && conflict {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("端口 %d 已被该节点上的中转规则占用", req.Port))
+	if conflict, err := s.store.HasRelayRoutePortConflict(nodeID, req.Port, 0); err == nil && conflict {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("port %d is already used by a relay route on this node", req.Port))
 		return
 	}
 	if err := mihomogen.ValidateExtraYAML(req.Settings.ExtraServerYAML); err != nil {
@@ -622,8 +624,8 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "端口必须在 1-65535 之间")
 		return
 	}
-	if conflict, err := s.store.HasRelayPortConflict(existing.NodeID, req.Port, 0); err == nil && conflict {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("端口 %d 已被该节点上的中转规则占用", req.Port))
+	if conflict, err := s.store.HasRelayRoutePortConflict(existing.NodeID, req.Port, 0); err == nil && conflict {
+		writeError(w, http.StatusBadRequest, fmt.Sprintf("port %d is already used by a relay route on this node", req.Port))
 		return
 	}
 	if err := mihomogen.ValidateExtraYAML(req.Settings.ExtraServerYAML); err != nil {

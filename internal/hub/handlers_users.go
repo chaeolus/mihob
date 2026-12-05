@@ -15,6 +15,7 @@ import (
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/mihomogen"
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -738,37 +739,12 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	status := computeUserStatus(u, now)
 
 	allNodes, _ := s.store.ListNodes()
-	nodeByID := make(map[int64]*model.Node, len(allNodes))
-	for i := range allNodes {
-		nodeByID[allNodes[i].ID] = &allNodes[i]
-	}
-	allRelays, _ := s.store.ListRelays()
-	activeRelayInbound := make(map[int64]bool)
-	for i := range allRelays {
-		rel := &allRelays[i]
-		if !rel.IsActive(now) || rel.TargetInboundID == nil {
-			continue
-		}
-		if rel.IsExternal() {
-			if strings.TrimSpace(rel.EntryHost) != "" && rel.EntryPort > 0 {
-				activeRelayInbound[*rel.TargetInboundID] = true
-			}
-			continue
-		}
-		if rel.EntryNodeID == nil {
-			continue
-		}
-		entry := nodeByID[*rel.EntryNodeID]
-		if entry == nil || !entry.Enabled || entry.IsQuotaExceeded() {
-			continue
-		}
-		if rel.ExitNodeID != nil {
-			exit := nodeByID[*rel.ExitNodeID]
-			if exit == nil || !exit.Enabled || exit.IsQuotaExceeded() {
-				continue
-			}
-		}
-		activeRelayInbound[*rel.TargetInboundID] = true
+	allPools, _ := s.store.ListRelayPools()
+	allRoutes, _ := s.store.ListRelayRoutes()
+	relayState := relay.ClusterState{
+		Nodes:  allNodes,
+		Pools:  allPools,
+		Routes: allRoutes,
 	}
 
 	nodesOut := make([]model.PublicSubNode, 0, len(allNodes))
@@ -786,7 +762,8 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			hasClientEndpointOverride := strings.TrimSpace(inb.Settings.ClientServer) != "" || len(inb.Settings.ClientEndpointAPIs) > 0
-			if (inb.Settings.RelayOnly || (mihomogen.IsLoopbackListen(inb.Listen) && !hasClientEndpointOverride)) && !activeRelayInbound[inb.ID] {
+			if (inb.Settings.RelayOnly || (mihomogen.IsLoopbackListen(inb.Listen) && !hasClientEndpointOverride)) &&
+				len(relay.PlanClientEntries(n, inb, n.Name, relayState, now)) == 0 {
 				continue
 			}
 			protoSeen[inb.Protocol] = true
@@ -932,9 +909,10 @@ func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (
 			Inbounds: filtered,
 		})
 	}
-	allRelays, _ := s.store.ListRelays()
+	allPools, _ := s.store.ListRelayPools()
+	allRoutes, _ := s.store.ListRelayRoutes()
 	resolved := s.endpoints.ResolveForInbounds(context.Background(), nodesWithInbounds)
-	rendered, err := mihomogen.RenderUserSubscriptionFull(u, nodesWithInbounds, allNodes, allRelays, certsMap, templateYAML, resolved)
+	rendered, err := mihomogen.RenderUserSubscriptionFull(u, nodesWithInbounds, allNodes, allPools, allRoutes, certsMap, templateYAML, resolved)
 	if err != nil {
 		return "", err
 	}
@@ -993,27 +971,42 @@ func sanitizeSingleLine(v string, maxRunes int) string {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var raw struct {
-		model.SystemSettings
-		SiteTitle       *string `json:"site_title"`
-		SiteDescription *string `json:"site_description"`
-		Timezone        *string `json:"timezone"`
+		HubPublicURL     *string         `json:"hub_public_url"`
+		SiteTitle        *string         `json:"site_title"`
+		SiteDescription  *string         `json:"site_description"`
+		Timezone         *string         `json:"timezone"`
+		SubPath          *string         `json:"sub_path"`
+		ACMEEmail        *string         `json:"acme_email"`
+		AgentImage       *string         `json:"agent_image"`
+		GitHubToken      *string         `json:"github_token"`
+		ClearGitHubToken bool            `json:"clear_github_token"`
+		GitHubProxy      *string         `json:"github_proxy"`
+		GeoXURLs         *model.GeoXURLs `json:"geox_url"`
 	}
 	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	req := raw.SystemSettings
-	existing, _ := s.store.GetSystemSettings()
 
+	req := model.SystemSettings{
+		AgentImage: "ghcr.io/tom2almighty/mihob-agent:latest",
+		SubPath:    "sub",
+		GeoXURLs:   model.DefaultGeoXURLs(),
+	}
+	if existing, err := s.store.GetSystemSettings(); err == nil && existing != nil {
+		req = *existing
+	}
+
+	if raw.HubPublicURL != nil {
+		req.HubPublicURL = strings.TrimRight(strings.TrimSpace(*raw.HubPublicURL), "/")
+	} else {
+		req.HubPublicURL = strings.TrimRight(strings.TrimSpace(req.HubPublicURL), "/")
+	}
 	if raw.SiteTitle != nil {
 		req.SiteTitle = sanitizeSingleLine(*raw.SiteTitle, 80)
-	} else if existing != nil {
-		req.SiteTitle = existing.SiteTitle
 	}
 	if raw.SiteDescription != nil {
 		req.SiteDescription = sanitizeSingleLine(*raw.SiteDescription, 200)
-	} else if existing != nil {
-		req.SiteDescription = existing.SiteDescription
 	}
 	if raw.Timezone != nil {
 		tz := strings.TrimSpace(*raw.Timezone)
@@ -1024,65 +1017,62 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		req.Timezone = tz
-	} else if existing != nil {
-		req.Timezone = existing.Timezone
 	}
-
-	req.HubPublicURL = strings.TrimRight(strings.TrimSpace(req.HubPublicURL), "/")
-	req.ACMEEmail = strings.TrimSpace(req.ACMEEmail)
-	req.AgentImage = strings.TrimSpace(req.AgentImage)
-	req.GitHubToken = strings.TrimSpace(req.GitHubToken)
-
-	if req.ClearGitHubToken {
+	if raw.ACMEEmail != nil {
+		req.ACMEEmail = strings.TrimSpace(*raw.ACMEEmail)
+	}
+	if raw.AgentImage != nil {
+		req.AgentImage = strings.TrimSpace(*raw.AgentImage)
+	}
+	if raw.ClearGitHubToken {
 		req.GitHubToken = ""
-	} else if req.GitHubToken == "" && existing != nil {
-		// Preserve existing GitHub token when omitted in update payload
-		req.GitHubToken = existing.GitHubToken
+	} else if raw.GitHubToken != nil && strings.TrimSpace(*raw.GitHubToken) != "" {
+		req.GitHubToken = strings.TrimSpace(*raw.GitHubToken)
 	}
-
-	req.GitHubProxy = normalizeGitHubProxy(req.GitHubProxy)
-	if req.GitHubProxy != "" {
-		if _, err := validateThemeFetchURL(req.GitHubProxy); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid github_proxy URL: "+err.Error())
-			return
+	if raw.GitHubProxy != nil {
+		req.GitHubProxy = normalizeGitHubProxy(*raw.GitHubProxy)
+		if req.GitHubProxy != "" {
+			if _, err := validateThemeFetchURL(req.GitHubProxy); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid github_proxy URL: "+err.Error())
+				return
+			}
 		}
 	}
-
-	// Preserve existing GeoX URLs when a partial settings tab omits them
-	if existing != nil && req.GeoXURLs == (model.GeoXURLs{}) {
-		req.GeoXURLs = existing.GeoXURLs
-	} else {
+	if raw.GeoXURLs != nil {
 		def := model.DefaultGeoXURLs()
-		req.GeoXURLs.GeoSite = strings.TrimSpace(req.GeoXURLs.GeoSite)
-		req.GeoXURLs.GeoIP = strings.TrimSpace(req.GeoXURLs.GeoIP)
-		req.GeoXURLs.MMDB = strings.TrimSpace(req.GeoXURLs.MMDB)
-		req.GeoXURLs.ASN = strings.TrimSpace(req.GeoXURLs.ASN)
-		if req.GeoXURLs.GeoSite == "" {
-			req.GeoXURLs.GeoSite = def.GeoSite
+		geo := *raw.GeoXURLs
+		geo.GeoSite = strings.TrimSpace(geo.GeoSite)
+		geo.GeoIP = strings.TrimSpace(geo.GeoIP)
+		geo.MMDB = strings.TrimSpace(geo.MMDB)
+		geo.ASN = strings.TrimSpace(geo.ASN)
+		if geo.GeoSite == "" {
+			geo.GeoSite = def.GeoSite
 		}
-		if req.GeoXURLs.GeoIP == "" {
-			req.GeoXURLs.GeoIP = def.GeoIP
+		if geo.GeoIP == "" {
+			geo.GeoIP = def.GeoIP
 		}
-		if req.GeoXURLs.MMDB == "" {
-			req.GeoXURLs.MMDB = def.MMDB
+		if geo.MMDB == "" {
+			geo.MMDB = def.MMDB
 		}
-		if req.GeoXURLs.ASN == "" {
-			req.GeoXURLs.ASN = def.ASN
+		if geo.ASN == "" {
+			geo.ASN = def.ASN
 		}
-		for _, u := range []string{req.GeoXURLs.GeoSite, req.GeoXURLs.GeoIP, req.GeoXURLs.MMDB, req.GeoXURLs.ASN} {
+		for _, u := range []string{geo.GeoSite, geo.GeoIP, geo.MMDB, geo.ASN} {
 			if _, err := validateThemeFetchURL(u); err != nil {
 				writeError(w, http.StatusBadRequest, "invalid geox_url: "+err.Error())
 				return
 			}
 		}
+		req.GeoXURLs = geo
 	}
-
-	normSubPath, err := normalizeSubPath(req.SubPath)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
+	if raw.SubPath != nil {
+		normSubPath, err := normalizeSubPath(*raw.SubPath)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.SubPath = normSubPath
 	}
-	req.SubPath = normSubPath
 
 	if err := s.store.SaveSystemSettings(&req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

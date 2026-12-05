@@ -1,0 +1,471 @@
+package relay
+
+import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mihob/mihob/internal/model"
+)
+
+// ClusterState captures the snapshot needed to plan relay server configs,
+// client subscriptions, and cluster push dependencies.
+type ClusterState struct {
+	Nodes    []model.Node
+	Inbounds []model.Inbound
+	Pools    []model.RelayPool
+	Routes   []model.RelayRoute
+}
+
+// TunnelSpec describes an active L4 tunnel listener and optional encrypted exit hop
+// to emit on a managed entry node.
+type TunnelSpec struct {
+	RouteID     int64
+	Listen      string
+	Port        int
+	Network     []string
+	TargetAddr  string
+	ExitNode    *model.Node
+	ExitInbound *model.Inbound
+}
+
+// ServerPlan contains the relay-derived instructions for generating a node's server config.
+type ServerPlan struct {
+	DisabledInboundIDs map[int64]bool
+	Tunnels            []TunnelSpec
+}
+
+// ClientEntry describes a single relay endpoint entry to emit in a user's client subscription.
+type ClientEntry struct {
+	Name   string
+	Server string
+	Port   int
+}
+
+// TopologyEdges summarizes enabled node-to-node forwarding dependencies across the cluster.
+type TopologyEdges struct {
+	ExitInboundIDs  map[int64]bool
+	ReferrersByNode map[int64][]int64
+	TargetsByNode   map[int64][]int64
+}
+
+func ListenerName(routeID int64) string {
+	return fmt.Sprintf("_mihob_relay_%d", routeID)
+}
+
+func ProxyName(routeID int64) string {
+	return fmt.Sprintf("_mihob_tunnel_%d", routeID)
+}
+
+// IsLoopbackListen reports whether listen binds strictly to loopback.
+func IsLoopbackListen(listen string) bool {
+	s := strings.TrimSpace(listen)
+	if s == "" {
+		return false
+	}
+	if strings.EqualFold(s, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(strings.Trim(s, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+func FindNodeByID(id int64, nodes []model.Node) *model.Node {
+	for i := range nodes {
+		if nodes[i].ID == id {
+			return &nodes[i]
+		}
+	}
+	return nil
+}
+
+func FindInboundByID(id int64, inbounds []model.Inbound) *model.Inbound {
+	for i := range inbounds {
+		if inbounds[i].ID == id {
+			return &inbounds[i]
+		}
+	}
+	return nil
+}
+
+func nonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// ResolveExitInbound picks the enabled inbound on exitNodeID used as the tunnel hop,
+// excluding targetInboundID when exitNodeID equals the landing node.
+func ResolveExitInbound(r *model.RelayRoute, exitNodeID, targetInboundID int64, inbounds []model.Inbound) *model.Inbound {
+	if r == nil || exitNodeID <= 0 {
+		return nil
+	}
+	if r.ExitInboundID != nil {
+		for i := range inbounds {
+			in := &inbounds[i]
+			if in.ID == *r.ExitInboundID && in.NodeID == exitNodeID && in.Enabled {
+				if targetInboundID > 0 && in.ID == targetInboundID {
+					return nil
+				}
+				return in
+			}
+		}
+		return nil
+	}
+	for i := range inbounds {
+		in := &inbounds[i]
+		if in.NodeID == exitNodeID && in.Enabled {
+			if targetInboundID > 0 && in.ID == targetInboundID {
+				continue
+			}
+			return in
+		}
+	}
+	return nil
+}
+
+// ResolveRouteRuntime resolves the target host:port and optional encrypted exit hop for a managed node route.
+func ResolveRouteRuntime(r *model.RelayRoute, nodes []model.Node, inbounds []model.Inbound) (targetAddr string, exitNode *model.Node, exitInbound *model.Inbound, ok bool) {
+	if r == nil || !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 || r.EntryPort < 1 || r.EntryPort > 65535 {
+		return "", nil, nil, false
+	}
+	entryNodeID := *r.EntryNodeID
+
+	var targetInbound *model.Inbound
+	var targetNode *model.Node
+	var targetInboundID int64
+	if r.TargetInboundID != nil {
+		targetInboundID = *r.TargetInboundID
+		targetInbound = FindInboundByID(targetInboundID, inbounds)
+		if targetInbound == nil || !targetInbound.Enabled {
+			return "", nil, nil, false
+		}
+		targetNode = FindNodeByID(targetInbound.NodeID, nodes)
+		if targetNode == nil || !targetNode.Enabled || targetNode.IsQuotaExceeded() {
+			return "", nil, nil, false
+		}
+		if targetNode.ID == entryNodeID {
+			return "", nil, nil, false
+		}
+	}
+
+	if r.ExitNodeID != nil {
+		if *r.ExitNodeID == entryNodeID {
+			return "", nil, nil, false
+		}
+		exitNode = FindNodeByID(*r.ExitNodeID, nodes)
+		if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() {
+			return "", nil, nil, false
+		}
+		exitInbound = ResolveExitInbound(r, exitNode.ID, targetInboundID, inbounds)
+		if exitInbound == nil {
+			return "", nil, nil, false
+		}
+	}
+
+	if targetInbound != nil && targetNode != nil {
+		if exitNode != nil && exitNode.ID == targetNode.ID {
+			host := "127.0.0.1"
+			if IsLoopbackListen(targetInbound.Listen) && !strings.EqualFold(strings.TrimSpace(targetInbound.Listen), "localhost") {
+				host = strings.Trim(strings.TrimSpace(targetInbound.Listen), "[]")
+			}
+			targetAddr = net.JoinHostPort(host, strconv.Itoa(targetInbound.Port))
+		} else {
+			if IsLoopbackListen(targetInbound.Listen) {
+				return "", nil, nil, false
+			}
+			host := strings.TrimSpace(targetNode.Host)
+			if host == "" {
+				return "", nil, nil, false
+			}
+			targetAddr = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(targetInbound.Port))
+		}
+	} else {
+		targetAddr = strings.TrimSpace(r.TargetAddr)
+		if targetAddr == "" {
+			return "", nil, nil, false
+		}
+	}
+
+	return targetAddr, exitNode, exitInbound, true
+}
+
+func indexPools(pools []model.RelayPool) map[int64]*model.RelayPool {
+	out := make(map[int64]*model.RelayPool, len(pools))
+	for i := range pools {
+		out[pools[i].ID] = &pools[i]
+	}
+	return out
+}
+
+// IsRouteActive reports whether a relay route and its bound pool (if any) are currently active.
+func IsRouteActive(r *model.RelayRoute, poolByID map[int64]*model.RelayPool, now time.Time) bool {
+	if r == nil || !r.Enabled {
+		return false
+	}
+	if r.IsExternal() && r.PoolID != nil {
+		pool := poolByID[*r.PoolID]
+		if pool == nil || !pool.IsActive(now) {
+			return false
+		}
+	}
+	return true
+}
+
+// ResolveExternalEntryHost resolves the client server host for an external route.
+func ResolveExternalEntryHost(r *model.RelayRoute, pool *model.RelayPool) string {
+	var poolHost string
+	if pool != nil {
+		poolHost = pool.DefaultHost
+	}
+	return nonEmpty(r.ShareHost, r.EntryHost, poolHost)
+}
+
+// PlanNodeServer computes disabled relay-only landing inbounds and active L4 tunnels for node.
+func PlanNodeServer(node *model.Node, state ClusterState, now time.Time) ServerPlan {
+	plan := ServerPlan{
+		DisabledInboundIDs: make(map[int64]bool),
+	}
+	if node == nil || len(state.Routes) == 0 {
+		return plan
+	}
+
+	poolByID := indexPools(state.Pools)
+	hasExternalRoute := make(map[int64]bool)
+	hasActiveRoute := make(map[int64]bool)
+	for i := range state.Routes {
+		r := &state.Routes[i]
+		if r.TargetInboundID == nil {
+			continue
+		}
+		tid := *r.TargetInboundID
+		if r.IsExternal() {
+			hasExternalRoute[tid] = true
+		}
+		if IsRouteActive(r, poolByID, now) {
+			hasActiveRoute[tid] = true
+		}
+	}
+
+	for i := range state.Inbounds {
+		in := &state.Inbounds[i]
+		if in.NodeID == node.ID && in.Settings.RelayOnly && hasExternalRoute[in.ID] && !hasActiveRoute[in.ID] {
+			plan.DisabledInboundIDs[in.ID] = true
+		}
+	}
+
+	for i := range state.Routes {
+		r := &state.Routes[i]
+		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
+			continue
+		}
+		targetAddr, exitNode, exitInbound, ok := ResolveRouteRuntime(r, state.Nodes, state.Inbounds)
+		if !ok {
+			continue
+		}
+		listen := strings.TrimSpace(r.EntryListen)
+		if listen == "" {
+			listen = "0.0.0.0"
+		}
+		plan.Tunnels = append(plan.Tunnels, TunnelSpec{
+			RouteID:     r.ID,
+			Listen:      listen,
+			Port:        r.EntryPort,
+			Network:     model.RelayNetworkSlice(r.Network),
+			TargetAddr:  targetAddr,
+			ExitNode:    exitNode,
+			ExitInbound: exitInbound,
+		})
+	}
+
+	return plan
+}
+
+// PlanClientEntries expands all active relay routes targeting inbound into client subscription endpoints.
+func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string, state ClusterState, now time.Time) []ClientEntry {
+	if node == nil || inbound == nil || len(state.Routes) == 0 {
+		return nil
+	}
+
+	poolByID := indexPools(state.Pools)
+	nodeByID := make(map[int64]*model.Node, len(state.Nodes))
+	for i := range state.Nodes {
+		nodeByID[state.Nodes[i].ID] = &state.Nodes[i]
+	}
+
+	var entries []ClientEntry
+	for i := range state.Routes {
+		r := &state.Routes[i]
+		if r.TargetInboundID == nil || *r.TargetInboundID != inbound.ID || r.EntryPort <= 0 {
+			continue
+		}
+		if !IsRouteActive(r, poolByID, now) {
+			continue
+		}
+
+		var serverHost string
+		var labelPrefix string
+
+		if r.IsExternal() {
+			if IsLoopbackListen(inbound.Listen) {
+				continue
+			}
+			var pool *model.RelayPool
+			if r.PoolID != nil {
+				pool = poolByID[*r.PoolID]
+			}
+			serverHost = ResolveExternalEntryHost(r, pool)
+			if serverHost == "" {
+				continue
+			}
+			if pool != nil && strings.TrimSpace(pool.Name) != "" {
+				labelPrefix = strings.TrimSpace(pool.Name)
+			} else {
+				labelPrefix = nonEmpty(r.EntryHost, serverHost)
+			}
+		} else {
+			if r.EntryNodeID == nil {
+				continue
+			}
+			entryNode := nodeByID[*r.EntryNodeID]
+			if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() || entryNode.ID == node.ID {
+				continue
+			}
+			if r.ExitNodeID != nil {
+				exitNode := nodeByID[*r.ExitNodeID]
+				if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
+					continue
+				}
+			}
+			if IsLoopbackListen(inbound.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != node.ID) {
+				continue
+			}
+			serverHost = nonEmpty(r.ShareHost, entryNode.Host)
+			if serverHost == "" {
+				continue
+			}
+			labelPrefix = entryNode.Name
+		}
+
+		name := nonEmpty(r.Name, fmt.Sprintf("%s → %s", labelPrefix, baseName))
+		entries = append(entries, ClientEntry{
+			Name:   name,
+			Server: serverHost,
+			Port:   r.EntryPort,
+		})
+	}
+	return entries
+}
+
+// BuildTopologyEdges computes push-sync dependencies and exit inbound IDs for node routes.
+func BuildTopologyEdges(state ClusterState) TopologyEdges {
+	edges := TopologyEdges{
+		ExitInboundIDs:  make(map[int64]bool),
+		ReferrersByNode: make(map[int64][]int64),
+		TargetsByNode:   make(map[int64][]int64),
+	}
+	refSeen := make(map[int64]map[int64]bool)
+	tgtSeen := make(map[int64]map[int64]bool)
+	addEdge := func(fromNodeID, toNodeID int64) {
+		if fromNodeID <= 0 || toNodeID <= 0 || fromNodeID == toNodeID {
+			return
+		}
+		if refSeen[toNodeID] == nil {
+			refSeen[toNodeID] = make(map[int64]bool)
+		}
+		if !refSeen[toNodeID][fromNodeID] {
+			refSeen[toNodeID][fromNodeID] = true
+			edges.ReferrersByNode[toNodeID] = append(edges.ReferrersByNode[toNodeID], fromNodeID)
+		}
+		if tgtSeen[fromNodeID] == nil {
+			tgtSeen[fromNodeID] = make(map[int64]bool)
+		}
+		if !tgtSeen[fromNodeID][toNodeID] {
+			tgtSeen[fromNodeID][toNodeID] = true
+			edges.TargetsByNode[fromNodeID] = append(edges.TargetsByNode[fromNodeID], toNodeID)
+		}
+	}
+
+	for i := range state.Routes {
+		r := &state.Routes[i]
+		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
+			continue
+		}
+		entryNode := FindNodeByID(*r.EntryNodeID, state.Nodes)
+		if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
+			continue
+		}
+		var targetInboundID int64
+		if r.TargetInboundID != nil {
+			targetInboundID = *r.TargetInboundID
+			if targetInbound := FindInboundByID(targetInboundID, state.Inbounds); targetInbound != nil {
+				addEdge(entryNode.ID, targetInbound.NodeID)
+			}
+		}
+		if r.ExitNodeID != nil {
+			exitNode := FindNodeByID(*r.ExitNodeID, state.Nodes)
+			if exitNode != nil && exitNode.Enabled && !exitNode.IsQuotaExceeded() {
+				addEdge(entryNode.ID, exitNode.ID)
+				if exitInbound := ResolveExitInbound(r, exitNode.ID, targetInboundID, state.Inbounds); exitInbound != nil {
+					edges.ExitInboundIDs[exitInbound.ID] = true
+				}
+			}
+		}
+	}
+
+	return edges
+}
+
+// AffectedNodesForRoute returns all node IDs impacted by changes to r.
+func AffectedNodesForRoute(r *model.RelayRoute, inbounds []model.Inbound) []int64 {
+	if r == nil {
+		return nil
+	}
+	seen := make(map[int64]bool)
+	var ids []int64
+	add := func(id int64) {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	if r.EntryNodeID != nil {
+		add(*r.EntryNodeID)
+	}
+	if r.ExitNodeID != nil {
+		add(*r.ExitNodeID)
+	}
+	if r.TargetInboundID != nil {
+		if inb := FindInboundByID(*r.TargetInboundID, inbounds); inb != nil {
+			add(inb.NodeID)
+		}
+	}
+	return ids
+}
+
+// AffectedNodesForPool returns all node IDs carrying routes bound to poolID.
+func AffectedNodesForPool(poolID int64, routes []model.RelayRoute, inbounds []model.Inbound) []int64 {
+	if poolID <= 0 {
+		return nil
+	}
+	seen := make(map[int64]bool)
+	var ids []int64
+	for i := range routes {
+		r := &routes[i]
+		if r.PoolID == nil || *r.PoolID != poolID {
+			continue
+		}
+		for _, nid := range AffectedNodesForRoute(r, inbounds) {
+			if !seen[nid] {
+				seen[nid] = true
+				ids = append(ids, nid)
+			}
+		}
+	}
+	return ids
+}

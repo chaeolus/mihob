@@ -29,7 +29,8 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 	}
 
 	node := &model.Node{
-		ID: 1, Name: "JP-Tokyo", Host: "jp.example.com", Enabled: true, TrafficMultiplier: 1.0,
+		ID: 1, Name: "JP-Tokyo", Host: "jp.example.com", Enabled: true,
+		TrafficQuota: model.TrafficQuota{TrafficMultiplier: 1.0},
 	}
 	padMin, padMax := 5, 15
 	pureDownlink := true
@@ -672,7 +673,7 @@ rules:
 `
 
 	allNodes := []model.Node{entryNode, hopNode, landingNode}
-	graph := BuildClusterRelayGraph(allNodes, allInbounds, nil, func(n *model.Node) string {
+	graph := BuildClusterRelayGraph(allNodes, allInbounds, nil, nil, func(n *model.Node) string {
 		if n.ID == entryNode.ID || n.ID == landingNode.ID {
 			return chainTemplate
 		}
@@ -1313,21 +1314,21 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	entryID1 := int64(1)
 	entryID2 := int64(2)
 
-	relays := []model.Relay{
+	relays := []model.RelayRoute{
 		{
-			ID: 1, Name: "GZ Direct", Enabled: true, EntryType: model.RelayEntryManaged,
+			ID: 1, Name: "GZ Direct", Enabled: true, Mode: model.RelayRouteModeNode,
 			EntryNodeID: &entryID1, EntryListen: "0.0.0.0", EntryPort: 21001,
 			ShareHost: "ddns.gz.example.com", Network: "tcp,udp",
 			TargetInboundID: &landingID,
 		},
 		{
-			ID: 2, Name: "GZ Tunnel Local", Enabled: true, EntryType: model.RelayEntryManaged,
+			ID: 2, Name: "GZ Tunnel Local", Enabled: true, Mode: model.RelayRouteModeNode,
 			EntryNodeID: &entryID1, EntryListen: "0.0.0.0", EntryPort: 21002,
 			Network: "tcp", TargetInboundID: &loopbackID,
 			ExitNodeID: &exitNodeID, ExitInboundID: &exitInboundID,
 		},
 		{
-			ID: 3, Name: "Disabled Entry Relay", Enabled: true, EntryType: model.RelayEntryManaged,
+			ID: 3, Name: "Disabled Entry Relay", Enabled: true, Mode: model.RelayRouteModeNode,
 			EntryNodeID: &entryID2, EntryListen: "0.0.0.0", EntryPort: 21003,
 			Network: "tcp,udp", TargetInboundID: &landingID,
 		},
@@ -1336,7 +1337,7 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	allNodes := []model.Node{entryNode, disabledEntry, landingNode}
 	allInbounds := []model.Inbound{hy2Inbound, loopbackVless, tunnelHopInbound}
 
-	graph := BuildClusterRelayGraph(allNodes, allInbounds, relays, func(*model.Node) string { return "" })
+	graph := BuildClusterRelayGraph(allNodes, allInbounds, nil, relays, func(*model.Node) string { return "" })
 	if !graph.RelayInboundIDs[exitInboundID] {
 		t.Fatalf("expected exit inbound %d to be marked for relay credential injection", exitInboundID)
 	}
@@ -1344,7 +1345,7 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	opts := &ServerGenOptions{
 		AllNodes:        allNodes,
 		AllInbounds:     allInbounds,
-		AllRelays:       relays,
+		AllRelayRoutes:  relays,
 		RelayUser:       relayUser,
 		RelayInboundIDs: graph.RelayInboundIDs,
 	}
@@ -1409,7 +1410,7 @@ func TestL4TunnelRelaysAndClientSubscription(t *testing.T) {
 	subYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{
 		Node:     landingNode,
 		Inbounds: []model.Inbound{hy2Inbound, loopbackVless},
-	}}, allNodes, relays, certs, tmpl, nil)
+	}}, allNodes, nil, relays, certs, tmpl, nil)
 	if err != nil {
 		t.Fatalf("RenderUserSubscriptionFull: %v", err)
 	}
@@ -1456,19 +1457,31 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
 		Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
 	}
-	extRelay := model.Relay{
-		ID: 50, Name: "Vendor-IEPL", Enabled: true,
-		EntryType: model.RelayEntryExternal, EntryHost: "iepl.vendor.net", EntryPort: 31000,
-		TargetInboundID: &inbID, TrafficLimit: 1000, TrafficUsed: 200,
+	poolID := int64(7)
+	pool := model.RelayPool{
+		ID:          poolID,
+		Name:        "Transit-A",
+		Enabled:     true,
+		DefaultHost: "transit-a.example.net",
+		TrafficQuota: model.TrafficQuota{
+			TrafficLimit: 1000,
+			TrafficUsed:  200,
+		},
+	}
+	extRoute := model.RelayRoute{
+		ID: 50, Name: "Transit-Line", Enabled: true,
+		Mode: model.RelayRouteModeExternal, PoolID: &poolID, EntryHost: "entry.example.net", EntryPort: 31000,
+		TargetInboundID: &inbID,
 	}
 
 	opts := &ServerGenOptions{
-		AllNodes:    []model.Node{landingNode},
-		AllInbounds: []model.Inbound{dedicatedSS},
-		AllRelays:   []model.Relay{extRelay},
+		AllNodes:       []model.Node{landingNode},
+		AllInbounds:    []model.Inbound{dedicatedSS},
+		AllRelayPools:  []model.RelayPool{pool},
+		AllRelayRoutes: []model.RelayRoute{extRoute},
 	}
 
-	// Active external relay -> listener emitted and client points to iepl.vendor.net:31000
+	// Active external relay route -> listener emitted and client points to entry.example.net:31000
 	bundle, err := GenerateServerConfig(&landingNode, []model.Inbound{dedicatedSS}, []model.User{alice}, map[int64]*model.Certificate{}, "", opts, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("GenerateServerConfig active: %v", err)
@@ -1476,11 +1489,11 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 	var cfg map[string]any
 	_ = yaml.Unmarshal([]byte(bundle.ConfigYAML), &cfg)
 	if listeners, _ := cfg["listeners"].([]any); len(listeners) != 1 {
-		t.Fatalf("expected 1 listener while external relay active, got %d", len(listeners))
+		t.Fatalf("expected 1 listener while external route active, got %d", len(listeners))
 	}
 
 	tmpl := "proxies:\n{{PROXIES}}\nproxy-groups:\n  - name: PROXY\n    type: select\n    proxies:\n{{PROXY_NAMES}}\n"
-	subYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.Relay{extRelay}, map[int64]*model.Certificate{}, tmpl, nil)
+	subYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.RelayPool{pool}, []model.RelayRoute{extRoute}, map[int64]*model.Certificate{}, tmpl, nil)
 	if err != nil {
 		t.Fatalf("RenderUserSubscriptionFull active: %v", err)
 	}
@@ -1488,16 +1501,16 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 	_ = yaml.Unmarshal([]byte(subYAML), &subDoc)
 	proxies, _ := subDoc["proxies"].([]any)
 	if len(proxies) != 1 {
-		t.Fatalf("expected 1 client proxy for external relay, got %d", len(proxies))
+		t.Fatalf("expected 1 client proxy for external route, got %d", len(proxies))
 	}
 	p0 := proxies[0].(map[string]any)
-	if p0["name"] != "Vendor-IEPL" || p0["server"] != "iepl.vendor.net" || p0["port"] != 31000 {
-		t.Fatalf("unexpected external relay proxy: %+v", p0)
+	if p0["name"] != "Transit-Line" || p0["server"] != "entry.example.net" || p0["port"] != 31000 {
+		t.Fatalf("unexpected external route proxy: %+v", p0)
 	}
 
-	// Exhausted external relay -> dedicated relay_only listener is cut off and subscription proxy removed
-	extRelay.TrafficUsed = 1000
-	opts.AllRelays = []model.Relay{extRelay}
+	// Exhausted pool -> dedicated relay_only listener is cut off and subscription proxy removed
+	pool.TrafficUsed = 1000
+	opts.AllRelayPools = []model.RelayPool{pool}
 	cutBundle, err := GenerateServerConfig(&landingNode, []model.Inbound{dedicatedSS}, []model.User{alice}, map[int64]*model.Certificate{}, "", opts, time.Now().UTC())
 	if err != nil {
 		t.Fatalf("GenerateServerConfig exhausted: %v", err)
@@ -1505,10 +1518,10 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 	var cutCfg map[string]any
 	_ = yaml.Unmarshal([]byte(cutBundle.ConfigYAML), &cutCfg)
 	if listeners, _ := cutCfg["listeners"].([]any); len(listeners) != 0 {
-		t.Fatalf("expected 0 listeners after external relay exhausted, got %+v", listeners)
+		t.Fatalf("expected 0 listeners after pool exhausted, got %+v", listeners)
 	}
 
-	cutSubYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.Relay{extRelay}, map[int64]*model.Certificate{}, tmpl, nil)
+	cutSubYAML, err := RenderUserSubscriptionFull(&alice, []NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{dedicatedSS}}}, []model.Node{landingNode}, []model.RelayPool{pool}, []model.RelayRoute{extRoute}, map[int64]*model.Certificate{}, tmpl, nil)
 	if err != nil {
 		t.Fatalf("RenderUserSubscriptionFull exhausted: %v", err)
 	}

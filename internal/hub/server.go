@@ -21,10 +21,12 @@ import (
 	"github.com/mihob/mihob/internal/crypto"
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/notify"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 type Server struct {
 	store        *db.Store
+	relay        *relay.Service
 	ws           *WSManager
 	acme         *acme.Manager
 	mihomo       *MihomoReleaseManager
@@ -63,11 +65,13 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.RuntimeConfig != nil && cfg.RuntimeConfig.Security.AllowPrivateWebhook {
 		notify.SetDefaultAllowPrivateWebhook(true)
 	}
-	wsMgr := NewWSManager(cfg.Store, notifySvc)
-	sched := NewScheduler(cfg.Store, wsMgr, acmeMgr, notifySvc)
+	relaySvc := relay.NewService(cfg.Store)
+	wsMgr := NewWSManager(cfg.Store, notifySvc, relaySvc)
+	sched := NewScheduler(cfg.Store, wsMgr, acmeMgr, notifySvc, relaySvc)
 
 	srv := &Server{
 		store:        cfg.Store,
+		relay:        relaySvc,
 		ws:           wsMgr,
 		acme:         acmeMgr,
 		mihomo:       mihomoMgr,
@@ -230,14 +234,21 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/tools/warp-register", s.handleWARPRegister)
 			pr.Post("/tools/cf-endpoints/test", s.handleTestClientEndpointAPI)
 
-			// Relays
-			pr.Get("/relays", s.handleListRelays)
-			pr.Post("/relays", s.handleCreateRelay)
-			pr.Put("/relays/reorder", s.handleReorderRelays)
-			pr.Put("/relays/{id}", s.handleUpdateRelay)
-			pr.Patch("/relays/{id}/enabled", s.handleSetRelayEnabled)
-			pr.Post("/relays/{id}/reset-traffic", s.handleResetRelayTraffic)
-			pr.Delete("/relays/{id}", s.handleDeleteRelay)
+			// Relay Pools & Routes
+			pr.Get("/relay-pools", s.handleListRelayPools)
+			pr.Post("/relay-pools", s.handleCreateRelayPool)
+			pr.Put("/relay-pools/reorder", s.handleReorderRelayPools)
+			pr.Put("/relay-pools/{id}", s.handleUpdateRelayPool)
+			pr.Patch("/relay-pools/{id}/enabled", s.handleSetRelayPoolEnabled)
+			pr.Post("/relay-pools/{id}/reset-traffic", s.handleResetRelayPoolTraffic)
+			pr.Delete("/relay-pools/{id}", s.handleDeleteRelayPool)
+
+			pr.Get("/relay-routes", s.handleListRelayRoutes)
+			pr.Post("/relay-routes", s.handleCreateRelayRoute)
+			pr.Put("/relay-routes/reorder", s.handleReorderRelayRoutes)
+			pr.Put("/relay-routes/{id}", s.handleUpdateRelayRoute)
+			pr.Patch("/relay-routes/{id}/enabled", s.handleSetRelayRouteEnabled)
+			pr.Delete("/relay-routes/{id}", s.handleDeleteRelayRoute)
 
 			// Certificates
 			pr.Get("/certificates", s.handleListCertificates)

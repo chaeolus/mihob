@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
+import { useSearchParams } from "react-router-dom"
 import {
   ArrowRight,
   Globe,
   GripVertical,
+  Layers,
   Lock,
   Pencil,
   Plus,
@@ -45,47 +47,84 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
 import { daysUntil } from "@/lib/format"
 import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
-import { PROTOCOL_LABELS, type Inbound, type Node, type Relay } from "@/lib/types"
+import {
+  PROTOCOL_LABELS,
+  type Node,
+  type RelayPool,
+  type RelayRoute,
+  type RelayRouteMode,
+} from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
-import { RelayFormDialog } from "./relays/RelayFormDialog"
+import { RelayPoolDialog } from "./relays/RelayPoolDialog"
+import { RelayRouteDialog } from "./relays/RelayRouteDialog"
 
-type EntryTypeFilter = "all" | "managed" | "external"
+type PageTab = "routes" | "pools"
+type ModeFilter = "all" | RelayRouteMode
 
 function isNodeQuotaExceeded(n?: Node): boolean {
   return Boolean(n && n.traffic_limit > 0 && n.traffic_used >= n.traffic_limit)
 }
 
-function isRelayQuotaExceeded(r: Relay): boolean {
-  return r.entry_type === "external" && r.traffic_limit > 0 && r.traffic_used >= r.traffic_limit
+function isPoolQuotaExceeded(p?: RelayPool): boolean {
+  return Boolean(p && p.traffic_limit > 0 && p.traffic_used >= p.traffic_limit)
 }
 
-function isRelayExpired(r: Relay): boolean {
-  if (r.entry_type !== "external" || !r.expire_at) return false
-  const days = daysUntil(r.expire_at)
+function isPoolExpired(p?: RelayPool): boolean {
+  if (!p?.expire_at) return false
+  const days = daysUntil(p.expire_at)
   return days !== null && days <= 0
 }
 
 export function RelaysPage() {
   const { t } = useTranslation()
   const qc = useQueryClient()
-  const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
-  const [search, setSearch] = useState("")
-  const [typeFilter, setTypeFilter] = useState<EntryTypeFilter>("all")
-  const [entryFilter, setEntryFilter] = useState<string>("all")
-  const [formOpen, setFormOpen] = useState(false)
-  const [editingRelay, setEditingRelay] = useState<Relay | null>(null)
-  const [deletingRelay, setDeletingRelay] = useState<Relay | null>(null)
-  const [resettingRelay, setResettingRelay] = useState<Relay | null>(null)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get("tab")
+  const [activeTab, setActiveTab] = useState<PageTab>(() =>
+    tabParam === "pools" ? "pools" : "routes"
+  )
 
-  const relaysQuery = useQuery({
-    queryKey: queryKeys.relays,
-    queryFn: api.listRelays,
+  const handleTabChange = (next: PageTab) => {
+    setActiveTab(next)
+    if (next === "routes") {
+      searchParams.delete("tab")
+    } else {
+      searchParams.set("tab", next)
+    }
+    setSearchParams(searchParams, { replace: true })
+  }
+
+  const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
+
+  // Route filters & modals
+  const [routeSearch, setRouteSearch] = useState("")
+  const [modeFilter, setModeFilter] = useState<ModeFilter>("all")
+  const [sourceFilter, setSourceFilter] = useState<string>("all")
+  const [routeDialogOpen, setRouteDialogOpen] = useState(false)
+  const [editingRoute, setEditingRoute] = useState<RelayRoute | null>(null)
+  const [deletingRoute, setDeletingRoute] = useState<RelayRoute | null>(null)
+
+  // Pool filters & modals
+  const [poolSearch, setPoolSearch] = useState("")
+  const [poolDialogOpen, setPoolDialogOpen] = useState(false)
+  const [editingPool, setEditingPool] = useState<RelayPool | null>(null)
+  const [deletingPool, setDeletingPool] = useState<RelayPool | null>(null)
+  const [resettingPool, setResettingPool] = useState<RelayPool | null>(null)
+
+  const routesQuery = useQuery({
+    queryKey: queryKeys.relayRoutes,
+    queryFn: api.listRelayRoutes,
+    refetchInterval: 10_000,
+  })
+  const poolsQuery = useQuery({
+    queryKey: queryKeys.relayPools,
+    queryFn: api.listRelayPools,
     refetchInterval: 10_000,
   })
   const nodesQuery = useQuery({
@@ -98,157 +137,247 @@ export function RelaysPage() {
     queryFn: api.listAllInbounds,
   })
 
-  const toggleMutation = useMutation({
+  const toggleRouteMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
-      api.setRelayEnabled(id, enabled),
+      api.setRelayRouteEnabled(id, enabled),
     onSuccess: (updated) => {
-      qc.setQueryData<Relay[]>(queryKeys.relays, (prev) =>
+      qc.setQueryData<RelayRoute[]>(queryKeys.relayRoutes, (prev) =>
         prev?.map((r) => (r.id === updated.id ? updated : r))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      toast.success(updated.enabled ? t("relays.toastEnabled") : t("relays.toastDisabled"))
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
-
-  const resetTrafficMutation = useMutation({
-    mutationFn: (id: number) => api.resetRelayTraffic(id),
-    onSuccess: (updated) => {
-      qc.setQueryData<Relay[]>(queryKeys.relays, (prev) =>
-        prev?.map((r) => (r.id === updated.id ? updated : r))
+      toast.success(
+        updated.enabled ? t("relays.routes.toastEnabled") : t("relays.routes.toastDisabled")
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
-      toast.success(t("relays.toastTrafficReset"))
-      setResettingRelay(null)
     },
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const deleteMutation = useMutation({
-    mutationFn: (id: number) => api.deleteRelay(id),
+  const deleteRouteMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRelayRoute(id),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      toast.success(t("relays.toastDeleted"))
-      setDeletingRelay(null)
+      toast.success(t("relays.routes.toastDeleted"))
+      setDeletingRoute(null)
     },
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const reorderMutation = useMutation({
-    mutationFn: (ids: number[]) => api.reorderRelays(ids),
+  const reorderRoutesMutation = useMutation({
+    mutationFn: (ids: number[]) => api.reorderRelayRoutes(ids),
     onError: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       toast.error(t("common.reorderFailed"))
     },
   })
 
-  const allRelays = relaysQuery.data ?? []
-  const allNodes = nodesQuery.data ?? []
-  const allInbounds = inboundsQuery.data ?? []
+  const togglePoolMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
+      api.setRelayPoolEnabled(id, enabled),
+    onSuccess: (updated) => {
+      qc.setQueryData<RelayPool[]>(queryKeys.relayPools, (prev) =>
+        prev?.map((p) => (p.id === updated.id ? updated : p))
+      )
+      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
+      qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      toast.success(
+        updated.enabled ? t("relays.pools.toastEnabled") : t("relays.pools.toastDisabled")
+      )
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
 
-  const nodeMap = useMemo(() => {
-    const m = new Map<number, Node>()
-    for (const n of allNodes) m.set(n.id, n)
-    return m
-  }, [allNodes])
+  const resetPoolTrafficMutation = useMutation({
+    mutationFn: (id: number) => api.resetRelayPoolTraffic(id),
+    onSuccess: (updated) => {
+      qc.setQueryData<RelayPool[]>(queryKeys.relayPools, (prev) =>
+        prev?.map((p) => (p.id === updated.id ? updated : p))
+      )
+      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
+      qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      toast.success(t("relays.pools.toastTrafficReset"))
+      setResettingPool(null)
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
 
-  const inboundMap = useMemo(() => {
-    const m = new Map<number, Inbound>()
-    for (const inb of allInbounds) m.set(inb.id, inb)
-    return m
-  }, [allInbounds])
+  const deletePoolMutation = useMutation({
+    mutationFn: (id: number) => api.deleteRelayPool(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
+      qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      toast.success(t("relays.pools.toastDeleted"))
+      setDeletingPool(null)
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
 
-  const externalByInboundCount = useMemo(() => {
-    const m = new Map<number, number>()
-    for (const r of allRelays) {
-      if (r.entry_type === "external" && r.target_inbound_id) {
-        m.set(r.target_inbound_id, (m.get(r.target_inbound_id) ?? 0) + 1)
-      }
-    }
-    return m
-  }, [allRelays])
-
-  const managedCount = allRelays.filter((r) => r.entry_type !== "external").length
-  const externalCount = allRelays.length - managedCount
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
-    return allRelays.filter((r) => {
-      const isExt = r.entry_type === "external"
-      if (typeFilter === "managed" && isExt) return false
-      if (typeFilter === "external" && !isExt) return false
-      if (entryFilter !== "all" && String(r.entry_node_id ?? "") !== entryFilter) return false
-      if (!q) return true
-
-      const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
-      const exit = r.exit_node_id ? nodeMap.get(r.exit_node_id) : undefined
-      const targetInb = r.target_inbound_id ? inboundMap.get(r.target_inbound_id) : undefined
-      const landing = targetInb ? nodeMap.get(targetInb.node_id) : undefined
-
-      return [
-        r.name,
-        r.entry_host,
-        r.share_host,
-        r.target_addr,
-        r.remark,
-        String(r.entry_port),
-        entry?.name,
-        entry?.host,
-        exit?.name,
-        targetInb?.name,
-        landing?.name,
-      ]
-        .filter(Boolean)
-        .some((v) => String(v).toLowerCase().includes(q))
-    })
-  }, [allRelays, typeFilter, entryFilter, search, nodeMap, inboundMap])
-
-  const hasActiveFilter = Boolean(search.trim()) || typeFilter !== "all" || entryFilter !== "all"
-  const canDrag = !hasActiveFilter && allRelays.length > 1
-
-  const { draggingId, overId, getRowDragProps } = useDragReorder({
-    items: filtered,
-    enabled: canDrag,
-    onReorder: (nextItems, nextIds) => {
-      qc.setQueryData<Relay[]>(queryKeys.relays, nextItems)
-      reorderMutation.mutate(nextIds)
+  const reorderPoolsMutation = useMutation({
+    mutationFn: (ids: number[]) => api.reorderRelayPools(ids),
+    onError: () => {
+      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
+      toast.error(t("common.reorderFailed"))
     },
   })
 
-  const getHealthIssue = (r: Relay): string | null => {
-    if (r.entry_type === "external") {
-      if (isRelayExpired(r)) return t("relays.issueExpired")
-      if (isRelayQuotaExceeded(r)) return t("relays.issueQuota")
-      if (!r.target_inbound_id) return t("relays.issueTargetDisabled")
-      const inb = inboundMap.get(r.target_inbound_id)
-      if (!inb?.enabled) return t("relays.issueTargetDisabled")
-      const landing = nodeMap.get(inb.node_id)
-      if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
-        return t("relays.issueTargetUnavailable")
+  const allRoutes = routesQuery.data ?? []
+  const allPools = poolsQuery.data ?? []
+  const nodes = nodesQuery.data ?? []
+  const allInbounds = inboundsQuery.data ?? []
+
+  const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes])
+  const poolMap = useMemo(() => new Map(allPools.map((p) => [p.id, p])), [allPools])
+  const inboundMap = useMemo(() => new Map(allInbounds.map((i) => [i.id, i])), [allInbounds])
+
+  const inboundDistinctPoolCount = useMemo(() => {
+    const poolsPerInbound = new Map<number, Set<number>>()
+    for (const rt of allRoutes) {
+      if (rt.mode === "external" && rt.enabled && rt.target_inbound_id && rt.pool_id) {
+        let set = poolsPerInbound.get(rt.target_inbound_id)
+        if (!set) {
+          set = new Set()
+          poolsPerInbound.set(rt.target_inbound_id, set)
+        }
+        set.add(rt.pool_id)
       }
-      if ((externalByInboundCount.get(inb.id) ?? 0) > 1) {
-        return t("relays.issueSharedInbound")
+    }
+    const counts = new Map<number, number>()
+    for (const [tid, set] of poolsPerInbound) counts.set(tid, set.size)
+    return counts
+  }, [allRoutes])
+
+  const routeCountByPool = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const rt of allRoutes) {
+      if (rt.pool_id) counts.set(rt.pool_id, (counts.get(rt.pool_id) ?? 0) + 1)
+    }
+    return counts
+  }, [allRoutes])
+
+  const entryNodeOptions = useMemo(() => {
+    const seen = new Set<number>()
+    const out: Node[] = []
+    for (const rt of allRoutes) {
+      if (rt.entry_node_id && !seen.has(rt.entry_node_id)) {
+        seen.add(rt.entry_node_id)
+        const n = nodeMap.get(rt.entry_node_id)
+        if (n) out.push(n)
+      }
+    }
+    return out
+  }, [allRoutes, nodeMap])
+
+  const nodeCount = allRoutes.filter((r) => r.mode !== "external").length
+  const externalCount = allRoutes.length - nodeCount
+
+  const hasRouteFilter =
+    Boolean(routeSearch.trim()) || modeFilter !== "all" || sourceFilter !== "all"
+
+  const filteredRoutes = useMemo(() => {
+    const q = routeSearch.trim().toLowerCase()
+    return allRoutes.filter((rt) => {
+      const isExt = rt.mode === "external"
+      if (modeFilter === "node" && isExt) return false
+      if (modeFilter === "external" && !isExt) return false
+      if (sourceFilter.startsWith("node:") && String(rt.entry_node_id) !== sourceFilter.slice(5)) {
+        return false
+      }
+      if (sourceFilter.startsWith("pool:") && String(rt.pool_id) !== sourceFilter.slice(5)) {
+        return false
+      }
+      if (!q) return true
+      const entryName = rt.entry_node_id ? (nodeMap.get(rt.entry_node_id)?.name ?? "") : ""
+      const poolName = rt.pool_id ? (poolMap.get(rt.pool_id)?.name ?? "") : ""
+      const targetInb = rt.target_inbound_id ? inboundMap.get(rt.target_inbound_id) : undefined
+      const landingName = targetInb ? (nodeMap.get(targetInb.node_id)?.name ?? "") : ""
+      return (
+        rt.name.toLowerCase().includes(q) ||
+        rt.entry_host.toLowerCase().includes(q) ||
+        rt.share_host.toLowerCase().includes(q) ||
+        rt.target_addr.toLowerCase().includes(q) ||
+        String(rt.entry_port).includes(q) ||
+        entryName.toLowerCase().includes(q) ||
+        poolName.toLowerCase().includes(q) ||
+        landingName.toLowerCase().includes(q)
+      )
+    })
+  }, [allRoutes, modeFilter, sourceFilter, routeSearch, nodeMap, poolMap, inboundMap])
+
+  const filteredPools = useMemo(() => {
+    const q = poolSearch.trim().toLowerCase()
+    if (!q) return allPools
+    return allPools.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        p.default_host.toLowerCase().includes(q) ||
+        p.remark.toLowerCase().includes(q)
+    )
+  }, [allPools, poolSearch])
+
+  const canDragRoutes = !hasRouteFilter && allRoutes.length > 1
+  const canDragPools = !poolSearch.trim() && allPools.length > 1
+
+  const routeDrag = useDragReorder({
+    items: filteredRoutes,
+    enabled: canDragRoutes,
+    onReorder: (nextItems, nextIds) => {
+      qc.setQueryData<RelayRoute[]>(queryKeys.relayRoutes, nextItems)
+      reorderRoutesMutation.mutate(nextIds)
+    },
+  })
+
+  const poolDrag = useDragReorder({
+    items: filteredPools,
+    enabled: canDragPools,
+    onReorder: (nextItems, nextIds) => {
+      qc.setQueryData<RelayPool[]>(queryKeys.relayPools, nextItems)
+      reorderPoolsMutation.mutate(nextIds)
+    },
+  })
+
+  const getRouteIssue = (rt: RelayRoute): string | null => {
+    if (!rt.enabled) return null
+    if (rt.mode === "external") {
+      if (rt.pool_id) {
+        const p = poolMap.get(rt.pool_id)
+        if (!p) return t("relays.issuePoolMissing")
+        if (!p.enabled) return t("relays.issuePoolDisabled")
+        if (isPoolExpired(p)) return t("relays.issuePoolExpired")
+        if (isPoolQuotaExceeded(p)) return t("relays.issuePoolQuota")
+      }
+      if (rt.target_inbound_id) {
+        const targetInb = inboundMap.get(rt.target_inbound_id)
+        if (!targetInb?.enabled) return t("relays.issueTargetDisabled")
+        const landing = nodeMap.get(targetInb.node_id)
+        if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
+          return t("relays.issueTargetUnavailable")
+        }
+        if ((inboundDistinctPoolCount.get(rt.target_inbound_id) ?? 0) > 1) {
+          return t("relays.issueMultiPool")
+        }
       }
       return null
     }
 
-    const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
+    const entry = rt.entry_node_id ? nodeMap.get(rt.entry_node_id) : undefined
     if (!entry) return t("relays.issueEntryMissing")
     if (!entry.enabled) return t("relays.issueEntryDisabled")
     if (isNodeQuotaExceeded(entry)) return t("relays.issueEntryQuota")
     if (!entry.online) return t("relays.issueEntryOffline")
 
-    if (r.exit_node_id) {
-      const exit = nodeMap.get(r.exit_node_id)
-      if (!exit) return t("relays.issueExitMissing")
-      if (!exit.enabled || isNodeQuotaExceeded(exit)) return t("relays.issueExitUnavailable")
+    if (rt.exit_node_id) {
+      const exitNode = nodeMap.get(rt.exit_node_id)
+      if (!exitNode) return t("relays.issueExitMissing")
+      if (!exitNode.enabled || isNodeQuotaExceeded(exitNode)) {
+        return t("relays.issueExitUnavailable")
+      }
     }
-    if (r.target_inbound_id) {
-      const inb = inboundMap.get(r.target_inbound_id)
-      if (!inb?.enabled) return t("relays.issueTargetDisabled")
-      const landing = nodeMap.get(inb.node_id)
+    if (rt.target_inbound_id) {
+      const targetInb = inboundMap.get(rt.target_inbound_id)
+      if (!targetInb?.enabled) return t("relays.issueTargetDisabled")
+      const landing = nodeMap.get(targetInb.node_id)
       if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
         return t("relays.issueTargetUnavailable")
       }
@@ -256,20 +385,33 @@ export function RelaysPage() {
     return null
   }
 
-  const formatDisplayName = (r: Relay) => {
-    if (r.name.trim()) return r.name.trim()
-    const entryLabel =
-      r.entry_type === "external"
-        ? r.entry_host || t("relays.modeExternal")
-        : (r.entry_node_id ? nodeMap.get(r.entry_node_id)?.name : "") || `#${r.entry_node_id ?? ""}`
-    if (r.target_inbound_id) {
-      const inb = inboundMap.get(r.target_inbound_id)
+  const formatRouteName = (rt: RelayRoute): string => {
+    if (rt.name.trim()) return rt.name
+    const pool = rt.pool_id ? poolMap.get(rt.pool_id) : undefined
+    const entryName =
+      rt.mode === "external"
+        ? pool?.name || rt.entry_host || pool?.default_host || `#${rt.id}`
+        : rt.entry_node_id
+          ? (nodeMap.get(rt.entry_node_id)?.name ?? `#${rt.entry_node_id}`)
+          : `#${rt.id}`
+    if (rt.target_inbound_id) {
+      const inb = inboundMap.get(rt.target_inbound_id)
       const landing = inb ? nodeMap.get(inb.node_id) : undefined
       if (landing && inb) {
-        return `${entryLabel} → ${landing.name} · ${inb.tag || PROTOCOL_LABELS[inb.protocol]}`
+        return `${entryName} → ${landing.name} · ${inb.tag || PROTOCOL_LABELS[inb.protocol]}`
       }
     }
-    return `${entryLabel} → ${r.target_addr}`
+    return `${entryName} → ${rt.target_addr}`
+  }
+
+  const formatClientEndpoint = (rt: RelayRoute): string => {
+    const pool = rt.pool_id ? poolMap.get(rt.pool_id) : undefined
+    const entry = rt.entry_node_id ? nodeMap.get(rt.entry_node_id) : undefined
+    const host =
+      rt.mode === "external"
+        ? rt.share_host.trim() || rt.entry_host.trim() || pool?.default_host?.trim()
+        : rt.share_host.trim() || entry?.host || ""
+    return host ? `${host}:${rt.entry_port}` : `:${rt.entry_port}`
   }
 
   return (
@@ -278,437 +420,682 @@ export function RelaysPage() {
         title={t("relays.title")}
         description={t("relays.description")}
         actions={
-          <Button
-            size="sm"
-            onClick={() => {
-              setEditingRelay(null)
-              setFormOpen(true)
-            }}
-          >
-            <Plus className="mr-1.5 size-4" />
-            {t("relays.addRelay")}
-          </Button>
+          <div className="flex items-center gap-2">
+            {activeTab === "pools" && (
+              <TrafficModeToggle value={trafficMode} onChange={setTrafficMode} />
+            )}
+            <Button
+              size="sm"
+              onClick={() => {
+                if (activeTab === "pools") {
+                  setEditingPool(null)
+                  setPoolDialogOpen(true)
+                } else {
+                  setEditingRoute(null)
+                  setRouteDialogOpen(true)
+                }
+              }}
+            >
+              <Plus className="mr-1.5 size-4" />
+              {activeTab === "pools" ? t("relays.addPool") : t("relays.addRoute")}
+            </Button>
+          </div>
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              placeholder={t("relays.searchPlaceholder")}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="pr-8 pl-9"
-            />
-            {search && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className="absolute top-1/2 right-1 size-7 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                onClick={() => setSearch("")}
-                aria-label={t("common.clearSearch")}
-              >
-                <X className="size-3.5" />
-              </Button>
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => handleTabChange(v as PageTab)}
+        className="gap-5"
+      >
+        <TabsList>
+          <TabsTrigger value="routes" className="gap-1.5">
+            <Waypoints className="size-3.5" />
+            <span>{t("relays.tabs.routes")}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
+              {allRoutes.length}
+            </Badge>
+          </TabsTrigger>
+          <TabsTrigger value="pools" className="gap-1.5">
+            <Layers className="size-3.5" />
+            <span>{t("relays.tabs.pools")}</span>
+            <Badge variant="secondary" className="h-4 px-1.5 text-[10px] tabular-nums">
+              {allPools.length}
+            </Badge>
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="routes" className="mt-0 space-y-4">
+          <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="relative min-w-0 flex-1 sm:max-w-sm">
+              <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={routeSearch}
+                onChange={(e) => setRouteSearch(e.target.value)}
+                placeholder={t("relays.searchRoutesPlaceholder")}
+                className="pl-9 pr-8"
+              />
+              {routeSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRouteSearch("")}
+                  aria-label={t("common.clearSearch")}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-xs p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+
+            {(entryNodeOptions.length > 0 || allPools.length > 0) && (
+              <Select value={sourceFilter} onValueChange={(v) => setSourceFilter(v ?? "all")}>
+                <SelectTrigger className="w-full sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("relays.allSources")}</SelectItem>
+                  {entryNodeOptions.map((n) => (
+                    <SelectItem key={`node:${n.id}`} value={`node:${n.id}`}>
+                      {n.name}
+                    </SelectItem>
+                  ))}
+                  {allPools.map((p) => (
+                    <SelectItem key={`pool:${p.id}`} value={`pool:${p.id}`}>
+                      {p.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             )}
-          </div>
 
-          <Select value={entryFilter} onValueChange={(v) => setEntryFilter(v || "all")}>
-            <SelectTrigger className="w-44">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">{t("relays.allEntryNodes")}</SelectItem>
-              {allNodes.map((n) => (
-                <SelectItem key={n.id} value={String(n.id)}>
-                  {n.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <TrafficModeToggle value={trafficMode} onChange={setTrafficMode} />
-          <Tabs
-            value={typeFilter}
-            onValueChange={(v) => setTypeFilter((v as EntryTypeFilter) || "all")}
-          >
-            <TabsList size="sm">
+            <div className="inline-flex h-9 items-center gap-1 rounded-md border border-border bg-muted/40 p-1">
               {(
                 [
-                  { key: "all", label: t("relays.filterAll"), count: allRelays.length },
-                  { key: "managed", label: t("relays.filterManaged"), count: managedCount },
-                  { key: "external", label: t("relays.filterExternalType"), count: externalCount },
+                  { key: "all", label: t("relays.filterAll"), count: allRoutes.length },
+                  { key: "node", label: t("relays.modeNode"), count: nodeCount },
+                  { key: "external", label: t("relays.modeExternal"), count: externalCount },
                 ] as const
               ).map((item) => (
-                <TabsTrigger key={item.key} value={item.key} className="gap-1.5">
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setModeFilter(item.key)}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1 rounded-xs px-2.5 text-xs font-medium transition-colors",
+                    modeFilter === item.key
+                      ? "bg-background text-foreground shadow-2xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
                   <span>{item.label}</span>
-                  <span className="font-mono text-[11px] opacity-70 tabular-nums">
-                    {item.count}
-                  </span>
-                </TabsTrigger>
+                  <span className="tabular-nums opacity-65">{item.count}</span>
+                </button>
               ))}
-            </TabsList>
-          </Tabs>
-        </div>
-      </div>
+            </div>
+          </div>
 
-      {relaysQuery.isError ? (
-        <ErrorState message={relaysQuery.error.message} onRetry={() => relaysQuery.refetch()} />
-      ) : relaysQuery.isLoading ? (
-        <div className="space-y-2.5">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
-        </div>
-      ) : !filtered.length ? (
-        <EmptyState
-          icon={<Waypoints className="size-5" />}
-          title={hasActiveFilter ? t("relays.emptySearchTitle") : t("relays.emptyTitle")}
-          description={hasActiveFilter ? t("relays.emptySearchDesc") : t("relays.emptyDesc")}
-          action={
-            !hasActiveFilter && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  setEditingRelay(null)
-                  setFormOpen(true)
-                }}
-              >
-                <Plus className="mr-1.5 size-4" />
-                {t("relays.createFirst")}
-              </Button>
-            )
-          }
-        />
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-border bg-card shadow-xs">
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead className="w-8 px-2" />
-                <TableHead>{t("relays.colName")}</TableHead>
-                <TableHead>{t("relays.colTopology")}</TableHead>
-                <TableHead>{t("relays.colClientAddr")}</TableHead>
-                <TableHead className="w-48">{t("relays.colTraffic")}</TableHead>
-                <TableHead>{t("relays.colMode")}</TableHead>
-                <TableHead className="w-16 text-center">{t("relays.colEnabled")}</TableHead>
-                <TableHead className="text-right">{t("relays.colActions")}</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {filtered.map((r) => {
-                const isExt = r.entry_type === "external"
-                const entry = r.entry_node_id ? nodeMap.get(r.entry_node_id) : undefined
-                const exit = r.exit_node_id ? nodeMap.get(r.exit_node_id) : undefined
-                const targetInb = r.target_inbound_id
-                  ? inboundMap.get(r.target_inbound_id)
-                  : undefined
-                const landing = targetInb ? nodeMap.get(targetInb.node_id) : undefined
-                const clientHost =
-                  r.share_host.trim() || (isExt ? r.entry_host.trim() : entry?.host || "")
-                const clientEndpoint = clientHost
-                  ? `${clientHost}:${r.entry_port}`
-                  : `:${r.entry_port}`
-                const issue = r.enabled ? getHealthIssue(r) : null
-                const expDays = isExt ? daysUntil(r.expire_at) : null
-
-                return (
-                  <TableRow
-                    key={r.id}
-                    {...getRowDragProps(r.id)}
-                    className={cn(
-                      draggingId === r.id && "opacity-40",
-                      overId === r.id &&
-                        draggingId !== r.id &&
-                        "bg-accent/50 ring-1 ring-inset ring-primary/40"
-                    )}
+          {routesQuery.isError ? (
+            <ErrorState message={routesQuery.error.message} onRetry={() => routesQuery.refetch()} />
+          ) : routesQuery.isLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : !filteredRoutes.length ? (
+            <EmptyState
+              icon={<Waypoints className="size-5" />}
+              title={hasRouteFilter ? t("relays.emptySearchTitle") : t("relays.routes.emptyTitle")}
+              description={
+                hasRouteFilter ? t("relays.emptySearchDesc") : t("relays.routes.emptyDesc")
+              }
+              action={
+                !hasRouteFilter && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingRoute(null)
+                      setRouteDialogOpen(true)
+                    }}
                   >
-                    <TableCell className="w-8 px-2">
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <span
-                              role="img"
-                              className={cn(
-                                "inline-flex items-center justify-center text-muted-foreground/60",
-                                canDrag
-                                  ? "cursor-grab hover:text-foreground active:cursor-grabbing"
-                                  : "cursor-not-allowed opacity-40"
-                              )}
-                              aria-label={t("common.dragToReorder")}
-                            >
-                              <GripVertical className="size-4" />
-                            </span>
-                          }
-                        />
-                        <TooltipContent>
-                          {canDrag ? t("common.dragToReorder") : t("common.dragDisabledFiltered")}
-                        </TooltipContent>
-                      </Tooltip>
-                    </TableCell>
+                    <Plus className="mr-1.5 size-4" />
+                    {t("relays.addRoute")}
+                  </Button>
+                )
+              }
+            />
+          ) : (
+            <div className="rounded-lg border border-border bg-card">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8 px-2" />
+                    <TableHead>{t("relays.routes.colName")}</TableHead>
+                    <TableHead>{t("relays.routes.colTopology")}</TableHead>
+                    <TableHead>{t("relays.routes.colEndpoint")}</TableHead>
+                    <TableHead>{t("relays.routes.colModePool")}</TableHead>
+                    <TableHead className="w-16 text-center">{t("relays.colEnabled")}</TableHead>
+                    <TableHead className="text-right">{t("relays.colActions")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredRoutes.map((rt) => {
+                    const isExt = rt.mode === "external"
+                    const pool = rt.pool_id ? poolMap.get(rt.pool_id) : undefined
+                    const entryNode = rt.entry_node_id ? nodeMap.get(rt.entry_node_id) : undefined
+                    const exitNode = rt.exit_node_id ? nodeMap.get(rt.exit_node_id) : undefined
+                    const targetInb = rt.target_inbound_id
+                      ? inboundMap.get(rt.target_inbound_id)
+                      : undefined
+                    const landingNode = targetInb ? nodeMap.get(targetInb.node_id) : undefined
+                    const issue = getRouteIssue(rt)
+                    const endpoint = formatClientEndpoint(rt)
 
-                    <TableCell>
-                      <div className="flex flex-col gap-1">
-                        <span className="font-medium text-foreground">{formatDisplayName(r)}</span>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {!r.enabled ? (
-                            <Badge
-                              variant="outline"
-                              className="px-1.5 py-0 text-[11px] text-muted-foreground"
-                            >
-                              {t("common.disabled")}
-                            </Badge>
-                          ) : issue ? (
-                            <Badge
-                              variant="outline"
-                              className="border-warning/40 bg-warning/10 px-1.5 py-0 text-[11px] text-warning"
-                            >
-                              {issue}
-                            </Badge>
-                          ) : (
-                            <Badge
-                              variant="outline"
-                              className="border-success/40 bg-success/10 px-1.5 py-0 text-[11px] text-success"
-                            >
-                              {t("relays.statusActive")}
-                            </Badge>
-                          )}
-                        </div>
-                      </div>
-                    </TableCell>
-
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                          {isExt ? (
-                            <>
-                              <Globe className="size-3 shrink-0 text-muted-foreground" />
-                              <span className="font-mono">{r.entry_host}</span>
-                            </>
-                          ) : (
-                            <>
-                              <span
-                                className={cn(
-                                  "size-2 shrink-0 rounded-full",
-                                  entry?.online ? "bg-success" : "bg-muted-foreground/40"
-                                )}
-                              />
-                              <span>{entry?.name || `#${r.entry_node_id}`}</span>
-                            </>
-                          )}
-                          <span className="font-mono text-muted-foreground tabular-nums">
-                            :{r.entry_port}
-                          </span>
-                        </span>
-
-                        <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
-
-                        {!isExt && exit && (
-                          <>
-                            <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[11px] text-foreground">
-                              <Lock className="size-3 text-muted-foreground" />
-                              {exit.name}
-                            </span>
-                            <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
-                          </>
+                    return (
+                      <TableRow
+                        key={rt.id}
+                        {...routeDrag.getRowDragProps(rt.id)}
+                        className={cn(
+                          routeDrag.draggingId === rt.id && "opacity-40",
+                          routeDrag.overId === rt.id &&
+                            routeDrag.draggingId !== rt.id &&
+                            "bg-accent/50"
                         )}
+                      >
+                        <TableCell className="w-8 px-2">
+                          <span
+                            role="img"
+                            aria-label={t("common.dragToReorder")}
+                            className={cn(
+                              "inline-flex items-center justify-center text-muted-foreground/60",
+                              canDragRoutes
+                                ? "cursor-grab hover:text-foreground active:cursor-grabbing"
+                                : "cursor-not-allowed opacity-35"
+                            )}
+                          >
+                            <GripVertical className="size-4" />
+                          </span>
+                        </TableCell>
 
-                        {r.target_inbound_id ? (
-                          targetInb && landing ? (
-                            <span className="inline-flex items-center gap-1.5 text-foreground">
-                              <span className="font-medium">{landing.name}</span>
-                              <span className="text-muted-foreground">·</span>
-                              <span>{targetInb.name}</span>
+                        <TableCell>
+                          <div className="space-y-1">
+                            <div className="font-medium text-foreground">{formatRouteName(rt)}</div>
+                            {!rt.enabled ? (
+                              <Badge
+                                variant="outline"
+                                className="text-[11px] text-muted-foreground"
+                              >
+                                {t("common.disabled")}
+                              </Badge>
+                            ) : issue ? (
+                              <Badge variant="destructive" className="text-[11px] font-normal">
+                                {issue}
+                              </Badge>
+                            ) : (
                               <Badge
                                 variant="secondary"
-                                className="px-1.5 py-0 font-mono text-[10px]"
+                                className="bg-success/15 text-[11px] font-normal text-success"
                               >
-                                {PROTOCOL_LABELS[targetInb.protocol]}
+                                {t("relays.statusActive")}
                               </Badge>
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">#{r.target_inbound_id}</span>
-                          )
-                        ) : (
-                          <span className="font-mono text-foreground">{r.target_addr}</span>
-                        )}
-                      </div>
-                    </TableCell>
+                            )}
+                          </div>
+                        </TableCell>
 
-                    <TableCell>
-                      <div className="flex items-center gap-1">
-                        <span className="font-mono text-xs text-foreground tabular-nums">
-                          {clientEndpoint}
-                        </span>
-                        <CopyButton value={clientEndpoint} label={t("relays.copyEndpoint")} />
-                      </div>
-                    </TableCell>
-
-                    <TableCell>
-                      {isExt ? (
-                        <div className="space-y-1">
-                          <TrafficProgress
-                            used={r.traffic_used}
-                            limit={r.traffic_limit}
-                            mode={trafficMode}
-                          />
-                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
-                            <span>
-                              {r.traffic_multiplier > 0
-                                ? `${r.traffic_multiplier}x`
-                                : t("relays.followNodeMultiplier")}
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                            <span className="inline-flex items-center gap-1 font-medium text-foreground">
+                              {isExt ? <Globe className="size-3 text-muted-foreground" /> : null}
+                              <span className={isExt ? "font-mono" : ""}>
+                                {isExt
+                                  ? rt.entry_host || pool?.default_host || "-"
+                                  : (entryNode?.name ?? `#${rt.entry_node_id}`)}
+                              </span>
+                              <span className="font-mono text-muted-foreground tabular-nums">
+                                :{rt.entry_port}
+                              </span>
                             </span>
-                            <span>·</span>
-                            <span>{t("nodes.resetDayShort", { day: r.reset_day || 1 })}</span>
-                            {expDays !== null && (
+                            <ArrowRight className="size-3 text-muted-foreground" />
+                            {!isExt && exitNode && (
                               <>
-                                <span>·</span>
-                                <span
-                                  className={cn(
-                                    expDays <= 0
-                                      ? "font-medium text-destructive"
-                                      : expDays <= 14
-                                        ? "font-medium text-warning"
-                                        : ""
-                                  )}
-                                >
-                                  {expDays <= 0
-                                    ? t("nodes.expired")
-                                    : t("nodes.daysLeft", { days: expDays })}
+                                <span className="inline-flex items-center gap-0.5 font-medium text-muted-foreground">
+                                  <Lock className="size-3" />
+                                  {exitNode.name}
                                 </span>
+                                <ArrowRight className="size-3 text-muted-foreground" />
+                              </>
+                            )}
+                            {targetInb ? (
+                              <span className="text-foreground">
+                                {landingNode?.name ?? `#${targetInb.node_id}`} ·{" "}
+                                <span className="text-muted-foreground">
+                                  {targetInb.tag || PROTOCOL_LABELS[targetInb.protocol]}
+                                </span>
+                              </span>
+                            ) : (
+                              <span className="font-mono text-muted-foreground">
+                                {rt.target_addr}
+                              </span>
+                            )}
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          <div className="flex items-center gap-1 font-mono text-xs text-foreground">
+                            <span>{endpoint}</span>
+                            <CopyButton value={endpoint} label={t("relays.copyEndpoint")} />
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isExt ? (
+                              <>
+                                <Badge variant="secondary" className="text-[11px] font-normal">
+                                  {t("relays.modeExternal")}
+                                </Badge>
+                                {pool && (
+                                  <Badge variant="outline" className="text-[11px] font-normal">
+                                    {pool.name}
+                                  </Badge>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                <Badge variant="secondary" className="text-[11px] font-normal">
+                                  {exitNode ? t("relays.modeTunnel") : t("relays.modeDirect")}
+                                </Badge>
+                                <Badge
+                                  variant="outline"
+                                  className="font-mono text-[10px] uppercase"
+                                >
+                                  {rt.network.replace(",", "/")}
+                                </Badge>
                               </>
                             )}
                           </div>
-                        </div>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">-</span>
-                      )}
-                    </TableCell>
+                        </TableCell>
 
-                    <TableCell>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <Badge variant="secondary" className="px-1.5 py-0 text-[11px]">
-                          {isExt
-                            ? t("relays.modeExternal")
-                            : exit
-                              ? t("relays.modeTunnel")
-                              : t("relays.modeDirect")}
-                        </Badge>
-                        {!isExt && (
-                          <Badge
-                            variant="outline"
-                            className="px-1.5 py-0 font-mono text-[10px] uppercase"
-                          >
-                            {r.network === "tcp,udp" ? "TCP+UDP" : r.network}
-                          </Badge>
-                        )}
-                      </div>
-                    </TableCell>
-
-                    <TableCell className="text-center">
-                      <Switch
-                        size="sm"
-                        checked={r.enabled}
-                        disabled={toggleMutation.isPending && toggleMutation.variables?.id === r.id}
-                        onCheckedChange={(checked) =>
-                          toggleMutation.mutate({ id: r.id, enabled: checked })
-                        }
-                        aria-label={t("relays.toggleAria")}
-                      />
-                    </TableCell>
-
-                    <TableCell className="text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        {isExt && (
-                          <Tooltip>
-                            <TooltipTrigger
-                              render={
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-8"
-                                  aria-label={t("relays.resetTrafficAria")}
-                                  onClick={() => setResettingRelay(r)}
-                                >
-                                  <RotateCcw className="size-3.5" />
-                                </Button>
-                              }
-                            />
-                            <TooltipContent>{t("relays.resetTraffic")}</TooltipContent>
-                          </Tooltip>
-                        )}
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-8"
-                                aria-label={t("relays.editAria")}
-                                onClick={() => {
-                                  setEditingRelay(r)
-                                  setFormOpen(true)
-                                }}
-                              >
-                                <Pencil className="size-3.5" />
-                              </Button>
+                        <TableCell className="text-center">
+                          <Switch
+                            checked={rt.enabled}
+                            disabled={toggleRouteMutation.isPending}
+                            onCheckedChange={(checked) =>
+                              toggleRouteMutation.mutate({ id: rt.id, enabled: checked })
                             }
+                            aria-label={t("relays.routes.toggleAria")}
                           />
-                          <TooltipContent>{t("common.edit")}</TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger
-                            render={
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                aria-label={t("relays.deleteAria")}
-                                onClick={() => setDeletingRelay(r)}
-                              >
-                                <Trash2 className="size-3.5" />
-                              </Button>
-                            }
-                          />
-                          <TooltipContent>{t("common.delete")}</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </TableCell>
-                  </TableRow>
+                        </TableCell>
+
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center justify-end gap-0.5">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label={t("relays.routes.editAria")}
+                                    onClick={() => {
+                                      setEditingRoute(rt)
+                                      setRouteDialogOpen(true)
+                                    }}
+                                  >
+                                    <Pencil className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("common.edit")}</TooltipContent>
+                            </Tooltip>
+
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                    aria-label={t("relays.routes.deleteAria")}
+                                    onClick={() => setDeletingRoute(rt)}
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("common.delete")}</TooltipContent>
+                            </Tooltip>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </TabsContent>
+
+        <TabsContent value="pools" className="mt-0 space-y-4">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={poolSearch}
+              onChange={(e) => setPoolSearch(e.target.value)}
+              placeholder={t("relays.searchPoolsPlaceholder")}
+              className="pl-9 pr-8"
+            />
+            {poolSearch && (
+              <button
+                type="button"
+                onClick={() => setPoolSearch("")}
+                aria-label={t("common.clearSearch")}
+                className="absolute top-1/2 right-2.5 -translate-y-1/2 rounded-xs p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+
+          {poolsQuery.isError ? (
+            <ErrorState message={poolsQuery.error.message} onRetry={() => poolsQuery.refetch()} />
+          ) : poolsQuery.isLoading ? (
+            <div className="space-y-2">
+              <Skeleton className="h-12 w-full" />
+              <Skeleton className="h-12 w-full" />
+            </div>
+          ) : !filteredPools.length ? (
+            <EmptyState
+              icon={<Layers className="size-5" />}
+              title={
+                poolSearch.trim() ? t("relays.emptySearchTitle") : t("relays.pools.emptyTitle")
+              }
+              description={
+                poolSearch.trim() ? t("relays.emptySearchDesc") : t("relays.pools.emptyDesc")
+              }
+              action={
+                !poolSearch.trim() && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setEditingPool(null)
+                      setPoolDialogOpen(true)
+                    }}
+                  >
+                    <Plus className="mr-1.5 size-4" />
+                    {t("relays.addPool")}
+                  </Button>
                 )
-              })}
-            </TableBody>
-          </Table>
-        </div>
-      )}
+              }
+            />
+          ) : (
+            <div className="rounded-lg border border-border bg-card">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead className="w-8 px-2" />
+                    <TableHead>{t("relays.pools.colName")}</TableHead>
+                    <TableHead>{t("relays.pools.colHostRoutes")}</TableHead>
+                    <TableHead className="w-56">{t("relays.pools.colTraffic")}</TableHead>
+                    <TableHead>{t("relays.pools.colExpiry")}</TableHead>
+                    <TableHead className="w-16 text-center">{t("relays.colEnabled")}</TableHead>
+                    <TableHead className="text-right">{t("relays.colActions")}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {filteredPools.map((pool) => {
+                    const expired = isPoolExpired(pool)
+                    const exhausted = isPoolQuotaExceeded(pool)
+                    const boundCount = routeCountByPool.get(pool.id) ?? 0
+                    const days = daysUntil(pool.expire_at)
 
-      <RelayFormDialog open={formOpen} onOpenChange={setFormOpen} relay={editingRelay} />
+                    return (
+                      <TableRow
+                        key={pool.id}
+                        {...poolDrag.getRowDragProps(pool.id)}
+                        className={cn(
+                          poolDrag.draggingId === pool.id && "opacity-40",
+                          poolDrag.overId === pool.id &&
+                            poolDrag.draggingId !== pool.id &&
+                            "bg-accent/50"
+                        )}
+                      >
+                        <TableCell className="w-8 px-2">
+                          <span
+                            role="img"
+                            aria-label={t("common.dragToReorder")}
+                            className={cn(
+                              "inline-flex items-center justify-center text-muted-foreground/60",
+                              canDragPools
+                                ? "cursor-grab hover:text-foreground active:cursor-grabbing"
+                                : "cursor-not-allowed opacity-35"
+                            )}
+                          >
+                            <GripVertical className="size-4" />
+                          </span>
+                        </TableCell>
 
-      <ConfirmActionDialog
-        open={Boolean(resettingRelay)}
-        onOpenChange={(o) => !o && setResettingRelay(null)}
-        title={t("relays.resetTrafficTitle")}
-        description={t("relays.resetTrafficDesc", {
-          name: resettingRelay ? formatDisplayName(resettingRelay) : "",
-        })}
-        confirmLabel={t("relays.resetTraffic")}
-        loading={resetTrafficMutation.isPending}
-        onConfirm={() => resettingRelay && resetTrafficMutation.mutate(resettingRelay.id)}
+                        <TableCell>
+                          <div className="space-y-1">
+                            <div className="font-medium text-foreground">{pool.name}</div>
+                            <div className="flex flex-wrap items-center gap-1">
+                              {!pool.enabled ? (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] text-muted-foreground"
+                                >
+                                  {t("common.disabled")}
+                                </Badge>
+                              ) : expired ? (
+                                <Badge variant="destructive" className="text-[11px] font-normal">
+                                  {t("relays.issuePoolExpired")}
+                                </Badge>
+                              ) : exhausted ? (
+                                <Badge variant="destructive" className="text-[11px] font-normal">
+                                  {t("relays.issuePoolQuota")}
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="secondary"
+                                  className="bg-success/15 text-[11px] font-normal text-success"
+                                >
+                                  {t("relays.statusActive")}
+                                </Badge>
+                              )}
+                              {pool.remark && (
+                                <span className="max-w-44 truncate text-xs text-muted-foreground">
+                                  {pool.remark}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          <div className="space-y-1">
+                            <div className="font-mono text-xs text-foreground">
+                              {pool.default_host || "-"}
+                            </div>
+                            <div className="text-xs text-muted-foreground tabular-nums">
+                              {t("relays.pools.boundRoutes", { count: boundCount })}
+                            </div>
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          <div className="space-y-1">
+                            <TrafficProgress
+                              used={pool.traffic_used}
+                              limit={pool.traffic_limit}
+                              mode={trafficMode}
+                            />
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span>
+                                {pool.traffic_billing_mode === "unidirectional"
+                                  ? t("nodes.form.trafficBillingUnidirectional")
+                                  : t("nodes.form.trafficBillingBidirectional")}
+                              </span>
+                              <span>·</span>
+                              <span className="tabular-nums">
+                                {pool.traffic_multiplier > 0
+                                  ? `${pool.traffic_multiplier}x`
+                                  : t("relays.followNodeMultiplier")}
+                              </span>
+                              {pool.reset_day > 0 && (
+                                <>
+                                  <span>·</span>
+                                  <span className="tabular-nums">
+                                    {t("nodes.resetDayShort", { day: pool.reset_day })}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </TableCell>
+
+                        <TableCell>
+                          {days !== null ? (
+                            <span
+                              className={cn(
+                                "text-xs tabular-nums",
+                                days <= 0
+                                  ? "font-medium text-destructive"
+                                  : days <= 7
+                                    ? "font-medium text-warning"
+                                    : "text-muted-foreground"
+                              )}
+                            >
+                              {days <= 0 ? t("nodes.expired") : t("nodes.daysLeft", { days })}
+                            </span>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">-</span>
+                          )}
+                        </TableCell>
+
+                        <TableCell className="text-center">
+                          <Switch
+                            checked={pool.enabled}
+                            disabled={togglePoolMutation.isPending}
+                            onCheckedChange={(checked) =>
+                              togglePoolMutation.mutate({ id: pool.id, enabled: checked })
+                            }
+                            aria-label={t("relays.pools.toggleAria")}
+                          />
+                        </TableCell>
+
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center justify-end gap-0.5">
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label={t("relays.pools.resetTrafficAria")}
+                                    onClick={() => setResettingPool(pool)}
+                                  >
+                                    <RotateCcw className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("relays.pools.resetTraffic")}</TooltipContent>
+                            </Tooltip>
+
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    aria-label={t("relays.pools.editAria")}
+                                    onClick={() => {
+                                      setEditingPool(pool)
+                                      setPoolDialogOpen(true)
+                                    }}
+                                  >
+                                    <Pencil className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("common.edit")}</TooltipContent>
+                            </Tooltip>
+
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
+                                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                                    aria-label={t("relays.pools.deleteAria")}
+                                    onClick={() => setDeletingPool(pool)}
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("common.delete")}</TooltipContent>
+                            </Tooltip>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+        </TabsContent>
+      </Tabs>
+
+      <RelayRouteDialog
+        open={routeDialogOpen}
+        onOpenChange={(o) => {
+          setRouteDialogOpen(o)
+          if (!o) setEditingRoute(null)
+        }}
+        route={editingRoute}
+      />
+
+      <RelayPoolDialog
+        open={poolDialogOpen}
+        onOpenChange={(o) => {
+          setPoolDialogOpen(o)
+          if (!o) setEditingPool(null)
+        }}
+        pool={editingPool}
       />
 
       <ConfirmDeleteDialog
-        open={Boolean(deletingRelay)}
-        onOpenChange={(o) => !o && setDeletingRelay(null)}
-        title={t("relays.deleteTitle")}
-        description={t("relays.deleteDesc", {
-          name: deletingRelay ? formatDisplayName(deletingRelay) : "",
+        open={Boolean(deletingRoute)}
+        onOpenChange={(o) => !o && setDeletingRoute(null)}
+        title={t("relays.routes.deleteTitle")}
+        description={t("relays.routes.deleteDesc", {
+          name: deletingRoute ? formatRouteName(deletingRoute) : "",
         })}
-        loading={deleteMutation.isPending}
-        onConfirm={() => deletingRelay && deleteMutation.mutate(deletingRelay.id)}
+        loading={deleteRouteMutation.isPending}
+        onConfirm={() => deletingRoute && deleteRouteMutation.mutate(deletingRoute.id)}
+      />
+
+      <ConfirmDeleteDialog
+        open={Boolean(deletingPool)}
+        onOpenChange={(o) => !o && setDeletingPool(null)}
+        title={t("relays.pools.deleteTitle")}
+        description={t("relays.pools.deleteDesc", {
+          name: deletingPool?.name ?? "",
+        })}
+        loading={deletePoolMutation.isPending}
+        onConfirm={() => deletingPool && deletePoolMutation.mutate(deletingPool.id)}
+      />
+
+      <ConfirmActionDialog
+        open={Boolean(resettingPool)}
+        onOpenChange={(o) => !o && setResettingPool(null)}
+        title={t("relays.pools.resetTrafficTitle")}
+        description={t("relays.pools.resetTrafficDesc", {
+          name: resettingPool?.name ?? "",
+        })}
+        confirmLabel={t("relays.pools.resetTraffic")}
+        loading={resetPoolTrafficMutation.isPending}
+        onConfirm={() => resettingPool && resetPoolTrafficMutation.mutate(resettingPool.id)}
       />
     </div>
   )

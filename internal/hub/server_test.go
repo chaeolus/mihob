@@ -674,7 +674,7 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("expected certificate SHA-256 fingerprint in API response, got %+v", certList)
 	}
 
-	// 16. Relays CRUD, validation & subscription integration
+	// 16. Relay Pools & Routes CRUD, validation, attribution, and subscription integration
 	resp, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
 		"name": "Entry-SH",
 		"host": "sh.example.com",
@@ -685,7 +685,7 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	var entryNode model.Node
 	_ = json.Unmarshal(raw, &entryNode)
 
-	// Add a loopback inbound on landing node (node.ID) and a second tunnel hop inbound
+	// Add a loopback inbound on landing node (node.ID)
 	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/nodes/%d/inbounds", node.ID), tok, map[string]any{
 		"name":     "local-vless",
 		"tag":      "Local",
@@ -704,31 +704,34 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	var localInbound model.Inbound
 	_ = json.Unmarshal(raw, &localInbound)
 
-	// Self-loop relay (entry == target node) must be rejected
-	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+	// Self-loop route (entry == target node) must be rejected
+	resp, _ = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
 		"name":              "Self Loop",
+		"mode":              "node",
 		"entry_node_id":     node.ID,
 		"entry_port":        25001,
 		"target_inbound_id": allIns[0].ID,
 	})
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for self-loop relay, got %d", resp.StatusCode)
+		t.Fatalf("expected 400 for self-loop relay route, got %d", resp.StatusCode)
 	}
 
 	// Loopback target without exit tunnel to landing node must be rejected
-	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+	resp, _ = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
 		"name":              "Loopback Direct",
+		"mode":              "node",
 		"entry_node_id":     entryNode.ID,
 		"entry_port":        25001,
 		"target_inbound_id": localInbound.ID,
 	})
 	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for direct relay to loopback inbound, got %d", resp.StatusCode)
+		t.Fatalf("expected 400 for direct relay route to loopback inbound, got %d", resp.StatusCode)
 	}
 
-	// Create valid direct relay targeting allIns[0].ID
-	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+	// Create valid direct route targeting allIns[0].ID
+	resp, raw = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
 		"name":              "SH-Direct",
+		"mode":              "node",
 		"entry_node_id":     entryNode.ID,
 		"entry_port":        25001,
 		"share_host":        "edge.sh.example.com",
@@ -736,14 +739,15 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		"target_inbound_id": allIns[0].ID,
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create relay failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("create relay route failed: %d %s", resp.StatusCode, string(raw))
 	}
-	var relay1 model.Relay
-	_ = json.Unmarshal(raw, &relay1)
+	var route1 model.RelayRoute
+	_ = json.Unmarshal(raw, &route1)
 
-	// Port conflict on same entry node must fail (both relay-vs-relay and inbound-vs-relay)
-	resp, _ = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+	// Port conflict on same entry node must fail (both route-vs-route and inbound-vs-route)
+	resp, _ = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
 		"name":          "Conflict",
+		"mode":          "node",
 		"entry_node_id": entryNode.ID,
 		"entry_port":    25001,
 		"target_addr":   "1.1.1.1:443",
@@ -760,9 +764,10 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("expected 400 for inbound conflicting with relay port, got %d", resp.StatusCode)
 	}
 
-	// Create valid tunnel relay to loopback inbound via exit_node_id = node.ID
-	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
+	// Create valid tunnel route to loopback inbound via exit_node_id = node.ID
+	resp, raw = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
 		"name":              "SH-Tunnel",
+		"mode":              "node",
 		"entry_node_id":     entryNode.ID,
 		"entry_port":        25002,
 		"network":           "tcp",
@@ -771,72 +776,86 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		"exit_inbound_id":   allIns[0].ID,
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create tunnel relay failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("create tunnel route failed: %d %s", resp.StatusCode, string(raw))
 	}
-	var relay2 model.Relay
-	_ = json.Unmarshal(raw, &relay2)
+	var route2 model.RelayRoute
+	_ = json.Unmarshal(raw, &route2)
 
-	// List, Reorder, Toggle, Update, and Delete
-	resp, raw = doJSON(http.MethodGet, "/api/relays", tok, nil)
+	// List, Reorder, Toggle, Update, and Delete routes
+	resp, raw = doJSON(http.MethodGet, "/api/relay-routes", tok, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("list relays failed: %d", resp.StatusCode)
+		t.Fatalf("list relay routes failed: %d", resp.StatusCode)
 	}
-	var relayList []model.Relay
-	_ = json.Unmarshal(raw, &relayList)
-	if len(relayList) != 2 {
-		t.Fatalf("expected 2 relays, got %d", len(relayList))
+	var routeList []model.RelayRoute
+	_ = json.Unmarshal(raw, &routeList)
+	if len(routeList) != 2 {
+		t.Fatalf("expected 2 relay routes, got %d", len(routeList))
 	}
 
-	resp, _ = doJSON(http.MethodPut, "/api/relays/reorder", tok, map[string]any{"ids": []int64{relay2.ID, relay1.ID}})
+	resp, _ = doJSON(http.MethodPut, "/api/relay-routes/reorder", tok, map[string]any{"ids": []int64{route2.ID, route1.ID}})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("reorder relays failed: %d", resp.StatusCode)
+		t.Fatalf("reorder relay routes failed: %d", resp.StatusCode)
 	}
 
 	// Subscription YAML should contain SH-Direct and SH-Tunnel
 	resp, raw = doJSON(http.MethodGet, fmt.Sprintf("/sub/%s?raw=1", user.SubToken), "", nil)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "SH-Direct") || !strings.Contains(string(raw), "edge.sh.example.com") || !strings.Contains(string(raw), "SH-Tunnel") {
-		t.Fatalf("expected subscription YAML to contain relay entries, got %d: %s", resp.StatusCode, string(raw))
+		t.Fatalf("expected subscription YAML to contain relay routes, got %d: %s", resp.StatusCode, string(raw))
 	}
 
-	// Disable relay2 and confirm toggle endpoint works
-	resp, raw = doJSON(http.MethodPatch, fmt.Sprintf("/api/relays/%d/enabled", relay2.ID), tok, map[string]any{"enabled": false})
+	// Toggle, Update, and Delete route2
+	resp, raw = doJSON(http.MethodPatch, fmt.Sprintf("/api/relay-routes/%d/enabled", route2.ID), tok, map[string]any{"enabled": false})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("toggle relay failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("toggle relay route failed: %d %s", resp.StatusCode, string(raw))
 	}
-	resp, _ = doJSON(http.MethodPut, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, map[string]any{
+	resp, _ = doJSON(http.MethodPut, fmt.Sprintf("/api/relay-routes/%d", route2.ID), tok, map[string]any{
 		"name":          "SH-Ext",
+		"mode":          "node",
 		"enabled":       true,
 		"entry_node_id": entryNode.ID,
 		"entry_port":    25003,
 		"target_addr":   "8.8.8.8:443",
 	})
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update relay failed: %d", resp.StatusCode)
+		t.Fatalf("update relay route failed: %d", resp.StatusCode)
 	}
-	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relays/%d", relay2.ID), tok, nil)
+	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relay-routes/%d", route2.ID), tok, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("delete relay failed: %d", resp.StatusCode)
+		t.Fatalf("delete relay route failed: %d", resp.StatusCode)
 	}
 
-	// External commercial relay CRUD, inbound attribution, multiplier override, and traffic reset
-	resp, raw = doJSON(http.MethodPost, "/api/relays", tok, map[string]any{
-		"name":                 "Vendor-IEPL",
-		"entry_type":           "external",
-		"entry_host":           "iepl.vendor.net",
-		"entry_port":           32001,
-		"target_inbound_id":    allIns[0].ID,
+	// RelayPool + External Route CRUD, inbound attribution, multiplier override, and pool traffic reset
+	resp, raw = doJSON(http.MethodPost, "/api/relay-pools", tok, map[string]any{
+		"name":                 "Transit-Pool",
+		"default_host":         "entry.transit.net",
 		"traffic_limit":        10000,
 		"traffic_billing_mode": "bidirectional",
 		"traffic_multiplier":   2.0,
 		"reset_day":            1,
 	})
 	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create external relay failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("create relay pool failed: %d %s", resp.StatusCode, string(raw))
 	}
-	var extRelay model.Relay
-	_ = json.Unmarshal(raw, &extRelay)
-	if !extRelay.IsExternal() || extRelay.EntryNodeID != nil || extRelay.EntryHost != "iepl.vendor.net" {
-		t.Fatalf("unexpected external relay payload: %+v", extRelay)
+	var pool model.RelayPool
+	_ = json.Unmarshal(raw, &pool)
+	if pool.ID == 0 || pool.DefaultHost != "entry.transit.net" {
+		t.Fatalf("unexpected relay pool payload: %+v", pool)
+	}
+
+	resp, raw = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
+		"name":              "Transit-Line-1",
+		"mode":              "external",
+		"pool_id":           pool.ID,
+		"entry_port":        32001,
+		"target_inbound_id": allIns[0].ID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create external relay route failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var extRoute model.RelayRoute
+	_ = json.Unmarshal(raw, &extRoute)
+	if !extRoute.IsExternal() || extRoute.EntryNodeID != nil || extRoute.PoolID == nil || *extRoute.PoolID != pool.ID {
+		t.Fatalf("unexpected external relay route payload: %+v", extRoute)
 	}
 
 	userBefore, _ := store.GetUser(user.ID)
@@ -851,27 +870,39 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		},
 	})
 
-	extAfter, _ := store.GetRelay(extRelay.ID)
-	if extAfter.TrafficUsed != 1000 || extAfter.UploadUsed != 500 || extAfter.DownloadUsed != 500 {
-		t.Fatalf("expected bidirectional external relay traffic 1000 (500/500), got %+v", extAfter)
+	poolAfter, _ := store.GetRelayPool(pool.ID)
+	if poolAfter.TrafficUsed != 1000 || poolAfter.UploadUsed != 500 || poolAfter.DownloadUsed != 500 {
+		t.Fatalf("expected bidirectional pool traffic 1000 (500/500), got %+v", poolAfter)
 	}
 	inbAfter, _ := store.GetInbound(allIns[0].ID)
 	if inbAfter.TrafficUsed != 500 {
 		t.Fatalf("expected inbound traffic_used=500, got %d", inbAfter.TrafficUsed)
 	}
 	userAfter, _ := store.GetUser(user.ID)
-	// 500 raw bytes * 2.0 external relay multiplier override = 1000
 	if userAfter.TrafficUsed-userBefore.TrafficUsed != 1000 {
-		t.Fatalf("expected user traffic delta 1000 (2x multiplier), got %d", userAfter.TrafficUsed-userBefore.TrafficUsed)
+		t.Fatalf("expected user traffic delta 1000 (2x pool multiplier), got %d", userAfter.TrafficUsed-userBefore.TrafficUsed)
 	}
 
-	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/relays/%d/reset-traffic", extRelay.ID), tok, nil)
+	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/relay-pools/%d/reset-traffic", pool.ID), tok, nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("reset relay traffic failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("reset relay pool traffic failed: %d %s", resp.StatusCode, string(raw))
 	}
-	var extReset model.Relay
-	_ = json.Unmarshal(raw, &extReset)
-	if extReset.TrafficUsed != 0 || extReset.UploadUsed != 0 || extReset.DownloadUsed != 0 {
-		t.Fatalf("expected external relay traffic reset to 0, got %+v", extReset)
+	var poolReset model.RelayPool
+	_ = json.Unmarshal(raw, &poolReset)
+	if poolReset.TrafficUsed != 0 || poolReset.UploadUsed != 0 || poolReset.DownloadUsed != 0 {
+		t.Fatalf("expected pool traffic reset to 0, got %+v", poolReset)
+	}
+
+	// Partial PUT /api/settings preserves sibling fields across tabs
+	resp, raw = doJSON(http.MethodPut, "/api/settings", tok, map[string]any{
+		"agent_image": "ghcr.io/custom/agent:2.0",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("partial settings update failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var partialSt model.SystemSettings
+	_ = json.Unmarshal(raw, &partialSt)
+	if partialSt.AgentImage != "ghcr.io/custom/agent:2.0" || partialSt.SiteTitle != "Status Portal" || partialSt.HubPublicURL != "https://hub.example.com" {
+		t.Fatalf("expected partial settings update to preserve sibling fields, got %+v", partialSt)
 	}
 }

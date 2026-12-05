@@ -10,6 +10,7 @@ import (
 	"github.com/mihob/mihob/internal/crypto"
 	"github.com/mihob/mihob/internal/model"
 	"github.com/mihob/mihob/internal/protocol"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 type ServerBundle struct {
@@ -49,31 +50,21 @@ func GenerateServerConfig(
 	var relayProxies []any
 
 	if node.Enabled && !node.IsQuotaExceeded() {
-		// Track which inbounds are bound by external relays vs currently active relays so
-		// dedicated relay_only landing listeners are stopped when their external tunnel is cut off.
-		hasExternalRelay := map[int64]bool{}
-		hasActiveRelay := map[int64]bool{}
+		var relayPlan relay.ServerPlan
 		if opts != nil {
-			for i := range opts.AllRelays {
-				rel := &opts.AllRelays[i]
-				if rel.TargetInboundID == nil {
-					continue
-				}
-				tid := *rel.TargetInboundID
-				if rel.IsExternal() {
-					hasExternalRelay[tid] = true
-				}
-				if rel.IsActive(now) {
-					hasActiveRelay[tid] = true
-				}
-			}
+			relayPlan = relay.PlanNodeServer(node, relay.ClusterState{
+				Nodes:    opts.AllNodes,
+				Inbounds: opts.AllInbounds,
+				Pools:    opts.AllRelayPools,
+				Routes:   opts.AllRelayRoutes,
+			}, now)
 		}
 
 		for _, in := range inbounds {
 			if !in.Enabled {
 				continue
 			}
-			if in.Settings.RelayOnly && hasExternalRelay[in.ID] && !hasActiveRelay[in.ID] && (opts == nil || !opts.RelayInboundIDs[in.ID]) {
+			if relayPlan.DisabledInboundIDs[in.ID] && (opts == nil || !opts.RelayInboundIDs[in.ID]) {
 				continue
 			}
 			inboundUsers := make([]model.User, 0, len(activeUsers)+1)
@@ -100,42 +91,28 @@ func GenerateServerConfig(
 			}
 		}
 
-		if opts != nil && len(opts.AllRelays) > 0 {
-			for i := range opts.AllRelays {
-				r := &opts.AllRelays[i]
-				if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
+		for _, t := range relayPlan.Tunnels {
+			proxyName := "DIRECT"
+			if t.ExitNode != nil && t.ExitInbound != nil {
+				if opts == nil || opts.RelayUser == nil {
 					continue
 				}
-				targetAddr, exitNode, exitInbound, ok := ResolveRelayRuntime(r, opts.AllNodes, opts.AllInbounds)
-				if !ok {
+				p := buildClientProxy(relay.ProxyName(t.RouteID), t.ExitNode, t.ExitInbound, opts.RelayUser, certs)
+				if p == nil {
 					continue
 				}
-				proxyName := "DIRECT"
-				if exitNode != nil && exitInbound != nil {
-					if opts.RelayUser == nil {
-						continue
-					}
-					p := buildClientProxy(RelayProxyName(r.ID), exitNode, exitInbound, opts.RelayUser, certs)
-					if p == nil {
-						continue
-					}
-					relayProxies = append(relayProxies, p)
-					proxyName = RelayProxyName(r.ID)
-				}
-				listen := strings.TrimSpace(r.EntryListen)
-				if listen == "" {
-					listen = "0.0.0.0"
-				}
-				listeners = append(listeners, map[string]any{
-					"name":    RelayListenerName(r.ID),
-					"type":    "tunnel",
-					"listen":  listen,
-					"port":    r.EntryPort,
-					"network": model.RelayNetworkSlice(r.Network),
-					"target":  targetAddr,
-					"proxy":   proxyName,
-				})
+				relayProxies = append(relayProxies, p)
+				proxyName = relay.ProxyName(t.RouteID)
 			}
+			listeners = append(listeners, map[string]any{
+				"name":    relay.ListenerName(t.RouteID),
+				"type":    "tunnel",
+				"listen":  t.Listen,
+				"port":    t.Port,
+				"network": t.Network,
+				"target":  t.TargetAddr,
+				"proxy":   proxyName,
+			})
 		}
 	}
 

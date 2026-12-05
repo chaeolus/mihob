@@ -20,7 +20,7 @@ import { formatBytes } from "@/lib/format"
 import { PROTOCOL_LABELS, type Inbound, type Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
-import { RelayFormDialog } from "../relays/RelayFormDialog"
+import { RelayRouteDialog } from "../relays/RelayRouteDialog"
 import { InboundFormView } from "./InboundFormDialog"
 
 export function InboundManagerSheet({
@@ -55,21 +55,21 @@ export function InboundManagerSheet({
     enabled: open && Boolean(node),
   })
 
-  const relaysQuery = useQuery({
-    queryKey: queryKeys.relays,
-    queryFn: api.listRelays,
+  const routesQuery = useQuery({
+    queryKey: queryKeys.relayRoutes,
+    queryFn: api.listRelayRoutes,
     enabled: open && Boolean(node),
   })
 
   const relayCountByInbound = useMemo(() => {
     const counts = new Map<number, number>()
-    for (const rel of relaysQuery.data ?? []) {
-      if (rel.target_inbound_id) {
-        counts.set(rel.target_inbound_id, (counts.get(rel.target_inbound_id) ?? 0) + 1)
+    for (const rt of routesQuery.data ?? []) {
+      if (rt.target_inbound_id) {
+        counts.set(rt.target_inbound_id, (counts.get(rt.target_inbound_id) ?? 0) + 1)
       }
     }
     return counts
-  }, [relaysQuery.data])
+  }, [routesQuery.data])
 
   const toggleMutation = useMutation({
     mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
@@ -93,7 +93,7 @@ export function InboundManagerSheet({
     mutationFn: (id: number) => api.deleteInbound(id),
     onSuccess: () => {
       if (node) qc.invalidateQueries({ queryKey: queryKeys.inbounds(node.id) })
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(t("nodes.inbound.toastDeleted"))
       setDeleting(null)
@@ -457,10 +457,10 @@ export function InboundManagerSheet({
         onConfirm={() => pushMutation.mutate()}
       />
 
-      <RelayFormDialog
+      <RelayRouteDialog
         open={Boolean(relayTarget)}
         onOpenChange={(o) => !o && setRelayTarget(null)}
-        relay={null}
+        route={null}
         presetTarget={relayTarget}
       />
     </>

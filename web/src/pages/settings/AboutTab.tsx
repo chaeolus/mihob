@@ -18,15 +18,13 @@ function SimpleIconSvg({ path, className = "size-4" }: { path: string; className
   )
 }
 
-export function ProjectsTab() {
+export function AboutTab() {
   const { t } = useTranslation()
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="space-y-1">
-        <h2 className="text-base font-semibold text-foreground">
-          {t("settings.projectsCardTitle")}
-        </h2>
+        <h2 className="text-base font-semibold text-foreground">{t("settings.tabs.about")}</h2>
         <p className="text-sm text-muted-foreground">{t("settings.projectsCardDesc")}</p>
       </div>
 

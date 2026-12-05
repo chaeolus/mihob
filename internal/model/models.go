@@ -94,39 +94,109 @@ type Admin struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+type TrafficQuota struct {
+	TrafficLimit       int64      `json:"traffic_limit"`
+	TrafficUsed        int64      `json:"traffic_used"`
+	UploadUsed         int64      `json:"upload_used"`
+	DownloadUsed       int64      `json:"download_used"`
+	TrafficBillingMode string     `json:"traffic_billing_mode"`
+	TrafficMultiplier  float64    `json:"traffic_multiplier"`
+	ResetDay           int        `json:"reset_day"`
+	LastResetAt        *time.Time `json:"last_reset_at"`
+	ExpireAt           *time.Time `json:"expire_at"`
+	BillingCycle       string     `json:"billing_cycle"`
+}
+
+func (q *TrafficQuota) IsQuotaExceeded() bool {
+	return q != nil && q.TrafficLimit > 0 && q.TrafficUsed >= q.TrafficLimit
+}
+
+func (q *TrafficQuota) IsExpired(now time.Time) bool {
+	return q != nil && q.ExpireAt != nil && now.After(*q.ExpireAt)
+}
+
+// ComputeMihomoDelta converts one-leg Mihomo byte counters into host-level traffic stats.
+// Bidirectional mirrors each proxy leg across both client-side and upstream-side sockets (up = down = rawUp+rawDown, total = 2x).
+// Unidirectional records raw counters directly (total = rawUp+rawDown).
+func (q *TrafficQuota) ComputeMihomoDelta(rawUp, rawDown int64) (outUp, outDown, usedDelta int64) {
+	up := max(rawUp, 0)
+	down := max(rawDown, 0)
+	mode := TrafficBillingBidirectional
+	if q != nil {
+		mode = NormalizeTrafficBillingMode(q.TrafficBillingMode)
+	}
+	if mode == TrafficBillingBidirectional {
+		leg := up + down
+		return leg, leg, 2 * leg
+	}
+	return up, down, up + down
+}
+
+// ComputeNICDelta converts host NIC RX/TX byte counters according to the billing mode.
+func (q *TrafficQuota) ComputeNICDelta(nicUp, nicDown int64) (outUp, outDown, usedDelta int64) {
+	up := max(nicUp, 0)
+	down := max(nicDown, 0)
+	mode := TrafficBillingBidirectional
+	if q != nil {
+		mode = NormalizeTrafficBillingMode(q.TrafficBillingMode)
+	}
+	if mode == TrafficBillingBidirectional {
+		return up, down, up + down
+	}
+	return up, down, up
+}
+
+func daysInMonth(year int, month time.Month) int {
+	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+}
+
+func (q *TrafficQuota) ShouldReset(now time.Time, loc *time.Location) bool {
+	if q == nil || q.ResetDay < 1 || q.ResetDay > 31 {
+		return false
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	nowLoc := now.In(loc)
+	effectiveDay := min(q.ResetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
+	if nowLoc.Day() != effectiveDay {
+		return false
+	}
+	if q.LastResetAt != nil {
+		lastLoc := q.LastResetAt.In(loc)
+		if lastLoc.Year() == nowLoc.Year() &&
+			lastLoc.Month() == nowLoc.Month() &&
+			lastLoc.Day() == nowLoc.Day() {
+			return false
+		}
+	}
+	return true
+}
+
 type Node struct {
-	ID                 int64              `json:"id"`
-	Name               string             `json:"name"`
-	Host               string             `json:"host"`
-	Tags               []string           `json:"tags"`
-	Token              string             `json:"token"`
-	Enabled            bool               `json:"enabled"`
-	TrafficLimit       int64              `json:"traffic_limit"`
-	TrafficUsed        int64              `json:"traffic_used"`
-	UploadUsed         int64              `json:"upload_used"`
-	DownloadUsed       int64              `json:"download_used"`
-	TrafficSource      string             `json:"traffic_source"`
-	TrafficBillingMode string             `json:"traffic_billing_mode"`
-	TrafficInterface   string             `json:"traffic_interface"`
-	TrafficMultiplier  float64            `json:"traffic_multiplier"`
-	ResetDay           int                `json:"reset_day"`
-	LastResetAt        *time.Time         `json:"last_reset_at"`
-	ExpireAt           *time.Time         `json:"expire_at"`
-	BillingCycle       string             `json:"billing_cycle"`
-	Remark             string             `json:"remark"`
-	ServerTemplateID   *int64             `json:"server_template_id"`
-	ServerLogLevel     string             `json:"server_log_level"`
-	ServerIPv6         *bool              `json:"server_ipv6"`
-	OutboundConfig     NodeOutboundConfig `json:"outbound_config"`
-	ExtraServerYAML    string             `json:"extra_server_yaml"`
-	MihomoVersion      string             `json:"mihomo_version"`
-	AgentVersion       string             `json:"agent_version"`
-	ConfigHash         string             `json:"config_hash"`
-	ConfigStatus       string             `json:"config_status"`
-	ConfigError        string             `json:"config_error"`
-	LastSeenAt         *time.Time         `json:"last_seen_at"`
-	CreatedAt          time.Time          `json:"created_at"`
-	UpdatedAt          time.Time          `json:"updated_at"`
+	ID      int64    `json:"id"`
+	Name    string   `json:"name"`
+	Host    string   `json:"host"`
+	Tags    []string `json:"tags"`
+	Token   string   `json:"token"`
+	Enabled bool     `json:"enabled"`
+	TrafficQuota
+	TrafficSource    string             `json:"traffic_source"`
+	TrafficInterface string             `json:"traffic_interface"`
+	Remark           string             `json:"remark"`
+	ServerTemplateID *int64             `json:"server_template_id"`
+	ServerLogLevel   string             `json:"server_log_level"`
+	ServerIPv6       *bool              `json:"server_ipv6"`
+	OutboundConfig   NodeOutboundConfig `json:"outbound_config"`
+	ExtraServerYAML  string             `json:"extra_server_yaml"`
+	MihomoVersion    string             `json:"mihomo_version"`
+	AgentVersion     string             `json:"agent_version"`
+	ConfigHash       string             `json:"config_hash"`
+	ConfigStatus     string             `json:"config_status"`
+	ConfigError      string             `json:"config_error"`
+	LastSeenAt       *time.Time         `json:"last_seen_at"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
 
 	// Runtime fields populated from WS manager
 	Online              bool     `json:"online"`
@@ -375,7 +445,7 @@ func (u *User) IsActive(now time.Time) bool {
 }
 
 func (n *Node) IsQuotaExceeded() bool {
-	return n.TrafficLimit > 0 && n.TrafficUsed >= n.TrafficLimit
+	return n != nil && n.TrafficQuota.IsQuotaExceeded()
 }
 
 type Template struct {
@@ -703,68 +773,58 @@ type NotificationLog struct {
 }
 
 const (
-	RelayEntryManaged  = "managed"
-	RelayEntryExternal = "external"
+	RelayRouteModeNode     = "node"
+	RelayRouteModeExternal = "external"
 )
 
-func NormalizeRelayEntryType(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), RelayEntryExternal) {
-		return RelayEntryExternal
+func NormalizeRelayRouteMode(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), RelayRouteModeExternal) {
+		return RelayRouteModeExternal
 	}
-	return RelayEntryManaged
+	return RelayRouteModeNode
 }
 
-type Relay struct {
-	ID                 int64      `json:"id"`
-	Name               string     `json:"name"`
-	Enabled            bool       `json:"enabled"`
-	EntryType          string     `json:"entry_type"`
-	EntryNodeID        *int64     `json:"entry_node_id"`
-	EntryHost          string     `json:"entry_host"`
-	EntryListen        string     `json:"entry_listen"`
-	EntryPort          int        `json:"entry_port"`
-	ShareHost          string     `json:"share_host"`
-	Network            string     `json:"network"` // "tcp,udp" | "tcp" | "udp"
-	TargetInboundID    *int64     `json:"target_inbound_id"`
-	TargetAddr         string     `json:"target_addr"`
-	ExitNodeID         *int64     `json:"exit_node_id"`
-	ExitInboundID      *int64     `json:"exit_inbound_id"`
-	TrafficLimit       int64      `json:"traffic_limit"`
-	TrafficUsed        int64      `json:"traffic_used"`
-	UploadUsed         int64      `json:"upload_used"`
-	DownloadUsed       int64      `json:"download_used"`
-	TrafficBillingMode string     `json:"traffic_billing_mode"`
-	TrafficMultiplier  float64    `json:"traffic_multiplier"`
-	ResetDay           int        `json:"reset_day"`
-	LastResetAt        *time.Time `json:"last_reset_at"`
-	ExpireAt           *time.Time `json:"expire_at"`
-	BillingCycle       string     `json:"billing_cycle"`
-	Remark             string     `json:"remark"`
-	SortOrder          int        `json:"sort_order"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
+// RelayPool represents an external transit resource/quota pool without an Agent.
+type RelayPool struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Enabled     bool   `json:"enabled"`
+	DefaultHost string `json:"default_host"`
+	TrafficQuota
+	Remark    string    `json:"remark"`
+	SortOrder int       `json:"sort_order"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func (r *Relay) IsExternal() bool {
-	return r != nil && NormalizeRelayEntryType(r.EntryType) == RelayEntryExternal
+func (p *RelayPool) IsActive(now time.Time) bool {
+	return p != nil && p.Enabled && !p.IsQuotaExceeded() && !p.IsExpired(now)
 }
 
-func (r *Relay) IsQuotaExceeded() bool {
-	return r != nil && r.IsExternal() && r.TrafficLimit > 0 && r.TrafficUsed >= r.TrafficLimit
+// RelayRoute maps an entry point (managed node listener or external endpoint) to a landing inbound or target address.
+type RelayRoute struct {
+	ID              int64     `json:"id"`
+	Name            string    `json:"name"`
+	Enabled         bool      `json:"enabled"`
+	Mode            string    `json:"mode"` // "node" | "external"
+	PoolID          *int64    `json:"pool_id"`
+	EntryNodeID     *int64    `json:"entry_node_id"`
+	EntryHost       string    `json:"entry_host"`
+	EntryListen     string    `json:"entry_listen"`
+	EntryPort       int       `json:"entry_port"`
+	ShareHost       string    `json:"share_host"`
+	Network         string    `json:"network"` // "tcp,udp" | "tcp" | "udp"
+	TargetInboundID *int64    `json:"target_inbound_id"`
+	TargetAddr      string    `json:"target_addr"`
+	ExitNodeID      *int64    `json:"exit_node_id"`
+	ExitInboundID   *int64    `json:"exit_inbound_id"`
+	SortOrder       int       `json:"sort_order"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-func (r *Relay) IsExpired(now time.Time) bool {
-	return r != nil && r.IsExternal() && r.ExpireAt != nil && now.After(*r.ExpireAt)
-}
-
-func (r *Relay) IsActive(now time.Time) bool {
-	if r == nil || !r.Enabled {
-		return false
-	}
-	if r.IsQuotaExceeded() || r.IsExpired(now) {
-		return false
-	}
-	return true
+func (r *RelayRoute) IsExternal() bool {
+	return r != nil && NormalizeRelayRouteMode(r.Mode) == RelayRouteModeExternal
 }
 
 func NormalizeRelayNetwork(raw string) string {

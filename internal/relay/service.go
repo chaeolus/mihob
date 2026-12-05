@@ -1,0 +1,403 @@
+package relay
+
+import (
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/protocol"
+)
+
+// Store defines the persistence subset required by the relay domain service.
+type Store interface {
+	GetNode(id int64) (*model.Node, error)
+	GetInbound(id int64) (*model.Inbound, error)
+	ListInboundsByNode(nodeID int64) ([]model.Inbound, error)
+	ListAllInbounds() ([]model.Inbound, error)
+	AddInboundTraffic(id, up, down int64) error
+	HasInboundPortConflict(nodeID int64, port int, excludeInboundID int64) (bool, error)
+
+	ListRelayPools() ([]model.RelayPool, error)
+	GetRelayPool(id int64) (*model.RelayPool, error)
+	AddRelayPoolTraffic(id, up, down, usedDelta int64) error
+	ResetRelayPoolTraffic(id int64) error
+
+	ListRelayRoutes() ([]model.RelayRoute, error)
+	HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID int64) (bool, error)
+}
+
+// Service encapsulates relay validation, traffic attribution, and lifecycle scheduling.
+type Service struct {
+	store           Store
+	mu              sync.Mutex
+	knownPoolActive map[int64]bool
+}
+
+func NewService(store Store) *Service {
+	return &Service{
+		store:           store,
+		knownPoolActive: make(map[int64]bool),
+	}
+}
+
+func (s *Service) ValidateAndNormalizePool(p *model.RelayPool) error {
+	if p == nil {
+		return fmt.Errorf("relay pool is required")
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if p.Name == "" {
+		return fmt.Errorf("pool name is required")
+	}
+	p.DefaultHost = strings.TrimSpace(p.DefaultHost)
+	p.TrafficBillingMode = model.NormalizeTrafficBillingMode(p.TrafficBillingMode)
+	if p.TrafficLimit < 0 {
+		p.TrafficLimit = 0
+	}
+	if p.TrafficMultiplier < 0 {
+		p.TrafficMultiplier = 0
+	}
+	if p.ResetDay < 1 || p.ResetDay > 31 {
+		p.ResetDay = 1
+	}
+	p.BillingCycle = strings.TrimSpace(p.BillingCycle)
+	p.Remark = strings.TrimSpace(p.Remark)
+	return nil
+}
+
+func (s *Service) ValidateAndNormalizeRoute(r *model.RelayRoute, excludeID int64) ([]int64, error) {
+	if r == nil {
+		return nil, fmt.Errorf("relay route is required")
+	}
+	r.Name = strings.TrimSpace(r.Name)
+	r.Mode = model.NormalizeRelayRouteMode(r.Mode)
+	r.EntryHost = strings.TrimSpace(r.EntryHost)
+	r.ShareHost = strings.TrimSpace(r.ShareHost)
+	r.EntryListen = strings.TrimSpace(r.EntryListen)
+	if r.EntryListen == "" {
+		r.EntryListen = "0.0.0.0"
+	}
+	r.Network = model.NormalizeRelayNetwork(r.Network)
+
+	if r.EntryPort < 1 || r.EntryPort > 65535 {
+		return nil, fmt.Errorf("entry_port must be between 1 and 65535")
+	}
+
+	if r.IsExternal() {
+		r.EntryNodeID = nil
+		r.TargetAddr = ""
+		r.ExitNodeID = nil
+		r.ExitInboundID = nil
+
+		if r.PoolID != nil && *r.PoolID > 0 {
+			pool, err := s.store.GetRelayPool(*r.PoolID)
+			if err != nil {
+				return nil, fmt.Errorf("relay pool not found")
+			}
+			if r.EntryHost == "" && strings.TrimSpace(pool.DefaultHost) == "" {
+				return nil, fmt.Errorf("entry_host is required when pool has no default_host")
+			}
+		} else {
+			r.PoolID = nil
+			if r.EntryHost == "" {
+				return nil, fmt.Errorf("entry_host is required for external routes")
+			}
+		}
+
+		if r.TargetInboundID == nil || *r.TargetInboundID <= 0 {
+			return nil, fmt.Errorf("target_inbound_id is required for external routes")
+		}
+		inb, err := s.store.GetInbound(*r.TargetInboundID)
+		if err != nil {
+			return nil, fmt.Errorf("target inbound not found")
+		}
+		if IsLoopbackListen(inb.Listen) {
+			return nil, fmt.Errorf("external routes cannot target a loopback-only inbound")
+		}
+		return []int64{inb.NodeID}, nil
+	}
+
+	// Managed node forward mode
+	r.PoolID = nil
+	r.EntryHost = ""
+
+	if r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
+		return nil, fmt.Errorf("entry_node_id is required")
+	}
+	entryNodeID := *r.EntryNodeID
+	if _, err := s.store.GetNode(entryNodeID); err != nil {
+		return nil, fmt.Errorf("entry node not found")
+	}
+
+	if conflict, err := s.store.HasRelayRoutePortConflict(entryNodeID, r.EntryPort, excludeID); err != nil {
+		return nil, err
+	} else if conflict {
+		return nil, fmt.Errorf("entry port %d is already used by another relay route on this node", r.EntryPort)
+	}
+	if conflict, err := s.store.HasInboundPortConflict(entryNodeID, r.EntryPort, 0); err != nil {
+		return nil, err
+	} else if conflict {
+		return nil, fmt.Errorf("entry port %d is already used by an inbound on this node", r.EntryPort)
+	}
+
+	affected := []int64{entryNodeID}
+
+	var targetInbound *model.Inbound
+	if r.TargetInboundID != nil && *r.TargetInboundID > 0 {
+		inb, err := s.store.GetInbound(*r.TargetInboundID)
+		if err != nil {
+			return nil, fmt.Errorf("target inbound not found")
+		}
+		targetInbound = inb
+		r.TargetAddr = ""
+		if targetInbound.NodeID == entryNodeID {
+			return nil, fmt.Errorf("entry node and target node cannot be the same")
+		}
+		if IsLoopbackListen(targetInbound.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != targetInbound.NodeID) {
+			return nil, fmt.Errorf("loopback target inbound requires exit_node_id pointing to the landing node")
+		}
+		affected = append(affected, targetInbound.NodeID)
+	} else {
+		r.TargetInboundID = nil
+		r.TargetAddr = strings.TrimSpace(r.TargetAddr)
+		if r.TargetAddr == "" {
+			return nil, fmt.Errorf("target_inbound_id or target_addr is required")
+		}
+		host, portStr, err := net.SplitHostPort(r.TargetAddr)
+		if err != nil || strings.TrimSpace(host) == "" {
+			return nil, fmt.Errorf("target_addr must be in host:port format")
+		}
+		portNum, err := strconv.Atoi(portStr)
+		if err != nil || portNum < 1 || portNum > 65535 {
+			return nil, fmt.Errorf("target port must be between 1 and 65535")
+		}
+	}
+
+	if r.ExitNodeID != nil && *r.ExitNodeID > 0 {
+		if *r.ExitNodeID == entryNodeID {
+			return nil, fmt.Errorf("exit_node_id cannot equal entry_node_id")
+		}
+		if _, err := s.store.GetNode(*r.ExitNodeID); err != nil {
+			return nil, fmt.Errorf("exit node not found")
+		}
+		affected = append(affected, *r.ExitNodeID)
+
+		exitInbounds, err := s.store.ListInboundsByNode(*r.ExitNodeID)
+		if err != nil {
+			return nil, err
+		}
+		if r.ExitInboundID != nil && *r.ExitInboundID > 0 {
+			exitInb, err := s.store.GetInbound(*r.ExitInboundID)
+			if err != nil || exitInb.NodeID != *r.ExitNodeID {
+				return nil, fmt.Errorf("exit_inbound_id not found on exit node")
+			}
+			if targetInbound != nil && exitInb.ID == targetInbound.ID {
+				return nil, fmt.Errorf("exit_inbound_id cannot be the same as target_inbound_id")
+			}
+		} else {
+			r.ExitInboundID = nil
+			var targetID int64
+			if targetInbound != nil {
+				targetID = targetInbound.ID
+			}
+			if ResolveExitInbound(r, *r.ExitNodeID, targetID, exitInbounds) == nil {
+				return nil, fmt.Errorf("no eligible enabled inbound found on exit node")
+			}
+		}
+	} else {
+		r.ExitNodeID = nil
+		r.ExitInboundID = nil
+	}
+
+	return affected, nil
+}
+
+func (s *Service) AffectedNodesForRoute(r *model.RelayRoute) []int64 {
+	if r == nil {
+		return nil
+	}
+	inbounds, _ := s.store.ListAllInbounds()
+	return AffectedNodesForRoute(r, inbounds)
+}
+
+func (s *Service) AffectedNodesForPool(poolID int64) []int64 {
+	if poolID <= 0 {
+		return nil
+	}
+	routes, _ := s.store.ListRelayRoutes()
+	inbounds, _ := s.store.ListAllInbounds()
+	return AffectedNodesForPool(poolID, routes, inbounds)
+}
+
+// ApplyTraffic records per-inbound traffic deltas on nodeID, credits uniquely bound active
+// relay pools (deduplicating multiple routes belonging to the same pool), and returns:
+//   - multiplierOverrides: inbound name -> pool multiplier override (> 0)
+//   - nodesToSync: nodes that must immediately reload (e.g., dedicated landing listener cutoff)
+func (s *Service) ApplyTraffic(
+	nodeID int64,
+	report *protocol.TrafficReportPayload,
+	inboundByName map[string]*model.Inbound,
+	now time.Time,
+) (multiplierOverrides map[string]float64, nodesToSync []int64) {
+	multiplierOverrides = make(map[string]float64)
+	if s == nil || report == nil || len(inboundByName) == 0 {
+		return multiplierOverrides, nil
+	}
+
+	inboundTraffic := report.Inbounds
+	if len(inboundTraffic) == 0 && len(report.Users) > 0 {
+		byName := make(map[string][2]int64)
+		for _, uDelta := range report.Users {
+			if uDelta.InboundName == "" || uDelta.InboundUser == model.RelayUsername {
+				continue
+			}
+			cur := byName[uDelta.InboundName]
+			cur[0] += uDelta.Upload
+			cur[1] += uDelta.Download
+			byName[uDelta.InboundName] = cur
+		}
+		inboundTraffic = make([]protocol.InboundTrafficDelta, 0, len(byName))
+		for name, v := range byName {
+			inboundTraffic = append(inboundTraffic, protocol.InboundTrafficDelta{
+				InboundName: name,
+				Upload:      v[0],
+				Download:    v[1],
+			})
+		}
+	}
+	if len(inboundTraffic) == 0 {
+		return multiplierOverrides, nil
+	}
+
+	pools, _ := s.store.ListRelayPools()
+	poolByID := make(map[int64]*model.RelayPool, len(pools))
+	for i := range pools {
+		poolByID[pools[i].ID] = &pools[i]
+	}
+
+	// Deduplicate active external pools per target inbound so multi-port/multi-entry routes
+	// inside the same pool attribute traffic cleanly once.
+	routes, _ := s.store.ListRelayRoutes()
+	poolsByInbound := make(map[int64][]*model.RelayPool)
+	seenPoolOnInbound := make(map[int64]map[int64]bool)
+	for i := range routes {
+		r := &routes[i]
+		if !r.Enabled || !r.IsExternal() || r.TargetInboundID == nil || r.PoolID == nil {
+			continue
+		}
+		pool := poolByID[*r.PoolID]
+		if pool == nil || !pool.IsActive(now) {
+			continue
+		}
+		tid := *r.TargetInboundID
+		if seenPoolOnInbound[tid] == nil {
+			seenPoolOnInbound[tid] = make(map[int64]bool)
+		}
+		if !seenPoolOnInbound[tid][pool.ID] {
+			seenPoolOnInbound[tid][pool.ID] = true
+			poolsByInbound[tid] = append(poolsByInbound[tid], pool)
+		}
+	}
+
+	syncSeen := make(map[int64]bool)
+	markSync := func(nid int64) {
+		if nid > 0 && !syncSeen[nid] {
+			syncSeen[nid] = true
+			nodesToSync = append(nodesToSync, nid)
+		}
+	}
+
+	for _, inDelta := range inboundTraffic {
+		if inDelta.InboundName == "" || (inDelta.Upload <= 0 && inDelta.Download <= 0) {
+			continue
+		}
+		inb := inboundByName[inDelta.InboundName]
+		if inb == nil {
+			continue
+		}
+		_ = s.store.AddInboundTraffic(inb.ID, inDelta.Upload, inDelta.Download)
+
+		boundPools := poolsByInbound[inb.ID]
+		if len(boundPools) != 1 {
+			continue
+		}
+		pool := boundPools[0]
+		if pool.TrafficMultiplier > 0 {
+			multiplierOverrides[inDelta.InboundName] = pool.TrafficMultiplier
+		}
+		pUp, pDown, pUsedDelta := pool.ComputeMihomoDelta(inDelta.Upload, inDelta.Download)
+		if pUp > 0 || pDown > 0 || pUsedDelta > 0 {
+			wasExceeded := pool.IsQuotaExceeded()
+			_ = s.store.AddRelayPoolTraffic(pool.ID, pUp, pDown, pUsedDelta)
+			pool.TrafficUsed += pUsedDelta
+			if !wasExceeded && pool.IsQuotaExceeded() {
+				markSync(nodeID)
+				for _, nid := range s.AffectedNodesForPool(pool.ID) {
+					markSync(nid)
+				}
+			}
+		}
+	}
+
+	return multiplierOverrides, nodesToSync
+}
+
+// Tick evaluates relay pool monthly resets and expiration transitions, returning node IDs to resync.
+func (s *Service) Tick(now time.Time, loc *time.Location) []int64 {
+	if s == nil {
+		return nil
+	}
+	pools, err := s.store.ListRelayPools()
+	if err != nil {
+		return nil
+	}
+	routes, _ := s.store.ListRelayRoutes()
+	inbounds, _ := s.store.ListAllInbounds()
+
+	syncSeen := make(map[int64]bool)
+	var nodesToSync []int64
+	markPoolNodes := func(poolID int64) {
+		for _, nid := range AffectedNodesForPool(poolID, routes, inbounds) {
+			if !syncSeen[nid] {
+				syncSeen[nid] = true
+				nodesToSync = append(nodesToSync, nid)
+			}
+		}
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	liveIDs := make(map[int64]bool, len(pools))
+	for i := range pools {
+		p := pools[i]
+		liveIDs[p.ID] = true
+
+		if p.ShouldReset(now, loc) {
+			wasExceeded := p.IsQuotaExceeded()
+			if err := s.store.ResetRelayPoolTraffic(p.ID); err == nil {
+				p.TrafficUsed = 0
+				if wasExceeded {
+					markPoolNodes(p.ID)
+				}
+			}
+		}
+
+		active := p.IsActive(now)
+		if prev, exists := s.knownPoolActive[p.ID]; exists && prev && !active {
+			markPoolNodes(p.ID)
+		}
+		s.knownPoolActive[p.ID] = active
+	}
+
+	for id := range s.knownPoolActive {
+		if !liveIDs[id] {
+			delete(s.knownPoolActive, id)
+		}
+	}
+
+	return nodesToSync
+}

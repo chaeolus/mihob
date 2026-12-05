@@ -514,7 +514,7 @@ export function InboundFormView({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.inbounds(nodeId) })
       qc.invalidateQueries({ queryKey: queryKeys.allInbounds })
-      qc.invalidateQueries({ queryKey: queryKeys.relays })
+      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       qc.invalidateQueries({ queryKey: queryKeys.users })
       toast.success(isEdit ? t("nodes.inbound.toastUpdated") : t("nodes.inbound.toastCreated"))

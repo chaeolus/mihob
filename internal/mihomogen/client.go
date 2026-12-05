@@ -9,6 +9,7 @@ import (
 
 	"github.com/mihob/mihob/internal/crypto"
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 type NodeWithInbounds struct {
@@ -35,16 +36,17 @@ func RenderUserSubscriptionWithEndpoints(
 	templateYAML string,
 	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
 ) (string, error) {
-	return RenderUserSubscriptionFull(user, nodes, nil, nil, certs, templateYAML, resolvedEndpoints)
+	return RenderUserSubscriptionFull(user, nodes, nil, nil, nil, certs, templateYAML, resolvedEndpoints)
 }
 
 // RenderUserSubscriptionFull generates the final Mihomo client YAML for a user,
-// expanding dynamically resolved optimal endpoints and active L4 tunnel relays.
+// expanding dynamically resolved optimal endpoints and active relay routes.
 func RenderUserSubscriptionFull(
 	user *model.User,
 	nodes []NodeWithInbounds,
 	allNodes []model.Node,
-	relays []model.Relay,
+	relayPools []model.RelayPool,
+	relayRoutes []model.RelayRoute,
 	certs map[int64]*model.Certificate,
 	templateYAML string,
 	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
@@ -61,22 +63,11 @@ func RenderUserSubscriptionFull(
 		return base
 	}
 
-	nodeByID := make(map[int64]*model.Node, len(allNodes)+len(nodes))
-	for i := range nodes {
-		nodeByID[nodes[i].Node.ID] = &nodes[i].Node
-	}
-	for i := range allNodes {
-		nodeByID[allNodes[i].ID] = &allNodes[i]
-	}
-
 	now := time.Now().UTC()
-	relaysByTarget := make(map[int64][]model.Relay)
-	for i := range relays {
-		r := relays[i]
-		if !r.IsActive(now) || r.TargetInboundID == nil {
-			continue
-		}
-		relaysByTarget[*r.TargetInboundID] = append(relaysByTarget[*r.TargetInboundID], r)
+	relayState := relay.ClusterState{
+		Nodes:  allNodes,
+		Pools:  relayPools,
+		Routes: relayRoutes,
 	}
 
 	for _, nw := range nodes {
@@ -139,50 +130,11 @@ func RenderUserSubscriptionFull(
 				}
 			}
 
-			for _, r := range relaysByTarget[in.ID] {
-				var entryHostDefault string
-				var entryName string
-				if r.IsExternal() {
-					if IsLoopbackListen(in.Listen) {
-						continue
-					}
-					entryHostDefault = strings.TrimSpace(r.EntryHost)
-					if entryHostDefault == "" || r.EntryPort <= 0 {
-						continue
-					}
-					entryName = entryHostDefault
-				} else {
-					if r.EntryNodeID == nil {
-						continue
-					}
-					entryNode := nodeByID[*r.EntryNodeID]
-					if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
-						continue
-					}
-					if entryNode.ID == nw.Node.ID {
-						continue
-					}
-					if r.ExitNodeID != nil {
-						exitNode := nodeByID[*r.ExitNodeID]
-						if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
-							continue
-						}
-					}
-					if IsLoopbackListen(in.Listen) && (r.ExitNodeID == nil || *r.ExitNodeID != nw.Node.ID) {
-						continue
-					}
-					entryHostDefault = entryNode.Host
-					entryName = entryNode.Name
-				}
-
-				candidate := strings.TrimSpace(r.Name)
-				if candidate == "" {
-					candidate = fmt.Sprintf("%s → %s", entryName, baseName)
-				}
-				finalName := uniqueName(candidate)
+			for _, entry := range relay.PlanClientEntries(&nw.Node, &in, baseName, relayState, now) {
+				finalName := uniqueName(entry.Name)
 
 				// Clear CDN/endpoint overrides and multi-port ranges so landing node TLS/cert
-				// fingerprint and Reality parameters stay intact over the L4 tunnel.
+				// fingerprint and Reality parameters stay intact over the relay path.
 				inClean := in
 				inClean.Settings.ClientServer = ""
 				inClean.Settings.ClientPort = 0
@@ -194,8 +146,8 @@ func RenderUserSubscriptionFull(
 
 				p := buildClientProxy(finalName, &nw.Node, &inClean, user, certs)
 				if p != nil {
-					p["server"] = nonEmpty(strings.TrimSpace(r.ShareHost), entryHostDefault)
-					p["port"] = r.EntryPort
+					p["server"] = entry.Server
+					p["port"] = entry.Port
 					delete(p, "ports")
 					delete(p, "port-range")
 					proxies = append(proxies, p)

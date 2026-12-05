@@ -25,8 +25,10 @@ import type {
   NotificationSchedule,
   PublicSubInfo,
   PublicThemeResponse,
-  Relay,
-  RelayInput,
+  RelayPool,
+  RelayPoolInput,
+  RelayRoute,
+  RelayRouteInput,
   RuleSet,
   ScheduleRunResult,
   SystemSettings,
@@ -121,7 +123,8 @@ export const queryKeys = {
   nodeInstall: (id: number) => ["nodes", id, "install"] as const,
   allInbounds: ["inbounds", "all"] as const,
   inbounds: (nodeId: number) => ["nodes", nodeId, "inbounds"] as const,
-  relays: ["relays"] as const,
+  relayPools: ["relay-pools"] as const,
+  relayRoutes: ["relay-routes"] as const,
   certificates: ["certificates"] as const,
   users: ["users"] as const,
   templates: ["templates"] as const,
@@ -268,32 +271,56 @@ export const api = {
   deleteInbound: (id: number) =>
     request<{ status: string }>(`/api/inbounds/${id}`, { method: "DELETE" }),
 
-  // Relays
-  listRelays: () => request<Relay[]>("/api/relays"),
-  reorderRelays: (ids: number[]) =>
-    request<{ status: string }>("/api/relays/reorder", {
+  // Relay Pools & Routes
+  listRelayPools: () => request<RelayPool[]>("/api/relay-pools"),
+  reorderRelayPools: (ids: number[]) =>
+    request<{ status: string }>("/api/relay-pools/reorder", {
       method: "PUT",
       body: JSON.stringify({ ids }),
     }),
-  createRelay: (body: RelayInput) =>
-    request<Relay>("/api/relays", {
+  createRelayPool: (body: RelayPoolInput) =>
+    request<RelayPool>("/api/relay-pools", {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  updateRelay: (id: number, body: RelayInput) =>
-    request<Relay>(`/api/relays/${id}`, {
+  updateRelayPool: (id: number, body: RelayPoolInput) =>
+    request<RelayPool>(`/api/relay-pools/${id}`, {
       method: "PUT",
       body: JSON.stringify(body),
     }),
-  setRelayEnabled: (id: number, enabled: boolean) =>
-    request<Relay>(`/api/relays/${id}/enabled`, {
+  setRelayPoolEnabled: (id: number, enabled: boolean) =>
+    request<RelayPool>(`/api/relay-pools/${id}/enabled`, {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     }),
-  resetRelayTraffic: (id: number) =>
-    request<Relay>(`/api/relays/${id}/reset-traffic`, { method: "POST" }),
-  deleteRelay: (id: number) =>
-    request<{ status: string }>(`/api/relays/${id}`, { method: "DELETE" }),
+  resetRelayPoolTraffic: (id: number) =>
+    request<RelayPool>(`/api/relay-pools/${id}/reset-traffic`, { method: "POST" }),
+  deleteRelayPool: (id: number) =>
+    request<{ status: string }>(`/api/relay-pools/${id}`, { method: "DELETE" }),
+
+  listRelayRoutes: () => request<RelayRoute[]>("/api/relay-routes"),
+  reorderRelayRoutes: (ids: number[]) =>
+    request<{ status: string }>("/api/relay-routes/reorder", {
+      method: "PUT",
+      body: JSON.stringify({ ids }),
+    }),
+  createRelayRoute: (body: RelayRouteInput) =>
+    request<RelayRoute>("/api/relay-routes", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  updateRelayRoute: (id: number, body: RelayRouteInput) =>
+    request<RelayRoute>(`/api/relay-routes/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  setRelayRouteEnabled: (id: number, enabled: boolean) =>
+    request<RelayRoute>(`/api/relay-routes/${id}/enabled`, {
+      method: "PATCH",
+      body: JSON.stringify({ enabled }),
+    }),
+  deleteRelayRoute: (id: number) =>
+    request<{ status: string }>(`/api/relay-routes/${id}`, { method: "DELETE" }),
   keygen: (
     type:
       | "reality"
@@ -449,7 +476,7 @@ export const api = {
 
   // Settings
   getSettings: () => request<SystemSettings>("/api/settings"),
-  updateSettings: (body: SystemSettings) =>
+  updateSettings: (body: Partial<SystemSettings>) =>
     request<SystemSettings>("/api/settings", { method: "PUT", body: JSON.stringify(body) }),
   getDatabaseStats: () => request<DatabaseStatsResponse>("/api/settings/database/stats"),
   vacuumDatabase: () =>

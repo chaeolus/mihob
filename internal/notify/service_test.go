@@ -97,12 +97,14 @@ func TestBuildScheduledReportModes(t *testing.T) {
 	exp := now.Add(5 * 24 * time.Hour)
 	nodes := []model.Node{
 		{
-			ID:           1,
-			Name:         "Tokyo-01",
-			Online:       true,
-			TrafficLimit: 100 * 1024 * 1024 * 1024,
-			TrafficUsed:  30 * 1024 * 1024 * 1024,
-			ExpireAt:     &exp,
+			ID:     1,
+			Name:   "Tokyo-01",
+			Online: true,
+			TrafficQuota: model.TrafficQuota{
+				TrafficLimit: 100 * 1024 * 1024 * 1024,
+				TrafficUsed:  30 * 1024 * 1024 * 1024,
+				ExpireAt:     &exp,
+			},
 		},
 	}
 
@@ -167,7 +169,7 @@ func TestNodeOfflineDebounceAndTrafficThreshold(t *testing.T) {
 	defer cancel()
 	go svc.Start(ctx)
 
-	node := &model.Node{ID: 1, Name: "JP-01", TrafficLimit: 1000}
+	node := &model.Node{ID: 1, Name: "JP-01", TrafficQuota: model.TrafficQuota{TrafficLimit: 1000}}
 	// First connect should NOT send recovery alert
 	svc.OnNodeConnected(node)
 	// Disconnect triggers offline alert

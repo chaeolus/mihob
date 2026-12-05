@@ -12,6 +12,7 @@ import (
 	"github.com/mihob/mihob/internal/acme"
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/notify"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 const defaultTrafficRetentionDays = 365
@@ -21,22 +22,25 @@ type Scheduler struct {
 	ws            *WSManager
 	acme          *acme.Manager
 	notify        *notify.Service
+	relay         *relay.Service
 	retentionDays func() int
 
-	// Tracks which users / external relays were last known active so expiration triggers one push+kick.
-	knownActive      map[int64]bool
-	knownRelayActive map[int64]bool
+	// Tracks which users were last known active so expiration triggers one push+kick.
+	knownActive map[int64]bool
 }
 
-func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifySvc *notify.Service) *Scheduler {
+func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifySvc *notify.Service, relaySvc *relay.Service) *Scheduler {
+	if relaySvc == nil && store != nil {
+		relaySvc = relay.NewService(store)
+	}
 	return &Scheduler{
-		store:            store,
-		ws:               ws,
-		acme:             acmeMgr,
-		notify:           notifySvc,
-		retentionDays:    trafficRetentionDays,
-		knownActive:      make(map[int64]bool),
-		knownRelayActive: make(map[int64]bool),
+		store:         store,
+		ws:            ws,
+		acme:          acmeMgr,
+		notify:        notifySvc,
+		relay:         relaySvc,
+		retentionDays: trafficRetentionDays,
+		knownActive:   make(map[int64]bool),
 	}
 }
 
@@ -132,7 +136,7 @@ func (s *Scheduler) tickExpirationAndResets() {
 				daysLeft := int(math.Ceil(n.ExpireAt.Sub(now).Hours() / 24))
 				s.notify.NotifyNodeExpiring(&n, daysLeft)
 			}
-			if !shouldResetNodeTraffic(n.ResetDay, n.LastResetAt, now, loc) {
+			if !n.ShouldReset(now, loc) {
 				continue
 			}
 			wasExceeded := n.IsQuotaExceeded()
@@ -145,35 +149,10 @@ func (s *Scheduler) tickExpirationAndResets() {
 		}
 	}
 
-	// 2b. Check monthly reset and expiration for external relays
-	if relays, err := s.store.ListRelays(); err == nil {
-		for i := range relays {
-			rel := relays[i]
-			if !rel.IsExternal() {
-				continue
-			}
-			var targetNodeID int64
-			if rel.TargetInboundID != nil {
-				if inb, iErr := s.store.GetInbound(*rel.TargetInboundID); iErr == nil {
-					targetNodeID = inb.NodeID
-				}
-			}
-			if shouldResetNodeTraffic(rel.ResetDay, rel.LastResetAt, now, loc) {
-				wasExceeded := rel.IsQuotaExceeded()
-				if err := s.store.ResetRelayTraffic(rel.ID); err == nil {
-					log.Printf("[scheduler] monthly reset traffic for external relay #%d (%s)", rel.ID, rel.Name)
-					rel.TrafficUsed = 0
-					if wasExceeded && targetNodeID > 0 {
-						_ = s.ws.PushConfigToNode(targetNodeID)
-					}
-				}
-			}
-			active := rel.IsActive(now)
-			if prev, exists := s.knownRelayActive[rel.ID]; exists && prev && !active && targetNodeID > 0 {
-				log.Printf("[scheduler] external relay #%d (%s) became inactive, syncing landing node #%d", rel.ID, rel.Name, targetNodeID)
-				_ = s.ws.PushConfigToNode(targetNodeID)
-			}
-			s.knownRelayActive[rel.ID] = active
+	// 2b. Check monthly reset and expiration for relay pools
+	if s.relay != nil {
+		for _, nid := range s.relay.Tick(now, loc) {
+			_ = s.ws.PushConfigToNode(nid)
 		}
 	}
 
@@ -192,33 +171,6 @@ func (s *Scheduler) tickExpirationAndResets() {
 		// 4. Scheduled notification reports
 		s.notify.TickSchedules(now, s.ws.EnrichNode)
 	}
-}
-
-func daysInMonth(year int, month time.Month) int {
-	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
-}
-
-func shouldResetNodeTraffic(resetDay int, lastResetAt *time.Time, now time.Time, loc *time.Location) bool {
-	if resetDay < 1 || resetDay > 31 {
-		return false
-	}
-	if loc == nil {
-		loc = time.UTC
-	}
-	nowLoc := now.In(loc)
-	effectiveDay := min(resetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
-	if nowLoc.Day() != effectiveDay {
-		return false
-	}
-	if lastResetAt != nil {
-		lastLoc := lastResetAt.In(loc)
-		if lastLoc.Year() == nowLoc.Year() &&
-			lastLoc.Month() == nowLoc.Month() &&
-			lastLoc.Day() == nowLoc.Day() {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Scheduler) tickACMERenew() {

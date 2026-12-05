@@ -19,6 +19,7 @@ import (
 	"github.com/mihob/mihob/internal/model"
 	"github.com/mihob/mihob/internal/notify"
 	"github.com/mihob/mihob/internal/protocol"
+	"github.com/mihob/mihob/internal/relay"
 	"github.com/mihob/mihob/internal/warp"
 )
 
@@ -64,6 +65,7 @@ func (a *AgentConn) Send(env *protocol.Envelope) error {
 type WSManager struct {
 	store       *db.Store
 	notify      *notify.Service
+	relay       *relay.Service
 	mu          sync.RWMutex
 	conns       map[int64]*AgentConn
 	pendingWARP map[string]chan protocol.WARPRegisterAckPayload
@@ -71,10 +73,14 @@ type WSManager struct {
 	upgrader websocket.Upgrader
 }
 
-func NewWSManager(store *db.Store, notifySvc *notify.Service) *WSManager {
+func NewWSManager(store *db.Store, notifySvc *notify.Service, relaySvc *relay.Service) *WSManager {
+	if relaySvc == nil && store != nil {
+		relaySvc = relay.NewService(store)
+	}
 	return &WSManager{
 		store:       store,
 		notify:      notifySvc,
+		relay:       relaySvc,
 		conns:       make(map[int64]*AgentConn),
 		pendingWARP: make(map[string]chan protocol.WARPRegisterAckPayload),
 		upgrader: websocket.Upgrader{
@@ -377,69 +383,13 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		}
 	}
 
-	// Build active external relay lookup per target inbound
 	now := time.Now().UTC()
-	externalRelaysByInbound := map[int64][]*model.Relay{}
-	if allRelays, err := m.store.ListRelays(); err == nil {
-		for i := range allRelays {
-			r := &allRelays[i]
-			if r.IsExternal() && r.IsActive(now) && r.TargetInboundID != nil {
-				externalRelaysByInbound[*r.TargetInboundID] = append(externalRelaysByInbound[*r.TargetInboundID], r)
-			}
-		}
-	}
-
-	// Aggregate per-inbound traffic (use explicit Inbounds deltas when provided; fallback to summing Users)
-	inboundTraffic := make([]protocol.InboundTrafficDelta, 0, len(report.Inbounds))
-	if len(report.Inbounds) > 0 {
-		inboundTraffic = report.Inbounds
-	} else if len(report.Users) > 0 {
-		byName := map[string][2]int64{}
-		for _, uDelta := range report.Users {
-			if uDelta.InboundName == "" || uDelta.InboundUser == model.RelayUsername {
-				continue
-			}
-			cur := byName[uDelta.InboundName]
-			cur[0] += uDelta.Upload
-			cur[1] += uDelta.Download
-			byName[uDelta.InboundName] = cur
-		}
-		for name, v := range byName {
-			inboundTraffic = append(inboundTraffic, protocol.InboundTrafficDelta{
-				InboundName: name,
-				Upload:      v[0],
-				Download:    v[1],
-			})
-		}
-	}
-
-	// Map inbound name -> effective user multiplier override (from uniquely bound external relay)
-	inboundMultiplierOverride := map[string]float64{}
-	for _, inDelta := range inboundTraffic {
-		if inDelta.InboundName == "" || (inDelta.Upload <= 0 && inDelta.Download <= 0) {
-			continue
-		}
-		inb := inboundByName[inDelta.InboundName]
-		if inb == nil {
-			continue
-		}
-		_ = m.store.AddInboundTraffic(inb.ID, inDelta.Upload, inDelta.Download)
-		extList := externalRelaysByInbound[inb.ID]
-		if len(extList) == 1 {
-			rel := extList[0]
-			if rel.TrafficMultiplier > 0 {
-				inboundMultiplierOverride[inDelta.InboundName] = rel.TrafficMultiplier
-			}
-			relUp, relDown, relUsedDelta := computeExternalRelayTrafficDelta(rel, inDelta.Upload, inDelta.Download)
-			if relUp > 0 || relDown > 0 || relUsedDelta > 0 {
-				wasExceeded := rel.IsQuotaExceeded()
-				_ = m.store.AddRelayTraffic(rel.ID, relUp, relDown, relUsedDelta)
-				rel.TrafficUsed += relUsedDelta
-				if !wasExceeded && rel.IsQuotaExceeded() {
-					log.Printf("[quota] external relay #%d (%s) reached traffic limit, syncing landing node #%d", rel.ID, rel.Name, nodeID)
-					affectedNodes[nodeID] = struct{}{}
-				}
-			}
+	var inboundMultiplierOverride map[string]float64
+	if m.relay != nil {
+		var relayNodesToSync []int64
+		inboundMultiplierOverride, relayNodesToSync = m.relay.ApplyTraffic(nodeID, report, inboundByName, now)
+		for _, nid := range relayNodesToSync {
+			affectedNodes[nid] = struct{}{}
 		}
 	}
 
@@ -518,7 +468,11 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 	if err != nil {
 		return nil, nil, err
 	}
-	allRelays, err := m.store.ListRelays()
+	allPools, err := m.store.ListRelayPools()
+	if err != nil {
+		return nil, nil, err
+	}
+	allRoutes, err := m.store.ListRelayRoutes()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -548,11 +502,12 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 		return defaultServerYAML
 	}
 
-	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allRelays, resolveTmpl)
+	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allPools, allRoutes, resolveTmpl)
 	opts := &mihomogen.ServerGenOptions{
 		AllNodes:        allNodes,
 		AllInbounds:     allInbounds,
-		AllRelays:       allRelays,
+		AllRelayPools:   allPools,
+		AllRelayRoutes:  allRoutes,
 		RelayUser:       relayUser,
 		RelayInboundIDs: graph.RelayInboundIDs,
 	}
@@ -763,38 +718,10 @@ func computeNodeTrafficDelta(node *model.Node, report *protocol.TrafficReportPay
 	if node == nil || report == nil {
 		return 0, 0, 0
 	}
-	src := model.NormalizeTrafficSource(node.TrafficSource)
-	billing := model.NormalizeTrafficBillingMode(node.TrafficBillingMode)
-
-	if src == model.TrafficSourceInterface && report.NicAvailable {
-		up = max(report.NicUpload, 0)
-		down = max(report.NicDownload, 0)
-		if billing == model.TrafficBillingBidirectional {
-			usedDelta = up + down
-		} else {
-			// Single-direction VPS billing typically meters outbound TX
-			usedDelta = up
-		}
-		return up, down, usedDelta
+	if model.NormalizeTrafficSource(node.TrafficSource) == model.TrafficSourceInterface && report.NicAvailable {
+		return node.ComputeNICDelta(report.NicUpload, report.NicDownload)
 	}
-
-	rawUp := max(report.NodeUpload, 0)
-	rawDown := max(report.NodeDownload, 0)
-	if billing == model.TrafficBillingBidirectional {
-		leg := rawUp + rawDown
-		return leg, leg, 2 * leg
-	}
-	return rawUp, rawDown, rawUp + rawDown
-}
-
-func computeExternalRelayTrafficDelta(r *model.Relay, rawUp, rawDown int64) (up, down, usedDelta int64) {
-	up0 := max(rawUp, 0)
-	down0 := max(rawDown, 0)
-	if r != nil && model.NormalizeTrafficBillingMode(r.TrafficBillingMode) == model.TrafficBillingBidirectional {
-		leg := up0 + down0
-		return leg, leg, 2 * leg
-	}
-	return up0, down0, up0 + down0
+	return node.ComputeMihomoDelta(report.NodeUpload, report.NodeDownload)
 }
 
 func (m *WSManager) RegisterWARPOnNode(ctx context.Context, nodeID int64, protocolName, license, jwt string) (*warp.Result, error) {

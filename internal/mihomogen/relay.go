@@ -2,13 +2,13 @@ package mihomogen
 
 import (
 	"fmt"
-	"net"
 	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/relay"
 )
 
 const ProxyTypeMihobNode = "mihob-node"
@@ -18,7 +18,8 @@ const ProxyTypeMihobNode = "mihob-node"
 type ServerGenOptions struct {
 	AllNodes        []model.Node
 	AllInbounds     []model.Inbound
-	AllRelays       []model.Relay
+	AllRelayPools   []model.RelayPool
+	AllRelayRoutes  []model.RelayRoute
 	RelayUser       *model.User
 	RelayInboundIDs map[int64]bool
 }
@@ -287,145 +288,24 @@ func ExpandServerProxyRefs(
 
 // IsLoopbackListen reports whether listen binds strictly to loopback.
 func IsLoopbackListen(listen string) bool {
-	s := strings.TrimSpace(listen)
-	if s == "" {
-		return false
-	}
-	if strings.EqualFold(s, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(strings.Trim(s, "[]"))
-	return ip != nil && ip.IsLoopback()
+	return relay.IsLoopbackListen(listen)
 }
 
 func RelayListenerName(id int64) string {
-	return fmt.Sprintf("_mihob_relay_%d", id)
+	return relay.ListenerName(id)
 }
 
 func RelayProxyName(id int64) string {
-	return fmt.Sprintf("_mihob_tunnel_%d", id)
+	return relay.ProxyName(id)
 }
 
-func findNodeByID(id int64, allNodes []model.Node) *model.Node {
-	for i := range allNodes {
-		if allNodes[i].ID == id {
-			return &allNodes[i]
-		}
-	}
-	return nil
-}
-
-func findInboundByID(id int64, allInbounds []model.Inbound) *model.Inbound {
-	for i := range allInbounds {
-		if allInbounds[i].ID == id {
-			return &allInbounds[i]
-		}
-	}
-	return nil
-}
-
-// ResolveRelayExitInbound picks the enabled inbound on exitNodeID used as the tunnel hop,
-// avoiding targetInboundID when exitNodeID equals the landing node.
-func ResolveRelayExitInbound(r *model.Relay, exitNodeID int64, targetInboundID int64, allInbounds []model.Inbound) *model.Inbound {
-	if r == nil || exitNodeID <= 0 {
-		return nil
-	}
-	if r.ExitInboundID != nil {
-		for i := range allInbounds {
-			in := &allInbounds[i]
-			if in.ID == *r.ExitInboundID && in.NodeID == exitNodeID && in.Enabled {
-				if targetInboundID > 0 && in.ID == targetInboundID {
-					return nil
-				}
-				return in
-			}
-		}
-		return nil
-	}
-	for i := range allInbounds {
-		in := &allInbounds[i]
-		if in.NodeID == exitNodeID && in.Enabled {
-			if targetInboundID > 0 && in.ID == targetInboundID {
-				continue
-			}
-			return in
-		}
-	}
-	return nil
-}
-
-// ResolveRelayRuntime resolves the target host:port and optional exit tunnel hop for a relay rule.
-func ResolveRelayRuntime(r *model.Relay, allNodes []model.Node, allInbounds []model.Inbound) (targetAddr string, exitNode *model.Node, exitInbound *model.Inbound, ok bool) {
-	if r == nil || !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 || r.EntryPort < 1 || r.EntryPort > 65535 {
-		return "", nil, nil, false
-	}
-	entryNodeID := *r.EntryNodeID
-
-	var targetInbound *model.Inbound
-	var targetNode *model.Node
-	var targetInboundID int64
-	if r.TargetInboundID != nil {
-		targetInboundID = *r.TargetInboundID
-		targetInbound = findInboundByID(targetInboundID, allInbounds)
-		if targetInbound == nil || !targetInbound.Enabled {
-			return "", nil, nil, false
-		}
-		targetNode = findNodeByID(targetInbound.NodeID, allNodes)
-		if targetNode == nil || !targetNode.Enabled || targetNode.IsQuotaExceeded() {
-			return "", nil, nil, false
-		}
-		if targetNode.ID == entryNodeID {
-			return "", nil, nil, false
-		}
-	}
-
-	if r.ExitNodeID != nil {
-		if *r.ExitNodeID == entryNodeID {
-			return "", nil, nil, false
-		}
-		exitNode = findNodeByID(*r.ExitNodeID, allNodes)
-		if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() {
-			return "", nil, nil, false
-		}
-		exitInbound = ResolveRelayExitInbound(r, exitNode.ID, targetInboundID, allInbounds)
-		if exitInbound == nil {
-			return "", nil, nil, false
-		}
-	}
-
-	if targetInbound != nil && targetNode != nil {
-		if exitNode != nil && exitNode.ID == targetNode.ID {
-			host := "127.0.0.1"
-			if IsLoopbackListen(targetInbound.Listen) && !strings.EqualFold(strings.TrimSpace(targetInbound.Listen), "localhost") {
-				host = strings.Trim(strings.TrimSpace(targetInbound.Listen), "[]")
-			}
-			targetAddr = net.JoinHostPort(host, strconv.Itoa(targetInbound.Port))
-		} else {
-			if IsLoopbackListen(targetInbound.Listen) {
-				return "", nil, nil, false
-			}
-			host := strings.TrimSpace(targetNode.Host)
-			if host == "" {
-				return "", nil, nil, false
-			}
-			targetAddr = net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(targetInbound.Port))
-		}
-	} else {
-		targetAddr = strings.TrimSpace(r.TargetAddr)
-		if targetAddr == "" {
-			return "", nil, nil, false
-		}
-	}
-
-	return targetAddr, exitNode, exitInbound, true
-}
-
-// BuildClusterRelayGraph inspects all enabled nodes' effective server configs and active L4 relays
+// BuildClusterRelayGraph inspects all enabled nodes' effective server configs and active L4 relay routes
 // to compute which inbounds are targeted as relay destinations and which nodes reference which targets.
 func BuildClusterRelayGraph(
 	allNodes []model.Node,
 	allInbounds []model.Inbound,
-	allRelays []model.Relay,
+	allPools []model.RelayPool,
+	allRoutes []model.RelayRoute,
 	resolveTemplate func(node *model.Node) string,
 ) *ClusterRelayGraph {
 	graph := &ClusterRelayGraph{
@@ -494,30 +374,18 @@ func BuildClusterRelayGraph(
 		}
 	}
 
-	for i := range allRelays {
-		r := &allRelays[i]
-		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
-			continue
-		}
-		entryNode := findNodeByID(*r.EntryNodeID, allNodes)
-		if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
-			continue
-		}
-		var targetInboundID int64
-		if r.TargetInboundID != nil {
-			targetInboundID = *r.TargetInboundID
-			if targetInbound := findInboundByID(targetInboundID, allInbounds); targetInbound != nil {
-				addEdge(entryNode.ID, targetInbound.NodeID)
-			}
-		}
-		if r.ExitNodeID != nil {
-			exitNode := findNodeByID(*r.ExitNodeID, allNodes)
-			if exitNode != nil && exitNode.Enabled && !exitNode.IsQuotaExceeded() {
-				addEdge(entryNode.ID, exitNode.ID)
-				if exitInbound := ResolveRelayExitInbound(r, exitNode.ID, targetInboundID, allInbounds); exitInbound != nil {
-					graph.RelayInboundIDs[exitInbound.ID] = true
-				}
-			}
+	edges := relay.BuildTopologyEdges(relay.ClusterState{
+		Nodes:    allNodes,
+		Inbounds: allInbounds,
+		Pools:    allPools,
+		Routes:   allRoutes,
+	})
+	for inID := range edges.ExitInboundIDs {
+		graph.RelayInboundIDs[inID] = true
+	}
+	for fromNodeID, targets := range edges.TargetsByNode {
+		for _, toNodeID := range targets {
+			addEdge(fromNodeID, toNodeID)
 		}
 	}
 

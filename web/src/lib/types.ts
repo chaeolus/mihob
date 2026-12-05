@@ -299,23 +299,13 @@ export interface Inbound {
 }
 
 export type RelayNetwork = "tcp,udp" | "tcp" | "udp"
-export type RelayEntryType = "managed" | "external"
+export type RelayRouteMode = "node" | "external"
 
-export interface Relay {
+export interface RelayPool {
   id: number
   name: string
   enabled: boolean
-  entry_type: RelayEntryType
-  entry_node_id: number | null
-  entry_host: string
-  entry_listen: string
-  entry_port: number
-  share_host: string
-  network: RelayNetwork
-  target_inbound_id: number | null
-  target_addr: string
-  exit_node_id: number | null
-  exit_inbound_id: number | null
+  default_host: string
   traffic_limit: number
   traffic_used: number
   upload_used: number
@@ -332,10 +322,26 @@ export interface Relay {
   updated_at: string
 }
 
-export interface RelayInput {
+export interface RelayPoolInput {
   name: string
   enabled: boolean
-  entry_type: RelayEntryType
+  default_host: string
+  traffic_limit: number
+  traffic_used?: number
+  traffic_billing_mode: TrafficBillingMode
+  traffic_multiplier: number
+  reset_day: number
+  expire_at: string | null
+  billing_cycle: string
+  remark: string
+}
+
+export interface RelayRoute {
+  id: number
+  name: string
+  enabled: boolean
+  mode: RelayRouteMode
+  pool_id: number | null
   entry_node_id: number | null
   entry_host: string
   entry_listen: string
@@ -346,14 +352,26 @@ export interface RelayInput {
   target_addr: string
   exit_node_id: number | null
   exit_inbound_id: number | null
-  traffic_limit: number
-  traffic_used?: number
-  traffic_billing_mode: TrafficBillingMode
-  traffic_multiplier: number
-  reset_day: number
-  expire_at: string | null
-  billing_cycle: string
-  remark: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RelayRouteInput {
+  name: string
+  enabled: boolean
+  mode: RelayRouteMode
+  pool_id: number | null
+  entry_node_id: number | null
+  entry_host: string
+  entry_listen: string
+  entry_port: number
+  share_host: string
+  network: RelayNetwork
+  target_inbound_id: number | null
+  target_addr: string
+  exit_node_id: number | null
+  exit_inbound_id: number | null
 }
 
 export interface Certificate {
