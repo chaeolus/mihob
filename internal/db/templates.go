@@ -1066,6 +1066,7 @@ func (s *Store) QueryTrafficBreakdown(w TrafficWindow) (*model.TrafficBreakdown,
 		Timezone:    w.TimezoneName,
 		Granularity: granularity,
 		BucketCount: len(w.Buckets),
+		Records:     []model.TrafficBreakdownRecord{},
 		Nodes:       []model.TrafficBreakdownNode{},
 		Users:       []model.TrafficBreakdownUser{},
 		UserNodes:   []model.TrafficBreakdownUserNode{},
@@ -1198,5 +1199,193 @@ func (s *Store) QueryTrafficBreakdown(w TrafficWindow) (*model.TrafficBreakdown,
 		return nil, err
 	}
 	out.Protocols = protos
+
+	// 5. Daily / hourly log records (newest first) with per-bucket node and user breakdowns
+	records, err := s.queryTrafficBreakdownRecords(w)
+	if err != nil {
+		return nil, err
+	}
+	out.Records = records
 	return out, nil
+}
+
+func (s *Store) queryTrafficBreakdownRecords(w TrafficWindow) ([]model.TrafficBreakdownRecord, error) {
+	loc := w.Location
+	if loc == nil {
+		loc = time.UTC
+	}
+	bucketSet := make(map[string]bool, len(w.Buckets))
+	for _, b := range w.Buckets {
+		bucketSet[b] = true
+	}
+
+	type recordAcc struct {
+		bucket string
+		upload int64
+		down   int64
+		nodes  map[int64]*model.TrafficBreakdownRecordItem
+		users  map[int64]*model.TrafficBreakdownRecordItem
+	}
+	byBucket := map[string]*recordAcc{}
+	getAcc := func(bkt string) *recordAcc {
+		acc, ok := byBucket[bkt]
+		if !ok {
+			acc = &recordAcc{
+				bucket: bkt,
+				nodes:  map[int64]*model.TrafficBreakdownRecordItem{},
+				users:  map[int64]*model.TrafficBreakdownRecordItem{},
+			}
+			byBucket[bkt] = acc
+		}
+		return acc
+	}
+
+	nodeConds := []string{"t.node_id > 0"}
+	var nodeArgs []any
+	nodeConds, nodeArgs = appendWindowBucketConds(nodeConds, nodeArgs, "t.bucket", w)
+	nodeRows, err := s.db.Query(
+		`SELECT t.bucket, t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
+		        CASE WHEN n.id IS NULL AND dn.id IS NOT NULL THEN 1 ELSE 0 END AS is_deleted,
+		        t.upload, t.download
+		 FROM traffic_hourly t
+		 LEFT JOIN nodes n ON n.id = t.node_id
+		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
+		 WHERE `+strings.Join(nodeConds, " AND "),
+		nodeArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer nodeRows.Close()
+
+	for nodeRows.Next() {
+		var (
+			utcBkt string
+			nodeID int64
+			name   string
+			del    int
+			up     int64
+			down   int64
+		)
+		if err := nodeRows.Scan(&utcBkt, &nodeID, &name, &del, &up, &down); err != nil {
+			return nil, err
+		}
+		if up <= 0 && down <= 0 {
+			continue
+		}
+		bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
+		if len(bucketSet) > 0 && !bucketSet[bkt] {
+			continue
+		}
+		acc := getAcc(bkt)
+		acc.upload += up
+		acc.down += down
+		item, ok := acc.nodes[nodeID]
+		if !ok {
+			item = &model.TrafficBreakdownRecordItem{
+				ID:      nodeID,
+				Name:    name,
+				Deleted: del == 1,
+			}
+			acc.nodes[nodeID] = item
+		}
+		item.Upload += up
+		item.Download += down
+		item.Total += up + down
+	}
+	if err := nodeRows.Err(); err != nil {
+		return nil, err
+	}
+
+	userConds := []string{"t.user_id > 0"}
+	var userArgs []any
+	userConds, userArgs = appendWindowBucketConds(userConds, userArgs, "t.bucket", w)
+	userRows, err := s.db.Query(
+		`SELECT t.bucket, t.user_id, COALESCE(u.username, '#' || t.user_id),
+		        t.upload, t.download
+		 FROM traffic_user_hourly t
+		 LEFT JOIN users u ON u.id = t.user_id
+		 WHERE `+strings.Join(userConds, " AND "),
+		userArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer userRows.Close()
+
+	for userRows.Next() {
+		var (
+			utcBkt string
+			userID int64
+			name   string
+			up     int64
+			down   int64
+		)
+		if err := userRows.Scan(&utcBkt, &userID, &name, &up, &down); err != nil {
+			return nil, err
+		}
+		if up <= 0 && down <= 0 {
+			continue
+		}
+		bkt := convertUTCBucket(utcBkt, loc, w.ByDay)
+		if len(bucketSet) > 0 && !bucketSet[bkt] {
+			continue
+		}
+		acc := getAcc(bkt)
+		item, ok := acc.users[userID]
+		if !ok {
+			item = &model.TrafficBreakdownRecordItem{
+				ID:   userID,
+				Name: name,
+			}
+			acc.users[userID] = item
+		}
+		item.Upload += up
+		item.Download += down
+		item.Total += up + down
+	}
+	if err := userRows.Err(); err != nil {
+		return nil, err
+	}
+
+	sortItems := func(m map[int64]*model.TrafficBreakdownRecordItem) []model.TrafficBreakdownRecordItem {
+		items := make([]model.TrafficBreakdownRecordItem, 0, len(m))
+		for _, item := range m {
+			items = append(items, *item)
+		}
+		sort.Slice(items, func(i, j int) bool {
+			if items[i].Total != items[j].Total {
+				return items[i].Total > items[j].Total
+			}
+			return items[i].ID < items[j].ID
+		})
+		return items
+	}
+
+	records := make([]model.TrafficBreakdownRecord, 0, len(byBucket))
+	for _, acc := range byBucket {
+		nodes := sortItems(acc.nodes)
+		users := sortItems(acc.users)
+		up, down := acc.upload, acc.down
+		if len(nodes) == 0 && len(users) > 0 {
+			for _, u := range users {
+				up += u.Upload
+				down += u.Download
+			}
+		}
+		records = append(records, model.TrafficBreakdownRecord{
+			Bucket:      acc.bucket,
+			Upload:      up,
+			Download:    down,
+			Total:       up + down,
+			ActiveNodes: len(nodes),
+			ActiveUsers: len(users),
+			Nodes:       nodes,
+			Users:       users,
+		})
+	}
+	sort.Slice(records, func(i, j int) bool {
+		return records[i].Bucket > records[j].Bucket
+	})
+	return records, nil
 }

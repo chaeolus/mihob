@@ -551,6 +551,26 @@ type TrafficBreakdownUserNode struct {
 	Total    int64  `json:"total"`
 }
 
+type TrafficBreakdownRecordItem struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Deleted  bool   `json:"deleted,omitempty"`
+	Upload   int64  `json:"upload"`
+	Download int64  `json:"download"`
+	Total    int64  `json:"total"`
+}
+
+type TrafficBreakdownRecord struct {
+	Bucket      string                       `json:"bucket"`
+	Upload      int64                        `json:"upload"`
+	Download    int64                        `json:"download"`
+	Total       int64                        `json:"total"`
+	ActiveNodes int                          `json:"active_nodes"`
+	ActiveUsers int                          `json:"active_users"`
+	Nodes       []TrafficBreakdownRecordItem `json:"nodes"`
+	Users       []TrafficBreakdownRecordItem `json:"users"`
+}
+
 type TrafficBreakdown struct {
 	Range       string                     `json:"range"`
 	Start       string                     `json:"start,omitempty"`
@@ -559,6 +579,7 @@ type TrafficBreakdown struct {
 	Granularity string                     `json:"granularity"`
 	BucketCount int                        `json:"bucket_count"`
 	Summary     TrafficBreakdownSummary    `json:"summary"`
+	Records     []TrafficBreakdownRecord   `json:"records"`
 	Nodes       []TrafficBreakdownNode     `json:"nodes"`
 	Users       []TrafficBreakdownUser     `json:"users"`
 	UserNodes   []TrafficBreakdownUserNode `json:"user_nodes"`

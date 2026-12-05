@@ -316,7 +316,7 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("dashboard breakdown failed: %d %s", resp.StatusCode, string(raw))
 	}
-	if !strings.Contains(string(raw), `"user_nodes"`) || !strings.Contains(string(raw), `"summary"`) {
+	if !strings.Contains(string(raw), `"user_nodes"`) || !strings.Contains(string(raw), `"summary"`) || !strings.Contains(string(raw), `"records"`) {
 		t.Fatalf("dashboard breakdown missing expected fields: %s", string(raw))
 	}
 

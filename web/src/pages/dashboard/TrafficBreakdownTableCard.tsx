@@ -5,14 +5,21 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  CalendarDays,
   ChevronDown,
   ChevronRight,
   Download,
   Search,
-  TableProperties,
+  Server,
+  Users,
   X,
 } from "lucide-react"
-import { TablePagination, TrafficProgress } from "@/components/common/CommonUI"
+import {
+  EmptyState,
+  ErrorState,
+  TablePagination,
+  TrafficProgress,
+} from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -29,6 +36,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -36,802 +44,888 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
-import { PROTOCOL_LABELS, type DashboardRangeParams, type Protocol } from "@/lib/types"
+import type {
+  DashboardRangeParams,
+  TrafficBreakdownNode,
+  TrafficBreakdownRecord,
+  TrafficBreakdownRecordItem,
+  TrafficBreakdownUser,
+} from "@/lib/types"
 import { cn } from "@/lib/utils"
 
-type BreakdownTab = "nodes" | "users" | "user_nodes" | "protocols"
-type SortField = "total" | "download" | "upload" | "name"
+type BreakdownTab = "records" | "nodes" | "users"
+type SortField = "bucket" | "total" | "upload" | "download" | "count"
 type SortDir = "asc" | "desc"
 
-function csvEscape(v: string | number): string {
-  const s = String(v)
+function csvEscape(val: string | number): string {
+  const s = String(val)
   if (s.includes(",") || s.includes('"') || s.includes("\n")) {
     return `"${s.replace(/"/g, '""')}"`
   }
   return s
 }
 
-function downloadCSV(filename: string, headers: string[], rows: (string | number)[][]) {
+function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
   const lines = [headers.map(csvEscape).join(","), ...rows.map((r) => r.map(csvEscape).join(","))]
   const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" })
   const url = URL.createObjectURL(blob)
   const a = document.createElement("a")
   a.href = url
   a.download = filename
-  document.body.appendChild(a)
   a.click()
-  document.body.removeChild(a)
   URL.revokeObjectURL(url)
 }
 
-function SortIcon({
+function SortableHeader({
+  label,
   field,
   activeField,
   dir,
+  onToggle,
+  align = "right",
 }: {
+  label: string
   field: SortField
   activeField: SortField
   dir: SortDir
+  onToggle: (field: SortField) => void
+  align?: "left" | "right"
 }) {
-  if (field !== activeField) return <ArrowUpDown className="ml-1 size-3 opacity-45" />
-  return dir === "asc" ? (
-    <ArrowUp className="ml-1 size-3 text-primary" />
-  ) : (
-    <ArrowDown className="ml-1 size-3 text-primary" />
+  const isActive = activeField === field
+  return (
+    <TableHead className={cn(align === "right" ? "text-right" : "text-left")}>
+      <button
+        type="button"
+        onClick={() => onToggle(field)}
+        className={cn(
+          "inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
+          isActive && "text-foreground"
+        )}
+      >
+        <span>{label}</span>
+        {isActive ? (
+          dir === "desc" ? (
+            <ArrowDown className="size-3" />
+          ) : (
+            <ArrowUp className="size-3" />
+          )
+        ) : (
+          <ArrowUpDown className="size-3 opacity-45" />
+        )}
+      </button>
+    </TableHead>
   )
+}
+
+interface FilteredRecordRow {
+  bucket: string
+  upload: number
+  download: number
+  total: number
+  activeNodes: number
+  activeUsers: number
+  nodes: TrafficBreakdownRecordItem[]
+  users: TrafficBreakdownRecordItem[]
 }
 
 export function TrafficBreakdownTableCard({ rangeParams }: { rangeParams: DashboardRangeParams }) {
   const { t } = useTranslation()
-  const [tab, setTab] = useState<BreakdownTab>("nodes")
+  const [tab, setTab] = useState<BreakdownTab>("records")
   const [search, setSearch] = useState("")
-  const [filterUserId, setFilterUserId] = useState("all")
-  const [filterNodeId, setFilterNodeId] = useState("all")
-  const [sortField, setSortField] = useState<SortField>("total")
+  const [nodeFilter, setNodeFilter] = useState<string>("all")
+  const [userFilter, setUserFilter] = useState<string>("all")
+  const [sortField, setSortField] = useState<SortField>("bucket")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
-  const [expandedIds, setExpandedIds] = useState<Set<number>>(() => new Set())
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
+  const [expandedBuckets, setExpandedBuckets] = useState<Record<string, boolean>>({})
+
+  const rangeKey = `${rangeParams.range}:${rangeParams.start ?? ""}:${rangeParams.end ?? ""}`
+  const [prevRangeKey, setPrevRangeKey] = useState(rangeKey)
+  if (rangeKey !== prevRangeKey) {
+    setPrevRangeKey(rangeKey)
+    setPage(1)
+    setExpandedBuckets({})
+  }
 
   const query = useQuery({
     queryKey: queryKeys.dashboardTrafficBreakdown(
       rangeParams.range,
-      rangeParams.range === "custom" ? (rangeParams.start ?? "") : "",
-      rangeParams.range === "custom" ? (rangeParams.end ?? "") : ""
+      rangeParams.start ?? "",
+      rangeParams.end ?? ""
     ),
     queryFn: () => api.dashboardTrafficBreakdown(rangeParams),
-    refetchInterval: 15_000,
-    placeholderData: (prev) => prev,
+    refetchInterval: 30_000,
   })
 
   const data = query.data
-  const nodes = data?.nodes ?? []
-  const users = data?.users ?? []
-  const userNodes = data?.user_nodes ?? []
-  const protocols = data?.protocols ?? []
+  const bucketCount = Math.max(1, data?.bucket_count ?? 1)
+  const avgLabel =
+    data?.granularity === "day"
+      ? t("dashboard.breakdown.perDayAvg")
+      : t("dashboard.breakdown.perHourAvg")
 
-  const userNodesByNode = useMemo(() => {
-    const m = new Map<number, typeof userNodes>()
-    for (const item of userNodes) {
-      const list = m.get(item.node_id) ?? []
-      list.push(item)
-      m.set(item.node_id, list)
+  const handleTabChange = (next: string) => {
+    const nextTab = (next as BreakdownTab) || "records"
+    setTab(nextTab)
+    setSearch("")
+    setPage(1)
+    if (nextTab === "records") {
+      setSortField("bucket")
+      setSortDir("desc")
+    } else {
+      setSortField("total")
+      setSortDir("desc")
     }
-    return m
-  }, [userNodes])
+  }
 
-  const userNodesByUser = useMemo(() => {
-    const m = new Map<number, typeof userNodes>()
-    for (const item of userNodes) {
-      const list = m.get(item.user_id) ?? []
-      list.push(item)
-      m.set(item.user_id, list)
-    }
-    return m
-  }, [userNodes])
-
-  const handleSort = (field: SortField) => {
+  const toggleSort = (field: SortField) => {
     if (sortField === field) {
-      setSortDir((d) => (d === "desc" ? "asc" : "desc"))
+      setSortDir((prev) => (prev === "desc" ? "asc" : "desc"))
     } else {
       setSortField(field)
-      setSortDir(field === "name" ? "asc" : "desc")
+      setSortDir("desc")
     }
-    setPage(1)
   }
 
-  const toggleExpand = (id: number) => {
-    setExpandedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
-      return next
-    })
+  const toggleExpanded = (bucket: string) => {
+    setExpandedBuckets((prev) => ({ ...prev, [bucket]: !prev[bucket] }))
   }
 
-  const q = search.trim().toLowerCase()
+  const nodeOptions = useMemo(() => {
+    const items = data?.nodes ?? []
+    return items.map((n) => ({
+      value: String(n.node_id),
+      label: n.deleted ? `${n.node_name} (${t("dashboard.breakdown.deletedBadge")})` : n.node_name,
+    }))
+  }, [data?.nodes, t])
 
-  const sortedNodes = useMemo(() => {
-    const list = nodes.filter((n) => !q || n.node_name.toLowerCase().includes(q))
-    const sumTotal = nodes.reduce((acc, n) => acc + n.total, 0)
-    return list
-      .map((n) => ({ ...n, share: sumTotal > 0 ? (n.total / sumTotal) * 100 : 0 }))
-      .sort((a, b) => {
-        const cmp =
-          sortField === "name"
-            ? a.node_name.localeCompare(b.node_name)
-            : a[sortField] - b[sortField]
-        return sortDir === "asc" ? cmp : -cmp
-      })
-  }, [nodes, q, sortField, sortDir])
+  const userOptions = useMemo(() => {
+    const items = data?.users ?? []
+    return items.map((u) => ({
+      value: String(u.user_id),
+      label: u.username,
+    }))
+  }, [data?.users])
 
-  const sortedUsers = useMemo(() => {
-    const list = users.filter((u) => !q || u.username.toLowerCase().includes(q))
-    const sumTotal = users.reduce((acc, u) => acc + u.total, 0)
-    return list
-      .map((u) => ({ ...u, share: sumTotal > 0 ? (u.total / sumTotal) * 100 : 0 }))
-      .sort((a, b) => {
-        const cmp =
-          sortField === "name" ? a.username.localeCompare(b.username) : a[sortField] - b[sortField]
-        return sortDir === "asc" ? cmp : -cmp
-      })
-  }, [users, q, sortField, sortDir])
+  const filteredRecords = useMemo<FilteredRecordRow[]>(() => {
+    const raw: TrafficBreakdownRecord[] = data?.records ?? []
+    const nid = nodeFilter !== "all" ? Number(nodeFilter) : 0
+    const uid = userFilter !== "all" ? Number(userFilter) : 0
 
-  const sortedUserNodes = useMemo(() => {
-    const list = userNodes.filter((item) => {
-      if (filterUserId !== "all" && String(item.user_id) !== filterUserId) return false
-      if (filterNodeId !== "all" && String(item.node_id) !== filterNodeId) return false
-      if (!q) return true
-      return item.username.toLowerCase().includes(q) || item.node_name.toLowerCase().includes(q)
+    const mapped: FilteredRecordRow[] = []
+    for (const rec of raw) {
+      if (nid > 0) {
+        const match = rec.nodes.find((n) => n.id === nid)
+        if (!match || match.total <= 0) continue
+        mapped.push({
+          bucket: rec.bucket,
+          upload: match.upload,
+          download: match.download,
+          total: match.total,
+          activeNodes: 1,
+          activeUsers: rec.active_users,
+          nodes: [match],
+          users: rec.users,
+        })
+      } else if (uid > 0) {
+        const match = rec.users.find((u) => u.id === uid)
+        if (!match || match.total <= 0) continue
+        mapped.push({
+          bucket: rec.bucket,
+          upload: match.upload,
+          download: match.download,
+          total: match.total,
+          activeNodes: rec.active_nodes,
+          activeUsers: 1,
+          nodes: rec.nodes,
+          users: [match],
+        })
+      } else {
+        mapped.push({
+          bucket: rec.bucket,
+          upload: rec.upload,
+          download: rec.download,
+          total: rec.total,
+          activeNodes: rec.active_nodes,
+          activeUsers: rec.active_users,
+          nodes: rec.nodes,
+          users: rec.users,
+        })
+      }
+    }
+
+    const factor = sortDir === "desc" ? -1 : 1
+    mapped.sort((a, b) => {
+      if (sortField === "bucket") {
+        return a.bucket === b.bucket ? 0 : (a.bucket > b.bucket ? 1 : -1) * factor
+      }
+      if (sortField === "upload") return (a.upload - b.upload) * factor
+      if (sortField === "download") return (a.download - b.download) * factor
+      if (sortField === "count")
+        return (a.activeNodes + a.activeUsers - (b.activeNodes + b.activeUsers)) * factor
+      return (a.total - b.total) * factor
     })
-    const sumTotal = userNodes.reduce((acc, item) => acc + item.total, 0)
-    return list
-      .map((item) => ({ ...item, share: sumTotal > 0 ? (item.total / sumTotal) * 100 : 0 }))
-      .sort((a, b) => {
-        const cmp =
-          sortField === "name"
-            ? `${a.username} · ${a.node_name}`.localeCompare(`${b.username} · ${b.node_name}`)
-            : a[sortField] - b[sortField]
-        return sortDir === "asc" ? cmp : -cmp
-      })
-  }, [userNodes, filterUserId, filterNodeId, q, sortField, sortDir])
+    return mapped
+  }, [data?.records, nodeFilter, userFilter, sortField, sortDir])
 
-  const sortedProtocols = useMemo(() => {
-    const sumTotal = protocols.reduce((acc, p) => acc + p.total, 0)
-    return protocols
-      .map((p) => ({
-        ...p,
-        label: PROTOCOL_LABELS[p.protocol as Protocol] ?? p.protocol,
-        share: sumTotal > 0 ? (p.total / sumTotal) * 100 : 0,
-      }))
-      .filter(
-        (p) => !q || p.label.toLowerCase().includes(q) || p.protocol.toLowerCase().includes(q)
-      )
-      .sort((a, b) => {
-        const cmp =
-          sortField === "name" ? a.label.localeCompare(b.label) : a[sortField] - b[sortField]
-        return sortDir === "asc" ? cmp : -cmp
-      })
-  }, [protocols, q, sortField, sortDir])
+  const filteredNodes = useMemo<TrafficBreakdownNode[]>(() => {
+    const q = search.trim().toLowerCase()
+    const items = (data?.nodes ?? []).filter((n) => !q || n.node_name.toLowerCase().includes(q))
+    const factor = sortDir === "desc" ? -1 : 1
+    return [...items].sort((a, b) => {
+      if (sortField === "upload") return (a.upload - b.upload) * factor
+      if (sortField === "download") return (a.download - b.download) * factor
+      if (sortField === "count") return (a.active_users - b.active_users) * factor
+      return (a.total - b.total) * factor
+    })
+  }, [data?.nodes, search, sortField, sortDir])
 
-  const activeTotalCount =
-    tab === "nodes"
-      ? sortedNodes.length
-      : tab === "users"
-        ? sortedUsers.length
-        : tab === "user_nodes"
-          ? sortedUserNodes.length
-          : sortedProtocols.length
+  const filteredUsers = useMemo<TrafficBreakdownUser[]>(() => {
+    const q = search.trim().toLowerCase()
+    const items = (data?.users ?? []).filter((u) => !q || u.username.toLowerCase().includes(q))
+    const factor = sortDir === "desc" ? -1 : 1
+    return [...items].sort((a, b) => {
+      if (sortField === "upload") return (a.upload - b.upload) * factor
+      if (sortField === "download") return (a.download - b.download) * factor
+      if (sortField === "count") return (a.active_nodes - b.active_nodes) * factor
+      return (a.total - b.total) * factor
+    })
+  }, [data?.users, search, sortField, sortDir])
 
-  const totalPages = Math.max(1, Math.ceil(activeTotalCount / pageSize))
+  const activeRowsCount =
+    tab === "records"
+      ? filteredRecords.length
+      : tab === "nodes"
+        ? filteredNodes.length
+        : filteredUsers.length
+
+  const totalPages = Math.max(1, Math.ceil(activeRowsCount / pageSize))
   const safePage = Math.min(page, totalPages)
   const sliceStart = (safePage - 1) * pageSize
-  const sliceEnd = safePage * pageSize
+  const sliceEnd = sliceStart + pageSize
 
-  const pagedNodes = sortedNodes.slice(sliceStart, sliceEnd)
-  const pagedUsers = sortedUsers.slice(sliceStart, sliceEnd)
-  const pagedUserNodes = sortedUserNodes.slice(sliceStart, sliceEnd)
-  const pagedProtocols = sortedProtocols.slice(sliceStart, sliceEnd)
+  const pagedRecords = filteredRecords.slice(sliceStart, sliceEnd)
+  const pagedNodes = filteredNodes.slice(sliceStart, sliceEnd)
+  const pagedUsers = filteredUsers.slice(sliceStart, sliceEnd)
 
-  const activeTotals = useMemo(() => {
+  const subtotal = useMemo(() => {
     const list =
-      tab === "nodes"
-        ? sortedNodes
-        : tab === "users"
-          ? sortedUsers
-          : tab === "user_nodes"
-            ? sortedUserNodes
-            : sortedProtocols
-    return list.reduce(
-      (acc, item) => {
-        acc.upload += item.upload
-        acc.download += item.download
-        acc.total += item.total
-        return acc
-      },
-      { upload: 0, download: 0, total: 0 }
-    )
-  }, [tab, sortedNodes, sortedUsers, sortedUserNodes, sortedProtocols])
+      tab === "records" ? filteredRecords : tab === "nodes" ? filteredNodes : filteredUsers
+    let upload = 0
+    let download = 0
+    let total = 0
+    for (const row of list) {
+      upload += row.upload
+      download += row.download
+      total += row.total
+    }
+    return { upload, download, total, count: list.length }
+  }, [tab, filteredRecords, filteredNodes, filteredUsers])
 
-  const handleExportCSV = () => {
-    const rangeTag =
-      rangeParams.range === "custom" && rangeParams.start && rangeParams.end
-        ? `${rangeParams.start}_${rangeParams.end}`
-        : rangeParams.range
-    if (tab === "nodes") {
-      downloadCSV(
-        `mihob-nodes-${rangeTag}.csv`,
+  const clusterTotal = Math.max(1, data?.summary?.total ?? subtotal.total)
+
+  const handleExport = () => {
+    const tag =
+      rangeParams.range === "custom" ? `${rangeParams.start}_${rangeParams.end}` : rangeParams.range
+    if (tab === "records") {
+      downloadCsv(
+        `traffic-records-${tag}.csv`,
         [
-          t("dashboard.breakdown.colNode"),
-          t("dashboard.upload"),
-          t("dashboard.download"),
-          t("dashboard.total"),
-          t("dashboard.breakdown.colShare"),
+          t("dashboard.breakdown.colTime"),
+          t("dashboard.breakdown.colUpload"),
+          t("dashboard.breakdown.colDownload"),
+          t("dashboard.breakdown.colTotal"),
+          t("dashboard.breakdown.colActiveNodes"),
           t("dashboard.breakdown.colActiveUsers"),
         ],
-        sortedNodes.map((n) => [
-          n.node_name,
-          n.upload,
-          n.download,
-          n.total,
-          `${n.share.toFixed(1)}%`,
-          n.active_users,
+        filteredRecords.map((r) => [
+          r.bucket,
+          r.upload,
+          r.download,
+          r.total,
+          r.activeNodes,
+          r.activeUsers,
         ])
       )
-    } else if (tab === "users") {
-      downloadCSV(
-        `mihob-users-${rangeTag}.csv`,
-        [
-          t("dashboard.breakdown.colUser"),
-          t("dashboard.upload"),
-          t("dashboard.download"),
-          t("dashboard.total"),
-          t("dashboard.breakdown.colShare"),
-          t("dashboard.breakdown.colActiveNodes"),
-        ],
-        sortedUsers.map((u) => [
-          u.username,
-          u.upload,
-          u.download,
-          u.total,
-          `${u.share.toFixed(1)}%`,
-          u.active_nodes,
-        ])
-      )
-    } else if (tab === "user_nodes") {
-      downloadCSV(
-        `mihob-user-nodes-${rangeTag}.csv`,
-        [
-          t("dashboard.breakdown.colUser"),
-          t("dashboard.breakdown.colNode"),
-          t("dashboard.upload"),
-          t("dashboard.download"),
-          t("dashboard.total"),
-          t("dashboard.breakdown.colShare"),
-        ],
-        sortedUserNodes.map((item) => [
-          item.username,
-          item.node_name,
-          item.upload,
-          item.download,
-          item.total,
-          `${item.share.toFixed(1)}%`,
-        ])
-      )
-    } else {
-      downloadCSV(
-        `mihob-protocols-${rangeTag}.csv`,
-        [
-          t("dashboard.breakdown.colProtocol"),
-          t("dashboard.upload"),
-          t("dashboard.download"),
-          t("dashboard.total"),
-          t("dashboard.breakdown.colShare"),
-        ],
-        sortedProtocols.map((p) => [
-          p.label,
-          p.upload,
-          p.download,
-          p.total,
-          `${p.share.toFixed(1)}%`,
-        ])
-      )
+      return
     }
+    if (tab === "nodes") {
+      downloadCsv(
+        `traffic-nodes-${tag}.csv`,
+        [
+          t("dashboard.breakdown.colNode"),
+          t("dashboard.breakdown.colUpload"),
+          t("dashboard.breakdown.colDownload"),
+          t("dashboard.breakdown.colTotal"),
+          t("dashboard.breakdown.colActiveUsers"),
+        ],
+        filteredNodes.map((n) => [n.node_name, n.upload, n.download, n.total, n.active_users])
+      )
+      return
+    }
+    downloadCsv(
+      `traffic-users-${tag}.csv`,
+      [
+        t("dashboard.breakdown.colUser"),
+        t("dashboard.breakdown.colUpload"),
+        t("dashboard.breakdown.colDownload"),
+        t("dashboard.breakdown.colTotal"),
+        t("dashboard.breakdown.colActiveNodes"),
+      ],
+      filteredUsers.map((u) => [u.username, u.upload, u.download, u.total, u.active_nodes])
+    )
   }
 
-  const bucketCount = data?.bucket_count ?? 0
-  const bucketUnit =
-    data?.granularity === "hour"
-      ? t("dashboard.breakdown.perHourAvg")
-      : t("dashboard.breakdown.perDayAvg")
-
-  const sortButton = (field: SortField, label: string, alignRight = true) => (
-    <button
-      type="button"
-      onClick={() => handleSort(field)}
-      className={cn(
-        "inline-flex items-center font-medium text-muted-foreground transition-colors hover:text-foreground",
-        alignRight && "ml-auto"
-      )}
-    >
-      <span>{label}</span>
-      <SortIcon field={field} activeField={sortField} dir={sortDir} />
-    </button>
-  )
-
   return (
-    <Card className="gap-0 overflow-hidden py-0">
-      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 px-5 py-4">
-        <div className="min-w-0 space-y-0.5">
-          <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
-            <TableProperties className="size-3.5 text-muted-foreground" />
-            {t("dashboard.breakdown.title")}
-          </CardTitle>
-          <CardDescription className="text-xs">{t("dashboard.breakdown.desc")}</CardDescription>
-        </div>
+    <Card className="gap-3 py-4">
+      <CardHeader className="px-5 pb-0">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0">
+            <CardTitle className="flex items-center gap-1.5 text-sm font-semibold">
+              <CalendarDays className="size-3.5 text-muted-foreground" />
+              {t("dashboard.breakdown.title")}
+            </CardTitle>
+            <CardDescription className="text-xs">{t("dashboard.breakdown.desc")}</CardDescription>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {data && (
-            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
-              <Badge variant="outline" className="px-2 py-0.5 font-normal">
-                {t("dashboard.upload")}: {formatBytes(data.summary.upload)}
-              </Badge>
-              <Badge variant="outline" className="px-2 py-0.5 font-normal">
-                {t("dashboard.download")}: {formatBytes(data.summary.download)}
-              </Badge>
-              <Badge variant="secondary" className="px-2 py-0.5 font-medium">
-                {t("dashboard.total")}: {formatBytes(data.summary.total)}
-              </Badge>
-            </div>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            className="h-7 gap-1.5 text-xs"
-            disabled={activeTotalCount === 0}
-            onClick={handleExportCSV}
-          >
-            <Download className="size-3.5" />
-            {t("dashboard.breakdown.exportCsv")}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Tabs value={tab} onValueChange={handleTabChange}>
+              <TabsList size="sm">
+                <TabsTrigger value="records">{t("dashboard.breakdown.tabRecords")}</TabsTrigger>
+                <TabsTrigger value="nodes">{t("dashboard.breakdown.tabNodes")}</TabsTrigger>
+                <TabsTrigger value="users">{t("dashboard.breakdown.tabUsers")}</TabsTrigger>
+              </TabsList>
+            </Tabs>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 gap-1.5 px-2.5 text-xs"
+              onClick={handleExport}
+              disabled={activeRowsCount === 0}
+            >
+              <Download className="size-3.5" />
+              {t("dashboard.breakdown.exportCsv")}
+            </Button>
+          </div>
         </div>
       </CardHeader>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-y border-border/60 bg-muted/20 px-5 py-2">
-        <Tabs
-          value={tab}
-          onValueChange={(v) => {
-            setTab((v as BreakdownTab) || "nodes")
-            setExpandedIds(new Set())
-            setPage(1)
-          }}
-        >
-          <TabsList size="sm">
-            {(
-              [
-                { key: "nodes", label: t("dashboard.breakdown.tabNodes"), count: nodes.length },
-                { key: "users", label: t("dashboard.breakdown.tabUsers"), count: users.length },
-                {
-                  key: "user_nodes",
-                  label: t("dashboard.breakdown.tabUserNodes"),
-                  count: userNodes.length,
-                },
-                {
-                  key: "protocols",
-                  label: t("dashboard.breakdown.tabProtocols"),
-                  count: protocols.length,
-                },
-              ] as const
-            ).map((item) => (
-              <TabsTrigger key={item.key} value={item.key} className="gap-1.5">
-                <span>{item.label}</span>
-                <span className="font-mono text-[11px] opacity-70 tabular-nums">{item.count}</span>
-              </TabsTrigger>
-            ))}
-          </TabsList>
-        </Tabs>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {tab === "user_nodes" && (
-            <>
+      <CardContent className="space-y-3 px-5">
+        {/* Toolbar filters */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {tab === "records" ? (
+            <div className="flex flex-wrap items-center gap-2">
               <Select
-                value={filterUserId}
+                value={nodeFilter}
                 onValueChange={(v) => {
-                  setFilterUserId(v || "all")
+                  const next = v ?? "all"
+                  setNodeFilter(next)
+                  if (next !== "all") setUserFilter("all")
                   setPage(1)
                 }}
               >
-                <SelectTrigger className="h-7 w-36 bg-background text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">{t("dashboard.breakdown.allUsers")}</SelectItem>
-                  {users.map((u) => (
-                    <SelectItem key={u.user_id} value={String(u.user_id)}>
-                      {u.username}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <Select
-                value={filterNodeId}
-                onValueChange={(v) => {
-                  setFilterNodeId(v || "all")
-                  setPage(1)
-                }}
-              >
-                <SelectTrigger className="h-7 w-36 bg-background text-xs">
+                <SelectTrigger className="h-8 w-44 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">{t("dashboard.breakdown.allNodes")}</SelectItem>
-                  {nodes.map((n) => (
-                    <SelectItem key={n.node_id} value={String(n.node_id)}>
-                      {n.node_name}
+                  {nodeOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
-            </>
-          )}
 
-          <div className="relative w-48 sm:w-56">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value)
-                setPage(1)
-              }}
-              placeholder={t("dashboard.breakdown.searchPlaceholder")}
-              className="h-7 bg-background pr-7 pl-8 text-xs"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch("")
+              <Select
+                value={userFilter}
+                onValueChange={(v) => {
+                  const next = v ?? "all"
+                  setUserFilter(next)
+                  if (next !== "all") setNodeFilter("all")
                   setPage(1)
                 }}
-                aria-label={t("common.clearSearch")}
-                className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
               >
-                <X className="size-3" />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+                <SelectTrigger className="h-8 w-44 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">{t("dashboard.breakdown.allUsers")}</SelectItem>
+                  {userOptions.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : (
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value)
+                  setPage(1)
+                }}
+                placeholder={t("dashboard.breakdown.searchPlaceholder")}
+                className="h-8 pl-8 pr-7 text-xs"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("")
+                    setPage(1)
+                  }}
+                  aria-label={t("common.clearSearch")}
+                  className="absolute top-1/2 right-2 -translate-y-1/2 rounded-sm p-0.5 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
-      <CardContent className="p-0">
-        {query.isLoading && !data ? (
-          <div className="space-y-2 p-5">
+          {data?.summary && (
+            <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground tabular-nums">
+              <span>
+                {t("dashboard.metricUpload")}:{" "}
+                <strong className="font-medium text-foreground">
+                  {formatBytes(data.summary.upload)}
+                </strong>
+              </span>
+              <span>
+                {t("dashboard.metricDownload")}:{" "}
+                <strong className="font-medium text-foreground">
+                  {formatBytes(data.summary.download)}
+                </strong>
+              </span>
+              <span>
+                {t("dashboard.metricTotal")}:{" "}
+                <strong className="font-medium text-foreground">
+                  {formatBytes(data.summary.total)}
+                </strong>
+              </span>
+            </div>
+          )}
+        </div>
+
+        {query.isError ? (
+          <ErrorState message={query.error.message} onRetry={() => query.refetch()} />
+        ) : query.isLoading ? (
+          <div className="space-y-2">
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
             <Skeleton className="h-10 w-full" />
           </div>
-        ) : activeTotalCount === 0 ? (
-          <div className="py-10 text-center text-xs text-muted-foreground">
-            {t("dashboard.breakdown.empty")}
-          </div>
+        ) : activeRowsCount === 0 ? (
+          <EmptyState
+            className="py-8"
+            icon={<CalendarDays className="size-4" />}
+            title={t("dashboard.breakdown.empty")}
+            description=""
+          />
         ) : (
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  {(tab === "nodes" || tab === "users") && <TableHead className="w-8 px-2" />}
-                  <TableHead>
-                    {sortButton(
-                      "name",
-                      tab === "nodes"
-                        ? t("dashboard.breakdown.colNode")
-                        : tab === "users"
-                          ? t("dashboard.breakdown.colUser")
-                          : tab === "user_nodes"
-                            ? t("dashboard.breakdown.colPair")
-                            : t("dashboard.breakdown.colProtocol"),
-                      false
-                    )}
-                  </TableHead>
-                  <TableHead className="text-right">
-                    {sortButton("upload", t("dashboard.upload"))}
-                  </TableHead>
-                  <TableHead className="text-right">
-                    {sortButton("download", t("dashboard.download"))}
-                  </TableHead>
-                  <TableHead className="text-right">
-                    {sortButton("total", t("dashboard.total"))}
-                  </TableHead>
-                  <TableHead className="w-36">{t("dashboard.breakdown.colShare")}</TableHead>
-                  {tab === "nodes" && (
-                    <>
-                      <TableHead className="text-right">{bucketUnit}</TableHead>
-                      <TableHead className="text-right">
-                        {t("dashboard.breakdown.colActiveUsers")}
+          <>
+            <div className="overflow-x-auto rounded-lg border border-border">
+              <Table>
+                <TableHeader>
+                  {tab === "records" ? (
+                    <TableRow className="bg-muted/35 hover:bg-muted/35">
+                      <TableHead className="w-8 px-2" />
+                      <SortableHeader
+                        align="left"
+                        label={t("dashboard.breakdown.colTime")}
+                        field="bucket"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colUpload")}
+                        field="upload"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colDownload")}
+                        field="download"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colTotal")}
+                        field="total"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colBreakdown")}
+                        field="count"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                    </TableRow>
+                  ) : tab === "nodes" ? (
+                    <TableRow className="bg-muted/35 hover:bg-muted/35">
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        {t("dashboard.breakdown.colNode")}
                       </TableHead>
-                    </>
-                  )}
-                  {tab === "users" && (
-                    <>
-                      <TableHead className="text-right">
-                        {t("dashboard.breakdown.colActiveNodes")}
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colUpload")}
+                        field="upload"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colDownload")}
+                        field="download"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colTotal")}
+                        field="total"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        {avgLabel}
                       </TableHead>
-                      <TableHead className="w-44">{t("dashboard.breakdown.colQuota")}</TableHead>
-                    </>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        {t("dashboard.breakdown.colShare")}
+                      </TableHead>
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colActiveUsers")}
+                        field="count"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                    </TableRow>
+                  ) : (
+                    <TableRow className="bg-muted/35 hover:bg-muted/35">
+                      <TableHead className="text-xs font-medium text-muted-foreground">
+                        {t("dashboard.breakdown.colUser")}
+                      </TableHead>
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colUpload")}
+                        field="upload"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colDownload")}
+                        field="download"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colTotal")}
+                        field="total"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        {avgLabel}
+                      </TableHead>
+                      <TableHead className="text-right text-xs font-medium text-muted-foreground">
+                        {t("dashboard.breakdown.colShare")}
+                      </TableHead>
+                      <SortableHeader
+                        label={t("dashboard.breakdown.colActiveNodes")}
+                        field="count"
+                        activeField={sortField}
+                        dir={sortDir}
+                        onToggle={toggleSort}
+                      />
+                      <TableHead className="min-w-36 text-xs font-medium text-muted-foreground">
+                        {t("dashboard.breakdown.colQuota")}
+                      </TableHead>
+                    </TableRow>
                   )}
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {tab === "nodes" &&
-                  pagedNodes.map((n) => {
-                    const expanded = expandedIds.has(n.node_id)
-                    const details = userNodesByNode.get(n.node_id) ?? []
-                    return (
-                      <Fragment key={n.node_id}>
-                        <TableRow
-                          className={cn(details.length > 0 && "cursor-pointer")}
-                          onClick={() => details.length > 0 && toggleExpand(n.node_id)}
-                        >
-                          <TableCell className="w-8 px-2 text-muted-foreground">
-                            {details.length > 0 &&
-                              (expanded ? (
-                                <ChevronDown className="size-3.5" />
-                              ) : (
-                                <ChevronRight className="size-3.5" />
-                              ))}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2">
+                </TableHeader>
+
+                <TableBody>
+                  {tab === "records" &&
+                    pagedRecords.map((rec) => {
+                      const isExpanded = Boolean(expandedBuckets[rec.bucket])
+                      return (
+                        <Fragment key={rec.bucket}>
+                          <TableRow
+                            className="cursor-pointer transition-colors hover:bg-muted/40"
+                            onClick={() => toggleExpanded(rec.bucket)}
+                          >
+                            <TableCell className="w-8 px-2">
+                              <button
+                                type="button"
+                                aria-label={rec.bucket}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  toggleExpanded(rec.bucket)
+                                }}
+                                className="inline-flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="size-3.5" />
+                                ) : (
+                                  <ChevronRight className="size-3.5" />
+                                )}
+                              </button>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs font-medium tabular-nums">
+                              {rec.bucket}
+                            </TableCell>
+                            <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                              {formatBytes(rec.upload)}
+                            </TableCell>
+                            <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                              {formatBytes(rec.download)}
+                            </TableCell>
+                            <TableCell className="text-right text-xs font-semibold tabular-nums">
+                              {formatBytes(rec.total)}
+                            </TableCell>
+                            <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                              {t("dashboard.breakdown.activeCount", {
+                                nodes: rec.activeNodes,
+                                users: rec.activeUsers,
+                              })}
+                            </TableCell>
+                          </TableRow>
+
+                          {isExpanded && (
+                            <TableRow className="bg-muted/20 hover:bg-muted/20">
+                              <TableCell colSpan={6} className="px-4 py-3">
+                                <div className="grid gap-4 md:grid-cols-2">
+                                  <RecordDetailList
+                                    title={t("dashboard.breakdown.nodesSection")}
+                                    icon={<Server className="size-3.5 text-muted-foreground" />}
+                                    items={rec.nodes}
+                                    parentTotal={rec.total}
+                                    emptyLabel={t("dashboard.breakdown.noDetail")}
+                                    deletedLabel={t("dashboard.breakdown.deletedBadge")}
+                                  />
+                                  <RecordDetailList
+                                    title={t("dashboard.breakdown.usersSection")}
+                                    icon={<Users className="size-3.5 text-muted-foreground" />}
+                                    items={rec.users}
+                                    parentTotal={rec.total}
+                                    emptyLabel={t("dashboard.breakdown.noDetail")}
+                                    deletedLabel={t("dashboard.breakdown.deletedBadge")}
+                                  />
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+
+                  {tab === "nodes" &&
+                    pagedNodes.map((n) => {
+                      const pct = Math.round((n.total / clusterTotal) * 1000) / 10
+                      return (
+                        <TableRow key={n.node_id}>
+                          <TableCell className="text-xs font-medium">
+                            <div className="flex items-center gap-1.5">
                               <span
                                 className={cn(
                                   "size-2 shrink-0 rounded-full",
                                   n.deleted
-                                    ? "bg-muted-foreground/30"
+                                    ? "bg-muted-foreground/40"
                                     : n.online
                                       ? "bg-success"
-                                      : "bg-muted-foreground/50"
+                                      : "bg-muted-foreground/60"
                                 )}
                               />
-                              <span className="font-medium text-foreground">{n.node_name}</span>
+                              <span className="truncate">{n.node_name}</span>
                               {n.deleted && (
-                                <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
+                                <Badge variant="outline" className="px-1 py-0 text-[10px]">
                                   {t("dashboard.breakdown.deletedBadge")}
                                 </Badge>
                               )}
                             </div>
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {formatBytes(n.upload)}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {formatBytes(n.download)}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
+                          <TableCell className="text-right text-xs font-semibold tabular-nums">
                             {formatBytes(n.total)}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2 text-xs tabular-nums">
-                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                                <div
-                                  className="h-full rounded-full bg-primary/80"
-                                  style={{ width: `${Math.min(100, Math.max(2, n.share))}%` }}
-                                />
-                              </div>
-                              <span className="w-11 text-right text-muted-foreground">
-                                {n.share.toFixed(1)}%
-                              </span>
-                            </div>
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                            {formatBytes(Math.round(n.total / bucketCount))}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                            {bucketCount > 0 ? formatBytes(Math.round(n.total / bucketCount)) : "-"}
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                            {pct}%
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {n.active_users}
                           </TableCell>
                         </TableRow>
-                        {expanded && details.length > 0 && (
-                          <TableRow className="bg-muted/25 hover:bg-muted/25">
-                            <TableCell colSpan={8} className="px-8 py-2.5">
-                              <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                                {details.map((d) => (
-                                  <div
-                                    key={`${d.node_id}-${d.user_id}`}
-                                    className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background px-2.5 py-1 text-xs tabular-nums"
-                                  >
-                                    <span className="truncate font-medium">{d.username}</span>
-                                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                                      {formatBytes(d.total)} (↑{formatBytes(d.upload)} · ↓
-                                      {formatBytes(d.download)})
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </Fragment>
-                    )
-                  })}
+                      )
+                    })}
 
-                {tab === "users" &&
-                  pagedUsers.map((u) => {
-                    const expanded = expandedIds.has(u.user_id)
-                    const details = userNodesByUser.get(u.user_id) ?? []
-                    return (
-                      <Fragment key={u.user_id}>
-                        <TableRow
-                          className={cn(details.length > 0 && "cursor-pointer")}
-                          onClick={() => details.length > 0 && toggleExpand(u.user_id)}
-                        >
-                          <TableCell className="w-8 px-2 text-muted-foreground">
-                            {details.length > 0 &&
-                              (expanded ? (
-                                <ChevronDown className="size-3.5" />
-                              ) : (
-                                <ChevronRight className="size-3.5" />
-                              ))}
-                          </TableCell>
-                          <TableCell className="font-medium text-foreground">
-                            {u.username}
-                          </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                  {tab === "users" &&
+                    pagedUsers.map((u) => {
+                      const pct = Math.round((u.total / clusterTotal) * 1000) / 10
+                      return (
+                        <TableRow key={u.user_id}>
+                          <TableCell className="text-xs font-medium">{u.username}</TableCell>
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {formatBytes(u.upload)}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {formatBytes(u.download)}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
+                          <TableCell className="text-right text-xs font-semibold tabular-nums">
                             {formatBytes(u.total)}
                           </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-2 text-xs tabular-nums">
-                              <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                                <div
-                                  className="h-full rounded-full bg-primary/80"
-                                  style={{ width: `${Math.min(100, Math.max(2, u.share))}%` }}
-                                />
-                              </div>
-                              <span className="w-11 text-right text-muted-foreground">
-                                {u.share.toFixed(1)}%
-                              </span>
-                            </div>
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                            {formatBytes(Math.round(u.total / bucketCount))}
                           </TableCell>
-                          <TableCell className="text-right font-mono text-xs tabular-nums">
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
+                            {pct}%
+                          </TableCell>
+                          <TableCell className="text-right text-xs text-muted-foreground tabular-nums">
                             {u.active_nodes}
                           </TableCell>
                           <TableCell>
                             <TrafficProgress used={u.traffic_used} limit={u.traffic_limit} />
                           </TableCell>
                         </TableRow>
-                        {expanded && details.length > 0 && (
-                          <TableRow className="bg-muted/25 hover:bg-muted/25">
-                            <TableCell colSpan={8} className="px-8 py-2.5">
-                              <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-                                {details.map((d) => (
-                                  <div
-                                    key={`${d.user_id}-${d.node_id}`}
-                                    className="flex items-center justify-between gap-2 rounded border border-border/60 bg-background px-2.5 py-1 text-xs tabular-nums"
-                                  >
-                                    <span className="truncate font-medium">{d.node_name}</span>
-                                    <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
-                                      {formatBytes(d.total)} (↑{formatBytes(d.upload)} · ↓
-                                      {formatBytes(d.download)})
-                                    </span>
-                                  </div>
-                                ))}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )}
-                      </Fragment>
-                    )
-                  })}
+                      )
+                    })}
+                </TableBody>
 
-                {tab === "user_nodes" &&
-                  pagedUserNodes.map((item) => (
-                    <TableRow key={`${item.user_id}-${item.node_id}`}>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-medium text-foreground">{item.username}</span>
-                          <span className="text-muted-foreground">·</span>
-                          <span className="text-foreground">{item.node_name}</span>
-                          {item.deleted && (
-                            <Badge variant="outline" className="px-1.5 py-0 text-[10px]">
-                              {t("dashboard.breakdown.deletedBadge")}
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatBytes(item.upload)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatBytes(item.download)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
-                        {formatBytes(item.total)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2 text-xs tabular-nums">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary/80"
-                              style={{ width: `${Math.min(100, Math.max(2, item.share))}%` }}
-                            />
-                          </div>
-                          <span className="w-11 text-right text-muted-foreground">
-                            {item.share.toFixed(1)}%
-                          </span>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                <TableFooter>
+                  <TableRow className="bg-muted/30 text-xs font-medium">
+                    {tab === "records" ? (
+                      <>
+                        <TableCell colSpan={2}>
+                          {t("dashboard.breakdown.subtotalRow", { count: subtotal.count })}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.upload)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.download)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.total)}
+                        </TableCell>
+                        <TableCell />
+                      </>
+                    ) : (
+                      <>
+                        <TableCell>
+                          {t("dashboard.breakdown.subtotalRow", { count: subtotal.count })}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.upload)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.download)}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
+                          {formatBytes(subtotal.total)}
+                        </TableCell>
+                        <TableCell colSpan={tab === "users" ? 4 : 3} />
+                      </>
+                    )}
+                  </TableRow>
+                </TableFooter>
+              </Table>
+            </div>
 
-                {tab === "protocols" &&
-                  pagedProtocols.map((p) => (
-                    <TableRow key={p.protocol}>
-                      <TableCell className="font-medium text-foreground">{p.label}</TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatBytes(p.upload)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs tabular-nums">
-                        {formatBytes(p.download)}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs font-medium tabular-nums">
-                        {formatBytes(p.total)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2 text-xs tabular-nums">
-                          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-                            <div
-                              className="h-full rounded-full bg-primary/80"
-                              style={{ width: `${Math.min(100, Math.max(2, p.share))}%` }}
-                            />
-                          </div>
-                          <span className="w-11 text-right text-muted-foreground">
-                            {p.share.toFixed(1)}%
-                          </span>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-
-                {/* Subtotal Row */}
-                <TableRow className="bg-muted/30 font-medium hover:bg-muted/30">
-                  {(tab === "nodes" || tab === "users") && <TableCell />}
-                  <TableCell className="text-xs text-muted-foreground">
-                    {t("dashboard.breakdown.subtotalRow", { count: activeTotalCount })}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatBytes(activeTotals.upload)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatBytes(activeTotals.download)}
-                  </TableCell>
-                  <TableCell className="text-right font-mono text-xs tabular-nums">
-                    {formatBytes(activeTotals.total)}
-                  </TableCell>
-                  <TableCell
-                    colSpan={tab === "nodes" || tab === "users" ? 3 : 1}
-                    className="text-right text-[11px] text-muted-foreground"
-                  >
-                    100%
-                  </TableCell>
-                </TableRow>
-              </TableBody>
-            </Table>
-          </div>
+            <TablePagination
+              total={activeRowsCount}
+              page={safePage}
+              pageSize={pageSize}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize)
+                setPage(1)
+              }}
+            />
+          </>
         )}
-
-        <TablePagination
-          page={safePage}
-          pageSize={pageSize}
-          total={activeTotalCount}
-          onPageChange={setPage}
-          onPageSizeChange={setPageSize}
-        />
       </CardContent>
     </Card>
+  )
+}
+
+function RecordDetailList({
+  title,
+  icon,
+  items,
+  parentTotal,
+  emptyLabel,
+  deletedLabel,
+}: {
+  title: string
+  icon: React.ReactNode
+  items: TrafficBreakdownRecordItem[]
+  parentTotal: number
+  emptyLabel: string
+  deletedLabel: string
+}) {
+  const denom = Math.max(1, parentTotal)
+  return (
+    <div className="space-y-2 rounded-md border border-border bg-card p-3">
+      <div className="flex items-center justify-between text-xs font-medium text-foreground">
+        <span className="flex items-center gap-1.5">
+          {icon}
+          {title}
+        </span>
+        <span className="text-[11px] text-muted-foreground tabular-nums">{items.length}</span>
+      </div>
+      {items.length === 0 ? (
+        <p className="py-2 text-xs text-muted-foreground">{emptyLabel}</p>
+      ) : (
+        <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+          {items.map((item) => {
+            const pct = Math.min(100, Math.round((item.total / denom) * 1000) / 10)
+            return (
+              <div
+                key={item.id}
+                className="flex items-center justify-between gap-2 text-xs tabular-nums"
+              >
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate font-medium text-foreground">{item.name}</span>
+                  {item.deleted && (
+                    <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                      {deletedLabel}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-muted-foreground">
+                  <span className="hidden sm:inline">
+                    ↑{formatBytes(item.upload)} · ↓{formatBytes(item.download)}
+                  </span>
+                  <span className="font-medium text-foreground">{formatBytes(item.total)}</span>
+                  <span className="w-11 text-right text-[11px]">({pct}%)</span>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
   )
 }

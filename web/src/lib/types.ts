@@ -548,6 +548,26 @@ export interface TrafficBreakdownUserNode {
   total: number
 }
 
+export interface TrafficBreakdownRecordItem {
+  id: number
+  name: string
+  deleted?: boolean
+  upload: number
+  download: number
+  total: number
+}
+
+export interface TrafficBreakdownRecord {
+  bucket: string
+  upload: number
+  download: number
+  total: number
+  active_nodes: number
+  active_users: number
+  nodes: TrafficBreakdownRecordItem[]
+  users: TrafficBreakdownRecordItem[]
+}
+
 export interface TrafficBreakdown {
   range: DashboardRange
   start?: string
@@ -556,6 +576,7 @@ export interface TrafficBreakdown {
   granularity: "hour" | "day"
   bucket_count: number
   summary: TrafficBreakdownSummary
+  records: TrafficBreakdownRecord[]
   nodes: TrafficBreakdownNode[]
   users: TrafficBreakdownUser[]
   user_nodes: TrafficBreakdownUserNode[]

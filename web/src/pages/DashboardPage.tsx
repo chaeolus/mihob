@@ -290,14 +290,6 @@ export function DashboardPage() {
                 if (range === "custom") setRange("24h")
               }}
             />
-            {data?.timezone && (
-              <Badge
-                variant="outline"
-                className="hidden h-7 px-2 font-mono text-[11px] font-normal text-muted-foreground sm:inline-flex"
-              >
-                {data.timezone}
-              </Badge>
-            )}
             <Button size="sm" render={<Link to="/nodes" />} nativeButton={false}>
               {t("dashboard.manageNodes")}
             </Button>
