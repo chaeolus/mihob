@@ -210,23 +210,239 @@ func (s *Server) handleDeleteRelayPool(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
+// --- Relay Providers ---
+
+type relayProviderUpsertRequest struct {
+	Name           string `json:"name"`
+	Enabled        *bool  `json:"enabled"`
+	SourceType     string `json:"source_type"`
+	SubURL         string `json:"sub_url"`
+	UserAgent      string `json:"user_agent"`
+	UpdateInterval *int   `json:"update_interval"`
+	RawYAML        string `json:"raw_yaml"`
+	Remark         string `json:"remark"`
+}
+
+func (s *Server) handleListRelayProviders(w http.ResponseWriter, r *http.Request) {
+	providers, err := s.store.ListRelayProviders()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, providers)
+}
+
+func (s *Server) handleReorderRelayProviders(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if err := s.store.ReorderRelayProviders(req.IDs); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleCreateRelayProvider(w http.ResponseWriter, r *http.Request) {
+	var req relayProviderUpsertRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	enabled := true
+	if req.Enabled != nil {
+		enabled = *req.Enabled
+	}
+	sourceType := model.NormalizeRelayProviderSource(req.SourceType)
+	updateInterval := 12
+	if req.UpdateInterval != nil {
+		updateInterval = *req.UpdateInterval
+	} else if sourceType == model.RelayProviderSourceYAML {
+		updateInterval = 0
+	}
+
+	provider := &model.RelayProvider{
+		Name:           req.Name,
+		Enabled:        enabled,
+		SourceType:     sourceType,
+		SubURL:         req.SubURL,
+		UserAgent:      req.UserAgent,
+		UpdateInterval: updateInterval,
+		RawYAML:        req.RawYAML,
+		Remark:         req.Remark,
+	}
+	if err := s.relay.ValidateAndNormalizeProvider(provider); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.CreateRelayProvider(provider); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if provider.SourceType == model.RelayProviderSourceSubscription {
+		if synced, syncErr := s.relay.SyncProvider(r.Context(), provider.ID); synced != nil {
+			provider = synced
+		} else if syncErr == nil {
+			if reloaded, err := s.store.GetRelayProvider(provider.ID); err == nil {
+				provider = reloaded
+			}
+		}
+	}
+	writeJSON(w, http.StatusCreated, provider)
+}
+
+func (s *Server) handleUpdateRelayProvider(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay provider id")
+		return
+	}
+	existing, err := s.store.GetRelayProvider(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "relay provider not found")
+		return
+	}
+
+	var req relayProviderUpsertRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+
+	prevSource := existing.SourceType
+	prevSubURL := existing.SubURL
+	prevUA := existing.UserAgent
+
+	existing.Name = req.Name
+	if req.Enabled != nil {
+		existing.Enabled = *req.Enabled
+	}
+	if strings.TrimSpace(req.SourceType) != "" {
+		existing.SourceType = model.NormalizeRelayProviderSource(req.SourceType)
+	}
+	existing.SubURL = req.SubURL
+	existing.UserAgent = req.UserAgent
+	if req.UpdateInterval != nil {
+		existing.UpdateInterval = *req.UpdateInterval
+	}
+	existing.RawYAML = req.RawYAML
+	existing.Remark = req.Remark
+
+	if err := s.relay.ValidateAndNormalizeProvider(existing); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.store.UpdateRelayProvider(existing); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	shouldSync := existing.SourceType == model.RelayProviderSourceSubscription &&
+		(prevSource != existing.SourceType || prevSubURL != existing.SubURL || prevUA != existing.UserAgent || existing.LastSyncAt == nil)
+	if shouldSync {
+		if synced, _ := s.relay.SyncProvider(r.Context(), existing.ID); synced != nil {
+			existing = synced
+		}
+	}
+
+	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(existing.ID))
+	writeJSON(w, http.StatusOK, existing)
+}
+
+func (s *Server) handleSetRelayProviderEnabled(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay provider id")
+		return
+	}
+	var req struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := decodeJSON(r, &req); err != nil || req.Enabled == nil {
+		writeError(w, http.StatusBadRequest, "invalid request body: enabled is required")
+		return
+	}
+	existing, err := s.store.GetRelayProvider(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "relay provider not found")
+		return
+	}
+	if err := s.store.SetRelayProviderEnabled(id, *req.Enabled); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	existing.Enabled = *req.Enabled
+	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(id))
+	writeJSON(w, http.StatusOK, existing)
+}
+
+func (s *Server) handleSyncRelayProvider(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay provider id")
+		return
+	}
+	if _, err := s.store.GetRelayProvider(id); err != nil {
+		writeError(w, http.StatusNotFound, "relay provider not found")
+		return
+	}
+	synced, syncErr := s.relay.SyncProvider(r.Context(), id)
+	if syncErr != nil {
+		writeError(w, http.StatusBadGateway, syncErr.Error())
+		return
+	}
+	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(id))
+	writeJSON(w, http.StatusOK, synced)
+}
+
+func (s *Server) handleDeleteRelayProvider(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay provider id")
+		return
+	}
+	if _, err := s.store.GetRelayProvider(id); err != nil {
+		writeError(w, http.StatusNotFound, "relay provider not found")
+		return
+	}
+	affected := s.relay.AffectedNodesForProvider(id)
+	if err := s.store.DeleteRelayProvider(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.ws.PushConfigToNodes(affected)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
 // --- Relay Routes ---
 
 type relayRouteUpsertRequest struct {
-	Name            string `json:"name"`
-	Enabled         *bool  `json:"enabled"`
-	Mode            string `json:"mode"`
-	PoolID          *int64 `json:"pool_id"`
-	EntryNodeID     *int64 `json:"entry_node_id"`
-	EntryHost       string `json:"entry_host"`
-	EntryListen     string `json:"entry_listen"`
-	EntryPort       int    `json:"entry_port"`
-	ShareHost       string `json:"share_host"`
-	Network         string `json:"network"`
-	TargetInboundID *int64 `json:"target_inbound_id"`
-	TargetAddr      string `json:"target_addr"`
-	ExitNodeID      *int64 `json:"exit_node_id"`
-	ExitInboundID   *int64 `json:"exit_inbound_id"`
+	Name             string   `json:"name"`
+	Enabled          *bool    `json:"enabled"`
+	Mode             string   `json:"mode"`
+	PoolID           *int64   `json:"pool_id"`
+	ProviderID       *int64   `json:"provider_id"`
+	EntryNodeID      *int64   `json:"entry_node_id"`
+	EntryHost        string   `json:"entry_host"`
+	EntryListen      string   `json:"entry_listen"`
+	EntryPort        int      `json:"entry_port"`
+	ShareHost        string   `json:"share_host"`
+	Network          string   `json:"network"`
+	TargetInboundID  *int64   `json:"target_inbound_id"`
+	TargetAddr       string   `json:"target_addr"`
+	ExitNodeID       *int64   `json:"exit_node_id"`
+	ExitInboundID    *int64   `json:"exit_inbound_id"`
+	ChainProxies     []string `json:"chain_proxies"`
+	ChainFilter      string   `json:"chain_filter"`
+	ChainStrategy    string   `json:"chain_strategy"`
+	ChainTestURL     string   `json:"chain_test_url"`
+	ChainInterval    int      `json:"chain_interval"`
+	ChainTolerance   int      `json:"chain_tolerance"`
+	ChainExposeGroup bool     `json:"chain_expose_group"`
 }
 
 func (s *Server) handleListRelayRoutes(w http.ResponseWriter, r *http.Request) {
@@ -264,20 +480,28 @@ func (s *Server) handleCreateRelayRoute(w http.ResponseWriter, r *http.Request) 
 		enabled = *req.Enabled
 	}
 	route := &model.RelayRoute{
-		Name:            req.Name,
-		Enabled:         enabled,
-		Mode:            model.NormalizeRelayRouteMode(req.Mode),
-		PoolID:          req.PoolID,
-		EntryNodeID:     req.EntryNodeID,
-		EntryHost:       req.EntryHost,
-		EntryListen:     req.EntryListen,
-		EntryPort:       req.EntryPort,
-		ShareHost:       req.ShareHost,
-		Network:         req.Network,
-		TargetInboundID: req.TargetInboundID,
-		TargetAddr:      req.TargetAddr,
-		ExitNodeID:      req.ExitNodeID,
-		ExitInboundID:   req.ExitInboundID,
+		Name:             req.Name,
+		Enabled:          enabled,
+		Mode:             model.NormalizeRelayRouteMode(req.Mode),
+		PoolID:           req.PoolID,
+		ProviderID:       req.ProviderID,
+		EntryNodeID:      req.EntryNodeID,
+		EntryHost:        req.EntryHost,
+		EntryListen:      req.EntryListen,
+		EntryPort:        req.EntryPort,
+		ShareHost:        req.ShareHost,
+		Network:          req.Network,
+		TargetInboundID:  req.TargetInboundID,
+		TargetAddr:       req.TargetAddr,
+		ExitNodeID:       req.ExitNodeID,
+		ExitInboundID:    req.ExitInboundID,
+		ChainProxies:     req.ChainProxies,
+		ChainFilter:      req.ChainFilter,
+		ChainStrategy:    req.ChainStrategy,
+		ChainTestURL:     req.ChainTestURL,
+		ChainInterval:    req.ChainInterval,
+		ChainTolerance:   req.ChainTolerance,
+		ChainExposeGroup: req.ChainExposeGroup,
 	}
 	affected, err := s.relay.ValidateAndNormalizeRoute(route, 0)
 	if err != nil {
@@ -318,6 +542,7 @@ func (s *Server) handleUpdateRelayRoute(w http.ResponseWriter, r *http.Request) 
 		existing.Mode = model.NormalizeRelayRouteMode(req.Mode)
 	}
 	existing.PoolID = req.PoolID
+	existing.ProviderID = req.ProviderID
 	existing.EntryNodeID = req.EntryNodeID
 	existing.EntryHost = req.EntryHost
 	existing.EntryListen = req.EntryListen
@@ -328,6 +553,13 @@ func (s *Server) handleUpdateRelayRoute(w http.ResponseWriter, r *http.Request) 
 	existing.TargetAddr = req.TargetAddr
 	existing.ExitNodeID = req.ExitNodeID
 	existing.ExitInboundID = req.ExitInboundID
+	existing.ChainProxies = req.ChainProxies
+	existing.ChainFilter = req.ChainFilter
+	existing.ChainStrategy = req.ChainStrategy
+	existing.ChainTestURL = req.ChainTestURL
+	existing.ChainInterval = req.ChainInterval
+	existing.ChainTolerance = req.ChainTolerance
+	existing.ChainExposeGroup = req.ChainExposeGroup
 
 	nextAffected, err := s.relay.ValidateAndNormalizeRoute(existing, id)
 	if err != nil {

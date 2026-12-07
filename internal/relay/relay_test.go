@@ -13,6 +13,7 @@ type stubStore struct {
 	nodes          map[int64]model.Node
 	inbounds       map[int64]model.Inbound
 	pools          map[int64]model.RelayPool
+	providers      map[int64]model.RelayProvider
 	routes         []model.RelayRoute
 	inboundTraffic map[int64][2]int64
 	poolTraffic    map[int64][3]int64
@@ -24,6 +25,7 @@ func newStubStore() *stubStore {
 		nodes:          make(map[int64]model.Node),
 		inbounds:       make(map[int64]model.Inbound),
 		pools:          make(map[int64]model.RelayPool),
+		providers:      make(map[int64]model.RelayProvider),
 		inboundTraffic: make(map[int64][2]int64),
 		poolTraffic:    make(map[int64][3]int64),
 	}
@@ -117,6 +119,27 @@ func (s *stubStore) ResetRelayPoolTraffic(id int64) error {
 	p.UploadUsed = 0
 	p.DownloadUsed = 0
 	s.pools[id] = p
+	return nil
+}
+
+func (s *stubStore) ListRelayProviders() ([]model.RelayProvider, error) {
+	out := make([]model.RelayProvider, 0, len(s.providers))
+	for _, p := range s.providers {
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+func (s *stubStore) GetRelayProvider(id int64) (*model.RelayProvider, error) {
+	p, ok := s.providers[id]
+	if !ok {
+		return nil, fmt.Errorf("provider %d not found", id)
+	}
+	return &p, nil
+}
+
+func (s *stubStore) UpdateRelayProviderSync(p *model.RelayProvider) error {
+	s.providers[p.ID] = *p
 	return nil
 }
 
@@ -291,5 +314,232 @@ func TestServiceTickResetsAndExpiresPools(t *testing.T) {
 	nodes = svc.Tick(time.Date(2026, time.May, 10, 12, 1, 0, 0, time.UTC), time.UTC)
 	if len(nodes) != 1 || nodes[0] != nodeID {
 		t.Fatalf("expected landing node sync on pool expiration transition, got %v", nodes)
+	}
+}
+
+func TestParseMihomoProxiesAndUserinfo(t *testing.T) {
+	fullYAML := `
+proxies:
+  - name: HK-01
+    type: ss
+    server: hk1.example.net
+    port: 443
+    cipher: aes-128-gcm
+    password: secret
+    udp: true
+  - name: HK-01
+    type: ss
+    server: dup.example.net
+    port: 443
+  - name: JP-01
+    type: trojan
+    server: jp1.example.net
+    port: 8443
+    password: pw
+`
+	proxies, summaries, err := ParseMihomoProxies(fullYAML)
+	if err != nil {
+		t.Fatalf("ParseMihomoProxies full YAML failed: %v", err)
+	}
+	if len(proxies) != 2 || len(summaries) != 2 {
+		t.Fatalf("expected 2 deduplicated proxies, got %d / %d", len(proxies), len(summaries))
+	}
+	if summaries[0].Name != "HK-01" || summaries[0].Port != 443 || !summaries[0].UDP {
+		t.Fatalf("unexpected summary[0]: %+v", summaries[0])
+	}
+
+	listYAML := `
+- name: SG-01
+  type: vmess
+  server: sg.example.net
+  port: 10086
+`
+	if pList, _, err := ParseMihomoProxies(listYAML); err != nil || len(pList) != 1 {
+		t.Fatalf("expected list YAML to parse 1 proxy, got len=%d err=%v", len(pList), err)
+	}
+
+	singleYAML := `
+name: US-01
+type: http
+server: us.example.net
+port: 8080
+`
+	if pSingle, _, err := ParseMihomoProxies(singleYAML); err != nil || len(pSingle) != 1 {
+		t.Fatalf("expected single proxy mapping to parse 1 proxy, got len=%d err=%v", len(pSingle), err)
+	}
+
+	for _, bad := range []string{
+		"",
+		"<html>not yaml</html>",
+		"port: 7890\nmode: rule\n",
+		"proxies:\n  - type: ss\n    server: a.com\n",
+		"proxies:\n  - name: internal\n    type: mihob-node\n",
+	} {
+		if _, _, err := ParseMihomoProxies(bad); err == nil {
+			t.Fatalf("expected error for invalid input %q", bad)
+		}
+	}
+
+	up, down, total, exp, ok := ParseSubscriptionUserinfo("upload=1024; download=2048; total=1048576; expire=1800000000")
+	if !ok || up != 1024 || down != 2048 || total != 1048576 || exp == nil || exp.Unix() != 1800000000 {
+		t.Fatalf("unexpected parsed userinfo: up=%d down=%d total=%d exp=%v ok=%v", up, down, total, exp, ok)
+	}
+}
+
+func TestMatchChainProxiesAndPlanChainEntries(t *testing.T) {
+	now := time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC)
+	rawProxies := `
+proxies:
+  - name: HK-IEPL-01
+    type: ss
+    server: hk1.upstream.net
+    port: 10001
+    cipher: aes-128-gcm
+    password: p1
+  - name: HK-IEPL-02
+    type: ss
+    server: hk2.upstream.net
+    port: 10002
+    cipher: aes-128-gcm
+    password: p2
+  - name: JP-01
+    type: trojan
+    server: jp1.upstream.net
+    port: 443
+    password: p3
+`
+	parsed, _, err := ParseMihomoProxies(rawProxies)
+	if err != nil {
+		t.Fatalf("ParseMihomoProxies: %v", err)
+	}
+	encoded, _ := encodeProxyMapsJSON(parsed)
+	provID := int64(3)
+	inbID := int64(20)
+	nodeID := int64(2)
+
+	prov := model.RelayProvider{
+		ID:          provID,
+		Name:        "Upstream-A",
+		Enabled:     true,
+		SourceType:  model.RelayProviderSourceYAML,
+		ProxiesJSON: encoded,
+		ProxyCount:  len(parsed),
+	}
+
+	// MatchChainProxies: filter only, explicit only, union, all
+	hkOnly, err := MatchChainProxies(&prov, nil, "^HK-")
+	if err != nil || len(hkOnly) != 2 {
+		t.Fatalf("expected 2 HK proxies, got %d (err=%v)", len(hkOnly), err)
+	}
+	union, err := MatchChainProxies(&prov, []string{"JP-01", "HK-IEPL-01"}, "^HK-")
+	if err != nil || len(union) != 3 {
+		t.Fatalf("expected union of 3 proxies without duplicates, got %d (err=%v)", len(union), err)
+	}
+
+	landingNode := model.Node{ID: nodeID, Name: "US-Landing", Host: "us.landing.net", Enabled: true}
+	dedicatedInb := model.Inbound{
+		ID: inbID, NodeID: nodeID, Name: "vless-dedicated", Listen: "0.0.0.0", Port: 443,
+		Enabled: true, Settings: model.InboundSettings{RelayOnly: true},
+	}
+
+	singleRoute := model.RelayRoute{
+		ID: 1, Name: "Chain-Single", Enabled: true, Mode: model.RelayRouteModeChain,
+		ProviderID: &provID, TargetInboundID: &inbID,
+		ChainProxies: []string{"JP-01"}, ChainStrategy: model.ChainStrategySingle,
+	}
+	urlTestRoute := model.RelayRoute{
+		ID: 2, Name: "Chain-Auto", Enabled: true, Mode: model.RelayRouteModeChain,
+		ProviderID: &provID, TargetInboundID: &inbID,
+		ChainFilter: "^HK-", ChainStrategy: model.ChainStrategyURLTest,
+		ChainInterval: 180, ChainTolerance: 30,
+	}
+	selectExposedRoute := model.RelayRoute{
+		ID: 3, Name: "Chain-Select", Enabled: true, Mode: model.RelayRouteModeChain,
+		ProviderID: &provID, TargetInboundID: &inbID,
+		ChainFilter: "^HK-", ChainStrategy: model.ChainStrategySelect, ChainExposeGroup: true,
+	}
+
+	state := ClusterState{
+		Nodes:     []model.Node{landingNode},
+		Inbounds:  []model.Inbound{dedicatedInb},
+		Providers: []model.RelayProvider{prov},
+		Routes:    []model.RelayRoute{singleRoute, urlTestRoute, selectExposedRoute},
+	}
+
+	plan := PlanNodeServer(&landingNode, state, now)
+	if plan.DisabledInboundIDs[inbID] {
+		t.Fatalf("expected relay_only inbound to stay active when chain route provider is active")
+	}
+
+	entries := PlanClientEntries(&landingNode, &dedicatedInb, "US", state, now)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 chain client entries, got %d", len(entries))
+	}
+	if entries[0].DialerProxy != "_mihob_up_3_JP-01" || len(entries[0].HiddenGroups) != 0 || len(entries[0].HiddenProxies) != 1 {
+		t.Fatalf("unexpected single chain entry: %+v", entries[0])
+	}
+	if entries[1].DialerProxy != "_mihob_chain_2" || len(entries[1].HiddenGroups) != 1 || entries[1].HiddenGroups[0]["hidden"] != true {
+		t.Fatalf("unexpected url-test hidden group entry: %+v", entries[1])
+	}
+	if entries[2].DialerProxy != "Chain-Select · Dialer" || len(entries[2].HiddenGroups) != 1 {
+		t.Fatalf("unexpected exposed select group entry: %+v", entries[2])
+	}
+	if _, hasHidden := entries[2].HiddenGroups[0]["hidden"]; hasHidden {
+		t.Fatalf("exposed select group should not set hidden=true")
+	}
+
+	// Expired provider disables relay_only landing inbound and omits chain client entries
+	expiredAt := now.Add(-time.Hour)
+	state.Providers[0].ExpireAt = &expiredAt
+	expiredPlan := PlanNodeServer(&landingNode, state, now)
+	if !expiredPlan.DisabledInboundIDs[inbID] {
+		t.Fatalf("expected relay_only inbound disabled when chain provider expired")
+	}
+	if expiredEntries := PlanClientEntries(&landingNode, &dedicatedInb, "US", state, now); len(expiredEntries) != 0 {
+		t.Fatalf("expected 0 entries when provider expired, got %+v", expiredEntries)
+	}
+}
+
+func TestValidateAndNormalizeChainRoute(t *testing.T) {
+	store := newStubStore()
+	provID := int64(1)
+	pubInbID := int64(10)
+	loopInbID := int64(11)
+	nodeID := int64(2)
+
+	store.nodes[nodeID] = model.Node{ID: nodeID, Name: "Landing", Host: "landing.example.com", Enabled: true}
+	store.inbounds[pubInbID] = model.Inbound{ID: pubInbID, NodeID: nodeID, Name: "pub", Listen: "0.0.0.0", Port: 443, Enabled: true}
+	store.inbounds[loopInbID] = model.Inbound{ID: loopInbID, NodeID: nodeID, Name: "loop", Listen: "127.0.0.1", Port: 10443, Enabled: true}
+	store.providers[provID] = model.RelayProvider{ID: provID, Name: "Prov", Enabled: true, SourceType: model.RelayProviderSourceYAML}
+
+	svc := NewService(store)
+
+	badLoop := &model.RelayRoute{
+		Mode: model.RelayRouteModeChain, ProviderID: &provID, TargetInboundID: &loopInbID,
+	}
+	if _, err := svc.ValidateAndNormalizeRoute(badLoop, 0); err == nil {
+		t.Fatalf("expected loopback inbound rejection for chain route")
+	}
+
+	badRegex := &model.RelayRoute{
+		Mode: model.RelayRouteModeChain, ProviderID: &provID, TargetInboundID: &pubInbID, ChainFilter: "[unclosed",
+	}
+	if _, err := svc.ValidateAndNormalizeRoute(badRegex, 0); err == nil {
+		t.Fatalf("expected invalid chain_filter regex rejection")
+	}
+
+	okRoute := &model.RelayRoute{
+		Mode: model.RelayRouteModeChain, Enabled: true, ProviderID: &provID, TargetInboundID: &pubInbID,
+		EntryPort: 12345, ChainProxies: []string{" HK-1 ", "HK-1", ""}, ChainFilter: "^HK-",
+	}
+	affected, err := svc.ValidateAndNormalizeRoute(okRoute, 0)
+	if err != nil {
+		t.Fatalf("expected valid chain route, got %v", err)
+	}
+	if len(affected) != 1 || affected[0] != nodeID {
+		t.Fatalf("expected affected node [%d], got %v", nodeID, affected)
+	}
+	if okRoute.EntryPort != 0 || okRoute.ChainStrategy != model.ChainStrategyURLTest || len(okRoute.ChainProxies) != 1 {
+		t.Fatalf("unexpected normalized chain route: %+v", okRoute)
 	}
 }

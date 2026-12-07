@@ -243,6 +243,14 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/relay-pools/{id}/reset-traffic", s.handleResetRelayPoolTraffic)
 			pr.Delete("/relay-pools/{id}", s.handleDeleteRelayPool)
 
+			pr.Get("/relay-providers", s.handleListRelayProviders)
+			pr.Post("/relay-providers", s.handleCreateRelayProvider)
+			pr.Put("/relay-providers/reorder", s.handleReorderRelayProviders)
+			pr.Put("/relay-providers/{id}", s.handleUpdateRelayProvider)
+			pr.Patch("/relay-providers/{id}/enabled", s.handleSetRelayProviderEnabled)
+			pr.Post("/relay-providers/{id}/sync", s.handleSyncRelayProvider)
+			pr.Delete("/relay-providers/{id}", s.handleDeleteRelayProvider)
+
 			pr.Get("/relay-routes", s.handleListRelayRoutes)
 			pr.Post("/relay-routes", s.handleCreateRelayRoute)
 			pr.Put("/relay-routes/reorder", s.handleReorderRelayRoutes)

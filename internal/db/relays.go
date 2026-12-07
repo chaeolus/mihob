@@ -2,11 +2,193 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/mihob/mihob/internal/model"
 )
+
+// --- Relay Providers ---
+
+const relayProviderSelectCols = `id, name, enabled, source_type, sub_url, user_agent, update_interval, raw_yaml, proxies_json, proxy_count, traffic_upload, traffic_download, traffic_total, expire_at, last_sync_at, last_error, remark, sort_order, created_at, updated_at`
+
+func summarizeProviderProxies(proxiesJSON string) []model.RelayProxySummary {
+	if strings.TrimSpace(proxiesJSON) == "" {
+		return []model.RelayProxySummary{}
+	}
+	var raw []map[string]any
+	if err := json.Unmarshal([]byte(proxiesJSON), &raw); err != nil {
+		return []model.RelayProxySummary{}
+	}
+	out := make([]model.RelayProxySummary, 0, len(raw))
+	for _, m := range raw {
+		name, _ := m["name"].(string)
+		tp, _ := m["type"].(string)
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(tp) == "" {
+			continue
+		}
+		server, _ := m["server"].(string)
+		var port int
+		switch pv := m["port"].(type) {
+		case float64:
+			port = int(pv)
+		case int:
+			port = pv
+		}
+		udp, _ := m["udp"].(bool)
+		out = append(out, model.RelayProxySummary{
+			Name:   name,
+			Type:   tp,
+			Server: server,
+			Port:   port,
+			UDP:    udp,
+		})
+	}
+	return out
+}
+
+func scanRelayProvider(row interface{ Scan(...any) error }) (*model.RelayProvider, error) {
+	var p model.RelayProvider
+	var enabled int
+	var expireAt, lastSyncAt sql.NullTime
+	err := row.Scan(
+		&p.ID, &p.Name, &enabled, &p.SourceType, &p.SubURL, &p.UserAgent, &p.UpdateInterval,
+		&p.RawYAML, &p.ProxiesJSON, &p.ProxyCount, &p.TrafficUpload, &p.TrafficDownload, &p.TrafficTotal,
+		&expireAt, &lastSyncAt, &p.LastError, &p.Remark, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	p.Enabled = enabled == 1
+	p.SourceType = model.NormalizeRelayProviderSource(p.SourceType)
+	if expireAt.Valid {
+		t := expireAt.Time
+		p.ExpireAt = &t
+	}
+	if lastSyncAt.Valid {
+		t := lastSyncAt.Time
+		p.LastSyncAt = &t
+	}
+	p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	return &p, nil
+}
+
+func normalizeRelayProviderFields(p *model.RelayProvider) {
+	p.Name = strings.TrimSpace(p.Name)
+	p.SourceType = model.NormalizeRelayProviderSource(p.SourceType)
+	p.SubURL = strings.TrimSpace(p.SubURL)
+	p.UserAgent = strings.TrimSpace(p.UserAgent)
+	if p.UpdateInterval < 0 {
+		p.UpdateInterval = 0
+	}
+	if strings.TrimSpace(p.ProxiesJSON) == "" {
+		p.ProxiesJSON = "[]"
+	}
+	p.Remark = strings.TrimSpace(p.Remark)
+}
+
+func (s *Store) ListRelayProviders() ([]model.RelayProvider, error) {
+	rows, err := s.db.Query(`SELECT ` + relayProviderSelectCols + ` FROM relay_providers ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.RelayProvider{}
+	for rows.Next() {
+		p, err := scanRelayProvider(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetRelayProvider(id int64) (*model.RelayProvider, error) {
+	return scanRelayProvider(s.db.QueryRow(`SELECT `+relayProviderSelectCols+` FROM relay_providers WHERE id = ?`, id))
+}
+
+func (s *Store) CreateRelayProvider(p *model.RelayProvider) error {
+	now := time.Now().UTC()
+	normalizeRelayProviderFields(p)
+
+	var maxSort int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(sort_order), 0) FROM relay_providers`).Scan(&maxSort)
+	p.SortOrder = maxSort + 1
+
+	res, err := s.db.Exec(
+		`INSERT INTO relay_providers(name, enabled, source_type, sub_url, user_agent, update_interval, raw_yaml, proxies_json, proxy_count, traffic_upload, traffic_download, traffic_total, expire_at, last_sync_at, last_error, remark, sort_order, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.Name, boolToInt(p.Enabled), p.SourceType, p.SubURL, p.UserAgent, p.UpdateInterval,
+		p.RawYAML, p.ProxiesJSON, p.ProxyCount, p.TrafficUpload, p.TrafficDownload, p.TrafficTotal,
+		p.ExpireAt, p.LastSyncAt, p.LastError, p.Remark, p.SortOrder, now, now,
+	)
+	if err != nil {
+		return err
+	}
+	p.ID, _ = res.LastInsertId()
+	p.CreatedAt = now
+	p.UpdatedAt = now
+	p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	return nil
+}
+
+func (s *Store) UpdateRelayProvider(p *model.RelayProvider) error {
+	now := time.Now().UTC()
+	normalizeRelayProviderFields(p)
+
+	_, err := s.db.Exec(
+		`UPDATE relay_providers SET name=?, enabled=?, source_type=?, sub_url=?, user_agent=?, update_interval=?, raw_yaml=?, proxies_json=?, proxy_count=?, traffic_upload=?, traffic_download=?, traffic_total=?, expire_at=?, last_sync_at=?, last_error=?, remark=?, updated_at=? WHERE id=?`,
+		p.Name, boolToInt(p.Enabled), p.SourceType, p.SubURL, p.UserAgent, p.UpdateInterval,
+		p.RawYAML, p.ProxiesJSON, p.ProxyCount, p.TrafficUpload, p.TrafficDownload, p.TrafficTotal,
+		p.ExpireAt, p.LastSyncAt, p.LastError, p.Remark, now, p.ID,
+	)
+	if err == nil {
+		p.UpdatedAt = now
+		p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	}
+	return err
+}
+
+func (s *Store) SetRelayProviderEnabled(id int64, enabled bool) error {
+	_, err := s.db.Exec(`UPDATE relay_providers SET enabled=?, updated_at=? WHERE id=?`, boolToInt(enabled), time.Now().UTC(), id)
+	return err
+}
+
+func (s *Store) UpdateRelayProviderSync(p *model.RelayProvider) error {
+	now := time.Now().UTC()
+	normalizeRelayProviderFields(p)
+	_, err := s.db.Exec(
+		`UPDATE relay_providers SET proxies_json=?, proxy_count=?, traffic_upload=?, traffic_download=?, traffic_total=?, expire_at=?, last_sync_at=?, last_error=?, updated_at=? WHERE id=?`,
+		p.ProxiesJSON, p.ProxyCount, p.TrafficUpload, p.TrafficDownload, p.TrafficTotal,
+		p.ExpireAt, p.LastSyncAt, p.LastError, now, p.ID,
+	)
+	if err == nil {
+		p.UpdatedAt = now
+		p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	}
+	return err
+}
+
+func (s *Store) DeleteRelayProvider(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM relay_providers WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) ReorderRelayProviders(ids []int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for i, id := range ids {
+		if _, err := tx.Exec(`UPDATE relay_providers SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
 
 // --- Relay Pools ---
 
@@ -185,26 +367,56 @@ func (s *Store) ReorderRelayPools(ids []int64) error {
 
 // --- Relay Routes ---
 
-const relayRouteSelectCols = `id, name, enabled, mode, pool_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, sort_order, created_at, updated_at`
+const relayRouteSelectCols = `id, name, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, sort_order, created_at, updated_at`
+
+func encodeChainProxies(items []string) string {
+	if len(items) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func decodeChainProxies(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+		return []string{}
+	}
+	return out
+}
 
 func scanRelayRoute(row interface{ Scan(...any) error }) (*model.RelayRoute, error) {
 	var r model.RelayRoute
-	var enabled int
-	var poolID, entryNodeID, targetInboundID, exitNodeID, exitInboundID sql.NullInt64
+	var enabled, exposeGroup int
+	var chainProxiesRaw string
+	var poolID, providerID, entryNodeID, targetInboundID, exitNodeID, exitInboundID sql.NullInt64
 	err := row.Scan(
-		&r.ID, &r.Name, &enabled, &r.Mode, &poolID, &entryNodeID, &r.EntryHost, &r.EntryListen, &r.EntryPort,
+		&r.ID, &r.Name, &enabled, &r.Mode, &poolID, &providerID, &entryNodeID, &r.EntryHost, &r.EntryListen, &r.EntryPort,
 		&r.ShareHost, &r.Network, &targetInboundID, &r.TargetAddr,
-		&exitNodeID, &exitInboundID, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt,
+		&exitNodeID, &exitInboundID, &chainProxiesRaw, &r.ChainFilter, &r.ChainStrategy,
+		&r.ChainTestURL, &r.ChainInterval, &r.ChainTolerance, &exposeGroup, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	r.Enabled = enabled == 1
+	r.ChainExposeGroup = exposeGroup == 1
 	r.Mode = model.NormalizeRelayRouteMode(r.Mode)
 	r.Network = model.NormalizeRelayNetwork(r.Network)
+	r.ChainProxies = decodeChainProxies(chainProxiesRaw)
 	if poolID.Valid {
 		v := poolID.Int64
 		r.PoolID = &v
+	}
+	if providerID.Valid {
+		v := providerID.Int64
+		r.ProviderID = &v
 	}
 	if entryNodeID.Valid {
 		v := entryNodeID.Int64
@@ -237,6 +449,19 @@ func normalizeRelayRouteFields(r *model.RelayRoute) {
 	r.ShareHost = strings.TrimSpace(r.ShareHost)
 	r.Network = model.NormalizeRelayNetwork(r.Network)
 	r.TargetAddr = strings.TrimSpace(r.TargetAddr)
+	r.ChainFilter = strings.TrimSpace(r.ChainFilter)
+	r.ChainTestURL = strings.TrimSpace(r.ChainTestURL)
+	if r.IsChain() {
+		r.ChainStrategy = model.NormalizeChainStrategy(r.ChainStrategy)
+		if r.EntryPort < 0 {
+			r.EntryPort = 0
+		}
+	} else {
+		r.ChainStrategy = strings.TrimSpace(r.ChainStrategy)
+	}
+	if r.ChainProxies == nil {
+		r.ChainProxies = []string{}
+	}
 }
 
 func (s *Store) ListRelayRoutes() ([]model.RelayRoute, error) {
@@ -269,10 +494,11 @@ func (s *Store) CreateRelayRoute(r *model.RelayRoute) error {
 	r.SortOrder = maxSort + 1
 
 	res, err := s.db.Exec(
-		`INSERT INTO relay_routes(name, enabled, mode, pool_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, sort_order, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
+		`INSERT INTO relay_routes(name, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, sort_order, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
 		r.ShareHost, r.Network, r.TargetInboundID, r.TargetAddr, r.ExitNodeID, r.ExitInboundID,
+		encodeChainProxies(r.ChainProxies), r.ChainFilter, r.ChainStrategy, r.ChainTestURL, r.ChainInterval, r.ChainTolerance, boolToInt(r.ChainExposeGroup),
 		r.SortOrder, now, now,
 	)
 	if err != nil {
@@ -289,9 +515,10 @@ func (s *Store) UpdateRelayRoute(r *model.RelayRoute) error {
 	normalizeRelayRouteFields(r)
 
 	_, err := s.db.Exec(
-		`UPDATE relay_routes SET name=?, enabled=?, mode=?, pool_id=?, entry_node_id=?, entry_host=?, entry_listen=?, entry_port=?, share_host=?, network=?, target_inbound_id=?, target_addr=?, exit_node_id=?, exit_inbound_id=?, updated_at=? WHERE id=?`,
-		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
+		`UPDATE relay_routes SET name=?, enabled=?, mode=?, pool_id=?, provider_id=?, entry_node_id=?, entry_host=?, entry_listen=?, entry_port=?, share_host=?, network=?, target_inbound_id=?, target_addr=?, exit_node_id=?, exit_inbound_id=?, chain_proxies=?, chain_filter=?, chain_strategy=?, chain_test_url=?, chain_interval=?, chain_tolerance=?, chain_expose_group=?, updated_at=? WHERE id=?`,
+		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
 		r.ShareHost, r.Network, r.TargetInboundID, r.TargetAddr, r.ExitNodeID, r.ExitInboundID,
+		encodeChainProxies(r.ChainProxies), r.ChainFilter, r.ChainStrategy, r.ChainTestURL, r.ChainInterval, r.ChainTolerance, boolToInt(r.ChainExposeGroup),
 		now, r.ID,
 	)
 	if err == nil {

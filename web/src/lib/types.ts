@@ -299,7 +299,51 @@ export interface Inbound {
 }
 
 export type RelayNetwork = "tcp,udp" | "tcp" | "udp"
-export type RelayRouteMode = "node" | "external"
+export type RelayRouteMode = "node" | "external" | "chain"
+export type RelayProviderSource = "subscription" | "yaml"
+export type ChainStrategy = "single" | "url-test" | "fallback" | "select"
+
+export interface RelayProxySummary {
+  name: string
+  type: string
+  server?: string
+  port?: number
+  udp?: boolean
+}
+
+export interface RelayProvider {
+  id: number
+  name: string
+  enabled: boolean
+  source_type: RelayProviderSource
+  sub_url: string
+  user_agent: string
+  update_interval: number
+  raw_yaml: string
+  proxies: RelayProxySummary[]
+  proxy_count: number
+  traffic_upload: number
+  traffic_download: number
+  traffic_total: number
+  expire_at: string | null
+  last_sync_at: string | null
+  last_error: string
+  remark: string
+  sort_order: number
+  created_at: string
+  updated_at: string
+}
+
+export interface RelayProviderInput {
+  name: string
+  enabled: boolean
+  source_type: RelayProviderSource
+  sub_url: string
+  user_agent: string
+  update_interval: number
+  raw_yaml: string
+  remark: string
+}
 
 export interface RelayPool {
   id: number
@@ -342,6 +386,7 @@ export interface RelayRoute {
   enabled: boolean
   mode: RelayRouteMode
   pool_id: number | null
+  provider_id: number | null
   entry_node_id: number | null
   entry_host: string
   entry_listen: string
@@ -352,6 +397,13 @@ export interface RelayRoute {
   target_addr: string
   exit_node_id: number | null
   exit_inbound_id: number | null
+  chain_proxies: string[]
+  chain_filter: string
+  chain_strategy: ChainStrategy | string
+  chain_test_url: string
+  chain_interval: number
+  chain_tolerance: number
+  chain_expose_group: boolean
   sort_order: number
   created_at: string
   updated_at: string
@@ -362,6 +414,7 @@ export interface RelayRouteInput {
   enabled: boolean
   mode: RelayRouteMode
   pool_id: number | null
+  provider_id?: number | null
   entry_node_id: number | null
   entry_host: string
   entry_listen: string
@@ -372,6 +425,13 @@ export interface RelayRouteInput {
   target_addr: string
   exit_node_id: number | null
   exit_inbound_id: number | null
+  chain_proxies?: string[]
+  chain_filter?: string
+  chain_strategy?: ChainStrategy | string
+  chain_test_url?: string
+  chain_interval?: number
+  chain_tolerance?: number
+  chain_expose_group?: boolean
 }
 
 export interface Certificate {

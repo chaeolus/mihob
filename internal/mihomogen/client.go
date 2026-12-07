@@ -51,8 +51,30 @@ func RenderUserSubscriptionFull(
 	templateYAML string,
 	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
 ) (string, error) {
+	return RenderUserSubscriptionComplete(
+		user, nodes, allNodes, relayPools, nil, relayRoutes, certs, templateYAML, resolvedEndpoints,
+	)
+}
+
+// RenderUserSubscriptionComplete generates the final Mihomo client YAML for a user,
+// expanding dynamically resolved optimal endpoints, L4 relay routes, and upstream chain routes.
+func RenderUserSubscriptionComplete(
+	user *model.User,
+	nodes []NodeWithInbounds,
+	allNodes []model.Node,
+	relayPools []model.RelayPool,
+	relayProviders []model.RelayProvider,
+	relayRoutes []model.RelayRoute,
+	certs map[int64]*model.Certificate,
+	templateYAML string,
+	resolvedEndpoints map[int64][]model.ResolvedEndpoint,
+) (string, error) {
 	proxies := make([]map[string]any, 0)
 	proxyNames := make([]string, 0)
+	hiddenProxies := make([]map[string]any, 0)
+	hiddenGroups := make([]map[string]any, 0)
+	seenHiddenProxy := map[string]bool{}
+	seenHiddenGroup := map[string]bool{}
 	nameCount := map[string]int{}
 
 	uniqueName := func(base string) string {
@@ -65,9 +87,10 @@ func RenderUserSubscriptionFull(
 
 	now := time.Now().UTC()
 	relayState := relay.ClusterState{
-		Nodes:  allNodes,
-		Pools:  relayPools,
-		Routes: relayRoutes,
+		Nodes:     allNodes,
+		Pools:     relayPools,
+		Providers: relayProviders,
+		Routes:    relayRoutes,
 	}
 
 	for _, nw := range nodes {
@@ -133,6 +156,34 @@ func RenderUserSubscriptionFull(
 			for _, entry := range relay.PlanClientEntries(&nw.Node, &in, baseName, relayState, now) {
 				finalName := uniqueName(entry.Name)
 
+				if entry.DialerProxy != "" {
+					inClean := in
+					inClean.Settings.ClientEndpointAPIs = nil
+
+					p := buildClientProxy(finalName, &nw.Node, &inClean, user, certs)
+					if p != nil {
+						p["dialer-proxy"] = entry.DialerProxy
+						proxies = append(proxies, p)
+						proxyNames = append(proxyNames, finalName)
+
+						for _, hp := range entry.HiddenProxies {
+							hName, _ := hp["name"].(string)
+							if hName != "" && !seenHiddenProxy[hName] {
+								seenHiddenProxy[hName] = true
+								hiddenProxies = append(hiddenProxies, hp)
+							}
+						}
+						for _, hg := range entry.HiddenGroups {
+							gName, _ := hg["name"].(string)
+							if gName != "" && !seenHiddenGroup[gName] {
+								seenHiddenGroup[gName] = true
+								hiddenGroups = append(hiddenGroups, hg)
+							}
+						}
+					}
+					continue
+				}
+
 				// Clear CDN/endpoint overrides and multi-port ranges so landing node TLS/cert
 				// fingerprint and Reality parameters stay intact over the relay path.
 				inClean := in
@@ -157,11 +208,16 @@ func RenderUserSubscriptionFull(
 		}
 	}
 
+	allProxies := make([]map[string]any, 0, len(proxies)+len(hiddenProxies))
+	allProxies = append(allProxies, proxies...)
+	allProxies = append(allProxies, hiddenProxies...)
+
 	hasProxiesPlaceholder := strings.Contains(templateYAML, "{{PROXIES}}")
 	hasNamesPlaceholder := strings.Contains(templateYAML, "{{PROXY_NAMES}}")
+	hasExtraGroupsPlaceholder := strings.Contains(templateYAML, "{{EXTRA_PROXY_GROUPS}}")
 
-	if hasProxiesPlaceholder || hasNamesPlaceholder {
-		return renderWithPlaceholders(templateYAML, proxies, proxyNames)
+	if hasProxiesPlaceholder || hasNamesPlaceholder || hasExtraGroupsPlaceholder {
+		return renderWithPlaceholders(templateYAML, allProxies, proxyNames, hiddenGroups)
 	}
 
 	// Fallback: parse YAML and inject `proxies` directly
@@ -172,7 +228,17 @@ func RenderUserSubscriptionFull(
 	if doc == nil {
 		doc = map[string]any{}
 	}
-	doc["proxies"] = proxies
+	doc["proxies"] = allProxies
+	if len(hiddenGroups) > 0 {
+		var existingGroups []any
+		if raw, ok := doc["proxy-groups"].([]any); ok {
+			existingGroups = append(existingGroups, raw...)
+		}
+		for _, hg := range hiddenGroups {
+			existingGroups = append(existingGroups, hg)
+		}
+		doc["proxy-groups"] = existingGroups
+	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return "", err
@@ -180,7 +246,7 @@ func RenderUserSubscriptionFull(
 	return string(out), nil
 }
 
-func renderWithPlaceholders(tmpl string, proxies []map[string]any, names []string) (string, error) {
+func renderWithPlaceholders(tmpl string, proxies []map[string]any, names []string, extraGroups []map[string]any) (string, error) {
 	var proxiesYAML string
 	if len(proxies) > 0 {
 		b, err := yaml.Marshal(proxies)
@@ -190,8 +256,18 @@ func renderWithPlaceholders(tmpl string, proxies []map[string]any, names []strin
 		proxiesYAML = strings.TrimRight(string(b), "\n")
 	}
 
+	var extraGroupsYAML string
+	if len(extraGroups) > 0 {
+		b, err := yaml.Marshal(extraGroups)
+		if err != nil {
+			return "", err
+		}
+		extraGroupsYAML = strings.TrimRight(string(b), "\n")
+	}
+
+	hasExtraPlaceholder := false
 	lines := strings.Split(tmpl, "\n")
-	out := make([]string, 0, len(lines)+len(proxies)*8)
+	out := make([]string, 0, len(lines)+len(proxies)*8+len(extraGroups)*8)
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "{{PROXIES}}" {
@@ -222,9 +298,86 @@ func renderWithPlaceholders(tmpl string, proxies []map[string]any, names []strin
 			}
 			continue
 		}
+		if trimmed == "{{EXTRA_PROXY_GROUPS}}" {
+			hasExtraPlaceholder = true
+			if extraGroupsYAML == "" {
+				continue
+			}
+			indent := leadingWhitespace(line)
+			if indent == "" {
+				indent = "  "
+			}
+			for gl := range strings.SplitSeq(extraGroupsYAML, "\n") {
+				out = append(out, indent+gl)
+			}
+			continue
+		}
 		out = append(out, line)
 	}
+
+	if extraGroupsYAML != "" && !hasExtraPlaceholder {
+		out = injectExtraProxyGroups(out, extraGroupsYAML)
+	}
+
 	return strings.Join(out, "\n"), nil
+}
+
+func injectExtraProxyGroups(lines []string, extraGroupsYAML string) []string {
+	groupHeaderIdx := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if leadingWhitespace(line) == "" && (trimmed == "proxy-groups:" || strings.HasPrefix(trimmed, "proxy-groups:")) {
+			groupHeaderIdx = i
+			break
+		}
+	}
+
+	extraLines := strings.Split(extraGroupsYAML, "\n")
+
+	if groupHeaderIdx == -1 {
+		res := make([]string, 0, len(lines)+len(extraLines)+2)
+		res = append(res, lines...)
+		if len(res) > 0 && strings.TrimSpace(res[len(res)-1]) != "" {
+			res = append(res, "")
+		}
+		res = append(res, "proxy-groups:")
+		for _, gl := range extraLines {
+			res = append(res, "  "+gl)
+		}
+		return res
+	}
+
+	indent := "  "
+	foundItemIndent := false
+	insertAt := len(lines)
+	for i := groupHeaderIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ws := leadingWhitespace(lines[i])
+		if ws == "" {
+			insertAt = i
+			break
+		}
+		if !foundItemIndent && strings.HasPrefix(trimmed, "-") {
+			indent = ws
+			foundItemIndent = true
+		}
+	}
+
+	// Step back over blank lines before the next top-level key so extra groups sit inside proxy-groups
+	for insertAt > groupHeaderIdx+1 && strings.TrimSpace(lines[insertAt-1]) == "" {
+		insertAt--
+	}
+
+	res := make([]string, 0, len(lines)+len(extraLines)+1)
+	res = append(res, lines[:insertAt]...)
+	for _, gl := range extraLines {
+		res = append(res, indent+gl)
+	}
+	res = append(res, lines[insertAt:]...)
+	return res
 }
 
 func leadingWhitespace(s string) string {

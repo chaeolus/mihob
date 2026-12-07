@@ -472,6 +472,10 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 	if err != nil {
 		return nil, nil, err
 	}
+	allProviders, err := m.store.ListRelayProviders()
+	if err != nil {
+		return nil, nil, err
+	}
 	allRoutes, err := m.store.ListRelayRoutes()
 	if err != nil {
 		return nil, nil, err
@@ -504,12 +508,13 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 
 	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allPools, allRoutes, resolveTmpl)
 	opts := &mihomogen.ServerGenOptions{
-		AllNodes:        allNodes,
-		AllInbounds:     allInbounds,
-		AllRelayPools:   allPools,
-		AllRelayRoutes:  allRoutes,
-		RelayUser:       relayUser,
-		RelayInboundIDs: graph.RelayInboundIDs,
+		AllNodes:          allNodes,
+		AllInbounds:       allInbounds,
+		AllRelayPools:     allPools,
+		AllRelayProviders: allProviders,
+		AllRelayRoutes:    allRoutes,
+		RelayUser:         relayUser,
+		RelayInboundIDs:   graph.RelayInboundIDs,
 	}
 	return opts, graph, nil
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/mihob/mihob/internal/acme"
@@ -26,7 +27,8 @@ type Scheduler struct {
 	retentionDays func() int
 
 	// Tracks which users were last known active so expiration triggers one push+kick.
-	knownActive map[int64]bool
+	knownActive     map[int64]bool
+	providerSyncing atomic.Bool
 }
 
 func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifySvc *notify.Service, relaySvc *relay.Service) *Scheduler {
@@ -149,10 +151,20 @@ func (s *Scheduler) tickExpirationAndResets() {
 		}
 	}
 
-	// 2b. Check monthly reset and expiration for relay pools
+	// 2b. Check monthly reset and expiration for relay pools, and async provider subscription sync
 	if s.relay != nil {
 		for _, nid := range s.relay.Tick(now, loc) {
 			_ = s.ws.PushConfigToNode(nid)
+		}
+		if s.providerSyncing.CompareAndSwap(false, true) {
+			go func(tickTime time.Time) {
+				defer s.providerSyncing.Store(false)
+				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				defer cancel()
+				for _, nid := range s.relay.TickProviders(ctx, tickTime) {
+					_ = s.ws.PushConfigToNode(nid)
+				}
+			}(now)
 		}
 	}
 

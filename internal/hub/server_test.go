@@ -905,4 +905,87 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	if partialSt.AgentImage != "ghcr.io/custom/agent:2.0" || partialSt.SiteTitle != "Status Portal" || partialSt.HubPublicURL != "https://hub.example.com" {
 		t.Fatalf("expected partial settings update to preserve sibling fields, got %+v", partialSt)
 	}
+
+	// Upstream RelayProvider subscription sync + Chain RelayRoute CRUD + User subscription output
+	subPayload := `
+proxies:
+  - name: Upstream-HK-1
+    type: ss
+    server: hk1.upstream.example
+    port: 10001
+    cipher: aes-128-gcm
+    password: secret
+    udp: true
+  - name: Upstream-HK-2
+    type: ss
+    server: hk2.upstream.example
+    port: 10002
+    cipher: aes-128-gcm
+    password: secret
+    udp: true
+`
+	mockSubSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Subscription-Userinfo", "upload=100; download=200; total=10000; expire=1900000000")
+		_, _ = w.Write([]byte(subPayload))
+	}))
+	defer mockSubSrv.Close()
+
+	resp, raw = doJSON(http.MethodPost, "/api/relay-providers", tok, map[string]any{
+		"name":            "Mock-Upstream",
+		"source_type":     "subscription",
+		"sub_url":         mockSubSrv.URL + "/sub",
+		"update_interval": 12,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create relay provider failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var prov model.RelayProvider
+	_ = json.Unmarshal(raw, &prov)
+	if prov.ID == 0 || prov.ProxyCount != 2 || prov.TrafficTotal != 10000 || prov.TrafficUpload != 100 || prov.TrafficDownload != 200 {
+		t.Fatalf("unexpected created relay provider: %+v", prov)
+	}
+
+	resp, raw = doJSON(http.MethodPost, fmt.Sprintf("/api/relay-providers/%d/sync", prov.ID), tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("sync relay provider failed: %d %s", resp.StatusCode, string(raw))
+	}
+
+	resp, raw = doJSON(http.MethodPost, "/api/relay-routes", tok, map[string]any{
+		"name":              "Home-Chain",
+		"mode":              "chain",
+		"provider_id":       prov.ID,
+		"target_inbound_id": allIns[0].ID,
+		"chain_filter":      "^Upstream-HK",
+		"chain_strategy":    "url-test",
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create chain relay route failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var chainRoute model.RelayRoute
+	_ = json.Unmarshal(raw, &chainRoute)
+	if !chainRoute.IsChain() || chainRoute.EntryPort != 0 || chainRoute.ProviderID == nil || *chainRoute.ProviderID != prov.ID {
+		t.Fatalf("unexpected created chain route: %+v", chainRoute)
+	}
+
+	resp, raw = doJSON(http.MethodGet, fmt.Sprintf("/sub/%s?raw=1", user.SubToken), "", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("fetch user subscription failed: %d %s", resp.StatusCode, string(raw))
+	}
+	var renderedSub map[string]any
+	if err := yaml.Unmarshal(raw, &renderedSub); err != nil {
+		t.Fatalf("unmarshal subscription YAML failed: %v\n%s", err, string(raw))
+	}
+	subStr := string(raw)
+	if !strings.Contains(subStr, "Home-Chain") || !strings.Contains(subStr, "dialer-proxy") || !strings.Contains(subStr, fmt.Sprintf("_mihob_chain_%d", chainRoute.ID)) {
+		t.Fatalf("expected chain route dialer-proxy and hidden group in subscription:\n%s", subStr)
+	}
+
+	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relay-routes/%d", chainRoute.ID), tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete chain route failed: %d", resp.StatusCode)
+	}
+	resp, _ = doJSON(http.MethodDelete, fmt.Sprintf("/api/relay-providers/%d", prov.ID), tok, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("delete relay provider failed: %d", resp.StatusCode)
+	}
 }

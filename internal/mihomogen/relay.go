@@ -16,12 +16,13 @@ const ProxyTypeMihobNode = "mihob-node"
 // ServerGenOptions supplies cluster context needed to resolve dynamic `type: mihob-node`
 // proxy references, L4 tunnel relays, and inject the internal `_mihob_relay` credential.
 type ServerGenOptions struct {
-	AllNodes        []model.Node
-	AllInbounds     []model.Inbound
-	AllRelayPools   []model.RelayPool
-	AllRelayRoutes  []model.RelayRoute
-	RelayUser       *model.User
-	RelayInboundIDs map[int64]bool
+	AllNodes          []model.Node
+	AllInbounds       []model.Inbound
+	AllRelayPools     []model.RelayPool
+	AllRelayProviders []model.RelayProvider
+	AllRelayRoutes    []model.RelayRoute
+	RelayUser         *model.User
+	RelayInboundIDs   map[int64]bool
 }
 
 // ClusterRelayGraph summarizes all active node-to-node relay references across enabled nodes.

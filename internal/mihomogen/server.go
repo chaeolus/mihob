@@ -53,10 +53,11 @@ func GenerateServerConfig(
 		var relayPlan relay.ServerPlan
 		if opts != nil {
 			relayPlan = relay.PlanNodeServer(node, relay.ClusterState{
-				Nodes:    opts.AllNodes,
-				Inbounds: opts.AllInbounds,
-				Pools:    opts.AllRelayPools,
-				Routes:   opts.AllRelayRoutes,
+				Nodes:     opts.AllNodes,
+				Inbounds:  opts.AllInbounds,
+				Pools:     opts.AllRelayPools,
+				Providers: opts.AllRelayProviders,
+				Routes:    opts.AllRelayRoutes,
 			}, now)
 		}
 

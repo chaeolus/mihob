@@ -13,10 +13,11 @@ import (
 // ClusterState captures the snapshot needed to plan relay server configs,
 // client subscriptions, and cluster push dependencies.
 type ClusterState struct {
-	Nodes    []model.Node
-	Inbounds []model.Inbound
-	Pools    []model.RelayPool
-	Routes   []model.RelayRoute
+	Nodes     []model.Node
+	Inbounds  []model.Inbound
+	Pools     []model.RelayPool
+	Providers []model.RelayProvider
+	Routes    []model.RelayRoute
 }
 
 // TunnelSpec describes an active L4 tunnel listener and optional encrypted exit hop
@@ -39,9 +40,12 @@ type ServerPlan struct {
 
 // ClientEntry describes a single relay endpoint entry to emit in a user's client subscription.
 type ClientEntry struct {
-	Name   string
-	Server string
-	Port   int
+	Name          string
+	Server        string
+	Port          int
+	DialerProxy   string
+	HiddenProxies []map[string]any
+	HiddenGroups  []map[string]any
 }
 
 // TopologyEdges summarizes enabled node-to-node forwarding dependencies across the cluster.
@@ -203,8 +207,21 @@ func indexPools(pools []model.RelayPool) map[int64]*model.RelayPool {
 	return out
 }
 
-// IsRouteActive reports whether a relay route and its bound pool (if any) are currently active.
-func IsRouteActive(r *model.RelayRoute, poolByID map[int64]*model.RelayPool, now time.Time) bool {
+func indexProviders(providers []model.RelayProvider) map[int64]*model.RelayProvider {
+	out := make(map[int64]*model.RelayProvider, len(providers))
+	for i := range providers {
+		out[providers[i].ID] = &providers[i]
+	}
+	return out
+}
+
+// IsRouteActive reports whether a relay route and its bound pool/provider (if any) are currently active.
+func IsRouteActive(
+	r *model.RelayRoute,
+	poolByID map[int64]*model.RelayPool,
+	providerByID map[int64]*model.RelayProvider,
+	now time.Time,
+) bool {
 	if r == nil || !r.Enabled {
 		return false
 	}
@@ -212,6 +229,21 @@ func IsRouteActive(r *model.RelayRoute, poolByID map[int64]*model.RelayPool, now
 		pool := poolByID[*r.PoolID]
 		if pool == nil || !pool.IsActive(now) {
 			return false
+		}
+	}
+	if r.IsChain() {
+		if r.ProviderID == nil {
+			return false
+		}
+		prov := providerByID[*r.ProviderID]
+		if prov == nil || !prov.IsActive(now) {
+			return false
+		}
+		if r.PoolID != nil {
+			pool := poolByID[*r.PoolID]
+			if pool == nil || !pool.IsActive(now) {
+				return false
+			}
 		}
 	}
 	return true
@@ -236,7 +268,8 @@ func PlanNodeServer(node *model.Node, state ClusterState, now time.Time) ServerP
 	}
 
 	poolByID := indexPools(state.Pools)
-	hasExternalRoute := make(map[int64]bool)
+	providerByID := indexProviders(state.Providers)
+	hasProtectedRoute := make(map[int64]bool)
 	hasActiveRoute := make(map[int64]bool)
 	for i := range state.Routes {
 		r := &state.Routes[i]
@@ -244,24 +277,24 @@ func PlanNodeServer(node *model.Node, state ClusterState, now time.Time) ServerP
 			continue
 		}
 		tid := *r.TargetInboundID
-		if r.IsExternal() {
-			hasExternalRoute[tid] = true
+		if r.IsExternal() || r.IsChain() {
+			hasProtectedRoute[tid] = true
 		}
-		if IsRouteActive(r, poolByID, now) {
+		if IsRouteActive(r, poolByID, providerByID, now) {
 			hasActiveRoute[tid] = true
 		}
 	}
 
 	for i := range state.Inbounds {
 		in := &state.Inbounds[i]
-		if in.NodeID == node.ID && in.Settings.RelayOnly && hasExternalRoute[in.ID] && !hasActiveRoute[in.ID] {
+		if in.NodeID == node.ID && in.Settings.RelayOnly && hasProtectedRoute[in.ID] && !hasActiveRoute[in.ID] {
 			plan.DisabledInboundIDs[in.ID] = true
 		}
 	}
 
 	for i := range state.Routes {
 		r := &state.Routes[i]
-		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
+		if !r.Enabled || r.IsExternal() || r.IsChain() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
 			continue
 		}
 		targetAddr, exitNode, exitInbound, ok := ResolveRouteRuntime(r, state.Nodes, state.Inbounds)
@@ -293,6 +326,7 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 	}
 
 	poolByID := indexPools(state.Pools)
+	providerByID := indexProviders(state.Providers)
 	nodeByID := make(map[int64]*model.Node, len(state.Nodes))
 	for i := range state.Nodes {
 		nodeByID[state.Nodes[i].ID] = &state.Nodes[i]
@@ -301,10 +335,92 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 	var entries []ClientEntry
 	for i := range state.Routes {
 		r := &state.Routes[i]
-		if r.TargetInboundID == nil || *r.TargetInboundID != inbound.ID || r.EntryPort <= 0 {
+		if r.TargetInboundID == nil || *r.TargetInboundID != inbound.ID {
 			continue
 		}
-		if !IsRouteActive(r, poolByID, now) {
+		if !r.IsChain() && r.EntryPort <= 0 {
+			continue
+		}
+		if !IsRouteActive(r, poolByID, providerByID, now) {
+			continue
+		}
+
+		if r.IsChain() {
+			if IsLoopbackListen(inbound.Listen) || r.ProviderID == nil {
+				continue
+			}
+			prov := providerByID[*r.ProviderID]
+			if prov == nil {
+				continue
+			}
+			matched, err := MatchChainProxies(prov, r.ChainProxies, r.ChainFilter)
+			if err != nil || len(matched) == 0 {
+				continue
+			}
+
+			isolated := make([]map[string]any, 0, len(matched))
+			proxyNames := make([]string, 0, len(matched))
+			for _, p := range matched {
+				origName := strings.TrimSpace(asScalarString(p["name"]))
+				if origName == "" {
+					continue
+				}
+				isolatedName := fmt.Sprintf("_mihob_up_%d_%s", prov.ID, origName)
+				p["name"] = isolatedName
+				isolated = append(isolated, p)
+				proxyNames = append(proxyNames, isolatedName)
+			}
+			if len(isolated) == 0 {
+				continue
+			}
+
+			displayName := nonEmpty(r.Name, fmt.Sprintf("%s → %s", prov.Name, baseName))
+			strategy := model.NormalizeChainStrategy(r.ChainStrategy)
+
+			if strategy == model.ChainStrategySingle || (len(isolated) == 1 && strategy != model.ChainStrategySelect) {
+				entries = append(entries, ClientEntry{
+					Name:          displayName,
+					DialerProxy:   proxyNames[0],
+					HiddenProxies: []map[string]any{isolated[0]},
+				})
+				continue
+			}
+
+			groupName := fmt.Sprintf("_mihob_chain_%d", r.ID)
+			if r.ChainExposeGroup {
+				groupName = fmt.Sprintf("%s · Dialer", displayName)
+			}
+			group := map[string]any{
+				"name":    groupName,
+				"type":    strategy,
+				"proxies": proxyNames,
+			}
+			if !r.ChainExposeGroup {
+				group["hidden"] = true
+			}
+			if strategy == model.ChainStrategyURLTest || strategy == model.ChainStrategyFallback {
+				testURL := nonEmpty(r.ChainTestURL, "https://www.gstatic.com/generate_204")
+				interval := r.ChainInterval
+				if interval <= 0 {
+					interval = 300
+				}
+				group["url"] = testURL
+				group["interval"] = interval
+				if strategy == model.ChainStrategyURLTest {
+					tol := r.ChainTolerance
+					if tol <= 0 {
+						tol = 50
+					}
+					group["tolerance"] = tol
+				}
+			}
+
+			entries = append(entries, ClientEntry{
+				Name:          displayName,
+				DialerProxy:   groupName,
+				HiddenProxies: isolated,
+				HiddenGroups:  []map[string]any{group},
+			})
 			continue
 		}
 
@@ -393,7 +509,7 @@ func BuildTopologyEdges(state ClusterState) TopologyEdges {
 
 	for i := range state.Routes {
 		r := &state.Routes[i]
-		if !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
+		if !r.Enabled || r.IsExternal() || r.IsChain() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
 			continue
 		}
 		entryNode := FindNodeByID(*r.EntryNodeID, state.Nodes)
@@ -458,6 +574,28 @@ func AffectedNodesForPool(poolID int64, routes []model.RelayRoute, inbounds []mo
 	for i := range routes {
 		r := &routes[i]
 		if r.PoolID == nil || *r.PoolID != poolID {
+			continue
+		}
+		for _, nid := range AffectedNodesForRoute(r, inbounds) {
+			if !seen[nid] {
+				seen[nid] = true
+				ids = append(ids, nid)
+			}
+		}
+	}
+	return ids
+}
+
+// AffectedNodesForProvider returns all node IDs carrying routes bound to providerID.
+func AffectedNodesForProvider(providerID int64, routes []model.RelayRoute, inbounds []model.Inbound) []int64 {
+	if providerID <= 0 {
+		return nil
+	}
+	seen := make(map[int64]bool)
+	var ids []int64
+	for i := range routes {
+		r := &routes[i]
+		if r.ProviderID == nil || *r.ProviderID != providerID {
 			continue
 		}
 		for _, nid := range AffectedNodesForRoute(r, inbounds) {

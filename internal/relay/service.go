@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +27,10 @@ type Store interface {
 	GetRelayPool(id int64) (*model.RelayPool, error)
 	AddRelayPoolTraffic(id, up, down, usedDelta int64) error
 	ResetRelayPoolTraffic(id int64) error
+
+	ListRelayProviders() ([]model.RelayProvider, error)
+	GetRelayProvider(id int64) (*model.RelayProvider, error)
+	UpdateRelayProviderSync(p *model.RelayProvider) error
 
 	ListRelayRoutes() ([]model.RelayRoute, error)
 	HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID int64) (bool, error)
@@ -68,6 +74,122 @@ func (s *Service) ValidateAndNormalizePool(p *model.RelayPool) error {
 	return nil
 }
 
+func (s *Service) ValidateAndNormalizeProvider(p *model.RelayProvider) error {
+	if p == nil {
+		return fmt.Errorf("relay provider is required")
+	}
+	p.Name = strings.TrimSpace(p.Name)
+	if p.Name == "" {
+		return fmt.Errorf("provider name is required")
+	}
+	p.SourceType = model.NormalizeRelayProviderSource(p.SourceType)
+	p.SubURL = strings.TrimSpace(p.SubURL)
+	p.UserAgent = strings.TrimSpace(p.UserAgent)
+	if p.UpdateInterval < 0 {
+		p.UpdateInterval = 0
+	}
+	p.Remark = strings.TrimSpace(p.Remark)
+
+	if p.SourceType == model.RelayProviderSourceSubscription {
+		if p.SubURL == "" {
+			return fmt.Errorf("subscription URL is required")
+		}
+		if _, err := ValidateSubscriptionURL(p.SubURL); err != nil {
+			return err
+		}
+		if strings.TrimSpace(p.ProxiesJSON) == "" {
+			p.ProxiesJSON = "[]"
+		}
+		return nil
+	}
+
+	if strings.TrimSpace(p.RawYAML) == "" {
+		return fmt.Errorf("Mihomo YAML content is required")
+	}
+	proxies, _, err := ParseMihomoProxies(p.RawYAML)
+	if err != nil {
+		return err
+	}
+	encoded, err := encodeProxyMapsJSON(proxies)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	p.ProxiesJSON = encoded
+	p.ProxyCount = len(proxies)
+	p.LastSyncAt = &now
+	p.LastError = ""
+	return nil
+}
+
+// SyncProvider fetches and parses the upstream Mihomo subscription (or re-parses YAML).
+// On fetch/parse errors, previously cached ProxiesJSON and ProxyCount are preserved.
+func (s *Service) SyncProvider(ctx context.Context, id int64) (*model.RelayProvider, error) {
+	p, err := s.store.GetRelayProvider(id)
+	if err != nil {
+		return nil, err
+	}
+
+	if p.SourceType == model.RelayProviderSourceYAML {
+		proxies, _, parseErr := ParseMihomoProxies(p.RawYAML)
+		if parseErr != nil {
+			p.LastError = parseErr.Error()
+			_ = s.store.UpdateRelayProviderSync(p)
+			return p, parseErr
+		}
+		encoded, encErr := encodeProxyMapsJSON(proxies)
+		if encErr != nil {
+			p.LastError = encErr.Error()
+			_ = s.store.UpdateRelayProviderSync(p)
+			return p, encErr
+		}
+		now := time.Now().UTC()
+		p.ProxiesJSON = encoded
+		p.ProxyCount = len(proxies)
+		p.LastSyncAt = &now
+		p.LastError = ""
+		if err := s.store.UpdateRelayProviderSync(p); err != nil {
+			return p, err
+		}
+		return p, nil
+	}
+
+	body, userinfo, fetchErr := FetchMihomoSubscription(ctx, p.SubURL, p.UserAgent)
+	if fetchErr != nil {
+		p.LastError = fetchErr.Error()
+		_ = s.store.UpdateRelayProviderSync(p)
+		return p, fetchErr
+	}
+	proxies, _, parseErr := ParseMihomoProxies(body)
+	if parseErr != nil {
+		p.LastError = parseErr.Error()
+		_ = s.store.UpdateRelayProviderSync(p)
+		return p, parseErr
+	}
+	encoded, encErr := encodeProxyMapsJSON(proxies)
+	if encErr != nil {
+		p.LastError = encErr.Error()
+		_ = s.store.UpdateRelayProviderSync(p)
+		return p, encErr
+	}
+
+	now := time.Now().UTC()
+	p.ProxiesJSON = encoded
+	p.ProxyCount = len(proxies)
+	p.LastSyncAt = &now
+	p.LastError = ""
+	if up, down, total, exp, ok := ParseSubscriptionUserinfo(userinfo); ok {
+		p.TrafficUpload = up
+		p.TrafficDownload = down
+		p.TrafficTotal = total
+		p.ExpireAt = exp
+	}
+	if err := s.store.UpdateRelayProviderSync(p); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
 func (s *Service) ValidateAndNormalizeRoute(r *model.RelayRoute, excludeID int64) ([]int64, error) {
 	if r == nil {
 		return nil, fmt.Errorf("relay route is required")
@@ -81,10 +203,80 @@ func (s *Service) ValidateAndNormalizeRoute(r *model.RelayRoute, excludeID int64
 		r.EntryListen = "0.0.0.0"
 	}
 	r.Network = model.NormalizeRelayNetwork(r.Network)
+	r.ChainFilter = strings.TrimSpace(r.ChainFilter)
+	r.ChainTestURL = strings.TrimSpace(r.ChainTestURL)
+
+	if r.IsChain() {
+		r.EntryNodeID = nil
+		r.EntryHost = ""
+		r.EntryListen = "0.0.0.0"
+		r.EntryPort = 0
+		r.ShareHost = ""
+		r.TargetAddr = ""
+		r.ExitNodeID = nil
+		r.ExitInboundID = nil
+
+		if r.ProviderID == nil || *r.ProviderID <= 0 {
+			return nil, fmt.Errorf("provider_id is required for chain routes")
+		}
+		if _, err := s.store.GetRelayProvider(*r.ProviderID); err != nil {
+			return nil, fmt.Errorf("relay provider not found")
+		}
+		if r.TargetInboundID == nil || *r.TargetInboundID <= 0 {
+			return nil, fmt.Errorf("target_inbound_id is required for chain routes")
+		}
+		inb, err := s.store.GetInbound(*r.TargetInboundID)
+		if err != nil {
+			return nil, fmt.Errorf("target inbound not found")
+		}
+		if IsLoopbackListen(inb.Listen) {
+			return nil, fmt.Errorf("chain routes cannot target a loopback-only inbound")
+		}
+		if r.PoolID != nil && *r.PoolID > 0 {
+			if _, err := s.store.GetRelayPool(*r.PoolID); err != nil {
+				return nil, fmt.Errorf("relay pool not found")
+			}
+		} else {
+			r.PoolID = nil
+		}
+		if r.ChainFilter != "" {
+			if _, err := regexp.Compile("(?i)" + r.ChainFilter); err != nil {
+				return nil, fmt.Errorf("invalid chain_filter regex: %w", err)
+			}
+		}
+		cleanedProxies := make([]string, 0, len(r.ChainProxies))
+		seenProxy := make(map[string]bool, len(r.ChainProxies))
+		for _, name := range r.ChainProxies {
+			name = strings.TrimSpace(name)
+			if name != "" && !seenProxy[name] {
+				seenProxy[name] = true
+				cleanedProxies = append(cleanedProxies, name)
+			}
+		}
+		r.ChainProxies = cleanedProxies
+		r.ChainStrategy = model.NormalizeChainStrategy(r.ChainStrategy)
+		if r.ChainInterval < 0 {
+			r.ChainInterval = 0
+		}
+		if r.ChainTolerance < 0 {
+			r.ChainTolerance = 0
+		}
+		return []int64{inb.NodeID}, nil
+	}
 
 	if r.EntryPort < 1 || r.EntryPort > 65535 {
 		return nil, fmt.Errorf("entry_port must be between 1 and 65535")
 	}
+
+	// Non-chain routes do not use provider or chain settings
+	r.ProviderID = nil
+	r.ChainProxies = []string{}
+	r.ChainFilter = ""
+	r.ChainStrategy = ""
+	r.ChainTestURL = ""
+	r.ChainInterval = 0
+	r.ChainTolerance = 0
+	r.ChainExposeGroup = false
 
 	if r.IsExternal() {
 		r.EntryNodeID = nil
@@ -232,6 +424,15 @@ func (s *Service) AffectedNodesForPool(poolID int64) []int64 {
 	return AffectedNodesForPool(poolID, routes, inbounds)
 }
 
+func (s *Service) AffectedNodesForProvider(providerID int64) []int64 {
+	if providerID <= 0 {
+		return nil
+	}
+	routes, _ := s.store.ListRelayRoutes()
+	inbounds, _ := s.store.ListAllInbounds()
+	return AffectedNodesForProvider(providerID, routes, inbounds)
+}
+
 // ApplyTraffic records per-inbound traffic deltas on nodeID, credits uniquely bound active
 // relay pools (deduplicating multiple routes belonging to the same pool), and returns:
 //   - multiplierOverrides: inbound name -> pool multiplier override (> 0)
@@ -285,7 +486,7 @@ func (s *Service) ApplyTraffic(
 	seenPoolOnInbound := make(map[int64]map[int64]bool)
 	for i := range routes {
 		r := &routes[i]
-		if !r.Enabled || !r.IsExternal() || r.TargetInboundID == nil || r.PoolID == nil {
+		if !r.Enabled || (!r.IsExternal() && !r.IsChain()) || r.TargetInboundID == nil || r.PoolID == nil {
 			continue
 		}
 		pool := poolByID[*r.PoolID]
@@ -399,5 +600,42 @@ func (s *Service) Tick(now time.Time, loc *time.Location) []int64 {
 		}
 	}
 
+	return nodesToSync
+}
+
+// TickProviders runs scheduled refreshes for enabled subscription providers whose update interval has elapsed.
+func (s *Service) TickProviders(ctx context.Context, now time.Time) []int64 {
+	if s == nil {
+		return nil
+	}
+	providers, err := s.store.ListRelayProviders()
+	if err != nil {
+		return nil
+	}
+	routes, _ := s.store.ListRelayRoutes()
+	inbounds, _ := s.store.ListAllInbounds()
+
+	syncSeen := make(map[int64]bool)
+	var nodesToSync []int64
+
+	for i := range providers {
+		p := &providers[i]
+		if !p.Enabled || p.SourceType != model.RelayProviderSourceSubscription || p.UpdateInterval <= 0 {
+			continue
+		}
+		due := p.LastSyncAt == nil || now.Sub(*p.LastSyncAt) >= time.Duration(p.UpdateInterval)*time.Hour
+		if !due {
+			continue
+		}
+		if _, err := s.SyncProvider(ctx, p.ID); err != nil {
+			continue
+		}
+		for _, nid := range AffectedNodesForProvider(p.ID, routes, inbounds) {
+			if !syncSeen[nid] {
+				syncSeen[nid] = true
+				nodesToSync = append(nodesToSync, nid)
+			}
+		}
+	}
 	return nodesToSync
 }

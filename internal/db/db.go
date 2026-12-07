@@ -304,12 +304,36 @@ CREATE TABLE IF NOT EXISTS relay_pools (
 	updated_at DATETIME NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS relay_providers (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	source_type TEXT NOT NULL DEFAULT 'subscription',
+	sub_url TEXT NOT NULL DEFAULT '',
+	user_agent TEXT NOT NULL DEFAULT '',
+	update_interval INTEGER NOT NULL DEFAULT 12,
+	raw_yaml TEXT NOT NULL DEFAULT '',
+	proxies_json TEXT NOT NULL DEFAULT '[]',
+	proxy_count INTEGER NOT NULL DEFAULT 0,
+	traffic_upload INTEGER NOT NULL DEFAULT 0,
+	traffic_download INTEGER NOT NULL DEFAULT 0,
+	traffic_total INTEGER NOT NULL DEFAULT 0,
+	expire_at DATETIME,
+	last_sync_at DATETIME,
+	last_error TEXT NOT NULL DEFAULT '',
+	remark TEXT NOT NULL DEFAULT '',
+	sort_order INTEGER NOT NULL DEFAULT 0,
+	created_at DATETIME NOT NULL,
+	updated_at DATETIME NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS relay_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL DEFAULT '',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	mode TEXT NOT NULL DEFAULT 'node',
 	pool_id INTEGER,
+	provider_id INTEGER,
 	entry_node_id INTEGER,
 	entry_host TEXT NOT NULL DEFAULT '',
 	entry_listen TEXT NOT NULL DEFAULT '0.0.0.0',
@@ -320,10 +344,18 @@ CREATE TABLE IF NOT EXISTS relay_routes (
 	target_addr TEXT NOT NULL DEFAULT '',
 	exit_node_id INTEGER,
 	exit_inbound_id INTEGER,
+	chain_proxies TEXT NOT NULL DEFAULT '[]',
+	chain_filter TEXT NOT NULL DEFAULT '',
+	chain_strategy TEXT NOT NULL DEFAULT '',
+	chain_test_url TEXT NOT NULL DEFAULT '',
+	chain_interval INTEGER NOT NULL DEFAULT 0,
+	chain_tolerance INTEGER NOT NULL DEFAULT 0,
+	chain_expose_group INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
 	FOREIGN KEY(pool_id) REFERENCES relay_pools(id) ON DELETE SET NULL,
+	FOREIGN KEY(provider_id) REFERENCES relay_providers(id) ON DELETE SET NULL,
 	FOREIGN KEY(entry_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
 	FOREIGN KEY(target_inbound_id) REFERENCES inbounds(id) ON DELETE CASCADE,
 	FOREIGN KEY(exit_node_id) REFERENCES nodes(id) ON DELETE CASCADE,
@@ -332,6 +364,7 @@ CREATE TABLE IF NOT EXISTS relay_routes (
 
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_pool ON relay_routes(pool_id);
+CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_entry_node ON relay_routes(entry_node_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_target_inbound ON relay_routes(target_inbound_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_routes_node_entry_port ON relay_routes(entry_node_id, entry_port) WHERE mode = 'node' AND entry_node_id IS NOT NULL;
@@ -409,6 +442,31 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 	if err := s.ensureColumn("inbounds", "download_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("relay_routes", "provider_id", "INTEGER"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_proxies", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_filter", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_strategy", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_test_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_interval", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_tolerance", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "chain_expose_group", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id)`)
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS relays`)
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS user_nodes`)
 	return s.seedDefaults()

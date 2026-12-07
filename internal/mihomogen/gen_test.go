@@ -1531,3 +1531,124 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 		t.Fatalf("expected 0 proxies after external relay exhausted, got %+v", cutProxies)
 	}
 }
+
+func TestRenderUserSubscriptionChainRoutes(t *testing.T) {
+	priv, pub, err := crypto.GenerateRealityKeyPair()
+	if err != nil {
+		t.Fatalf("reality keypair: %v", err)
+	}
+	landingNode := model.Node{ID: 1, Name: "US-Home", Host: "home.us.example.com", Enabled: true}
+	inbID := int64(10)
+	inb := model.Inbound{
+		ID: inbID, NodeID: 1, Name: "vless-home", Tag: "VLESS", Protocol: model.ProtoVLESS,
+		Listen: "0.0.0.0", Port: 443, Enabled: true,
+		Settings: model.InboundSettings{
+			Security: "reality", Network: "tcp", Flow: "xtls-rprx-vision",
+			RealityDest: "www.microsoft.com:443", RealityServerNames: []string{"www.microsoft.com"},
+			RealityPrivateKey: priv, RealityPublicKey: pub, RealityShortIDs: []string{"abcd1234"},
+		},
+	}
+	alice := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "pw",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
+		Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
+	}
+
+	provID := int64(8)
+	upstreamJSON := `[{"name":"HK-1","type":"ss","server":"hk1.transit.net","port":10001,"cipher":"aes-128-gcm","password":"p1","udp":true},{"name":"HK-2","type":"ss","server":"hk2.transit.net","port":10002,"cipher":"aes-128-gcm","password":"p2","udp":true}]`
+	prov := model.RelayProvider{
+		ID:          provID,
+		Name:        "Upstream-HK",
+		Enabled:     true,
+		SourceType:  model.RelayProviderSourceYAML,
+		ProxiesJSON: upstreamJSON,
+		ProxyCount:  2,
+	}
+
+	routes := []model.RelayRoute{
+		{
+			ID: 101, Name: "US via HK-Auto", Enabled: true, Mode: model.RelayRouteModeChain,
+			ProviderID: &provID, TargetInboundID: &inbID,
+			ChainFilter: "^HK-", ChainStrategy: model.ChainStrategyURLTest,
+			ChainInterval: 240, ChainTolerance: 40,
+		},
+		{
+			ID: 102, Name: "US via HK-1", Enabled: true, Mode: model.RelayRouteModeChain,
+			ProviderID: &provID, TargetInboundID: &inbID,
+			ChainProxies: []string{"HK-1"}, ChainStrategy: model.ChainStrategySingle,
+		},
+	}
+
+	subYAML, err := RenderUserSubscriptionComplete(
+		&alice,
+		[]NodeWithInbounds{{Node: landingNode, Inbounds: []model.Inbound{inb}}},
+		[]model.Node{landingNode},
+		nil,
+		[]model.RelayProvider{prov},
+		routes,
+		map[int64]*model.Certificate{},
+		db.DefaultMihomoTemplate,
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("RenderUserSubscriptionComplete failed: %v\n%s", err, subYAML)
+	}
+
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(subYAML), &doc); err != nil {
+		t.Fatalf("unmarshal rendered YAML failed: %v\n%s", err, subYAML)
+	}
+
+	proxies, ok := doc["proxies"].([]any)
+	if !ok || len(proxies) != 5 {
+		// 1 direct landing + 2 chain landing entries + 2 deduplicated hidden upstream proxies = 5
+		t.Fatalf("expected 5 total proxies (including deduplicated upstream proxies), got %d\n%s", len(proxies), subYAML)
+	}
+
+	proxyByName := map[string]map[string]any{}
+	for _, raw := range proxies {
+		m := raw.(map[string]any)
+		proxyByName[m["name"].(string)] = m
+	}
+
+	autoProxy := proxyByName["US via HK-Auto"]
+	if autoProxy == nil || autoProxy["dialer-proxy"] != "_mihob_chain_101" || autoProxy["server"] != "home.us.example.com" || autoProxy["port"] != 443 {
+		t.Fatalf("unexpected auto chain proxy: %+v", autoProxy)
+	}
+	if _, hasReality := autoProxy["reality-opts"]; !hasReality {
+		t.Fatalf("expected landing reality-opts preserved on chain proxy: %+v", autoProxy)
+	}
+
+	singleProxy := proxyByName["US via HK-1"]
+	if singleProxy == nil || singleProxy["dialer-proxy"] != "_mihob_up_8_HK-1" {
+		t.Fatalf("unexpected single chain proxy: %+v", singleProxy)
+	}
+
+	groups, ok := doc["proxy-groups"].([]any)
+	if !ok || len(groups) != 4 {
+		// Default template has Proxy, Auto, Fallback + 1 hidden chain group
+		t.Fatalf("expected 4 proxy-groups, got %d\n%s", len(groups), subYAML)
+	}
+
+	groupByName := map[string]map[string]any{}
+	for _, raw := range groups {
+		m := raw.(map[string]any)
+		groupByName[m["name"].(string)] = m
+	}
+
+	mainGroup := groupByName["Proxy"]
+	for _, member := range mainGroup["proxies"].([]any) {
+		s := member.(string)
+		if s == "_mihob_up_8_HK-1" || s == "_mihob_up_8_HK-2" || s == "_mihob_chain_101" {
+			t.Fatalf("hidden upstream proxy or group leaked into main Proxy group: %v", mainGroup["proxies"])
+		}
+	}
+
+	chainGroup := groupByName["_mihob_chain_101"]
+	if chainGroup == nil || chainGroup["type"] != "url-test" || chainGroup["hidden"] != true {
+		t.Fatalf("unexpected injected hidden chain group: %+v", chainGroup)
+	}
+	if len(chainGroup["proxies"].([]any)) != 2 {
+		t.Fatalf("expected 2 proxies inside hidden chain group, got %+v", chainGroup["proxies"])
+	}
+}

@@ -910,9 +910,10 @@ func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (
 		})
 	}
 	allPools, _ := s.store.ListRelayPools()
+	allProviders, _ := s.store.ListRelayProviders()
 	allRoutes, _ := s.store.ListRelayRoutes()
 	resolved := s.endpoints.ResolveForInbounds(context.Background(), nodesWithInbounds)
-	rendered, err := mihomogen.RenderUserSubscriptionFull(u, nodesWithInbounds, allNodes, allPools, allRoutes, certsMap, templateYAML, resolved)
+	rendered, err := mihomogen.RenderUserSubscriptionComplete(u, nodesWithInbounds, allNodes, allPools, allProviders, allRoutes, certsMap, templateYAML, resolved)
 	if err != nil {
 		return "", err
 	}

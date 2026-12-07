@@ -1,6 +1,7 @@
 package model
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -811,13 +812,104 @@ type NotificationLog struct {
 const (
 	RelayRouteModeNode     = "node"
 	RelayRouteModeExternal = "external"
+	RelayRouteModeChain    = "chain"
+
+	RelayProviderSourceSubscription = "subscription"
+	RelayProviderSourceYAML         = "yaml"
+
+	ChainStrategySingle   = "single"
+	ChainStrategyURLTest  = "url-test"
+	ChainStrategyFallback = "fallback"
+	ChainStrategySelect   = "select"
 )
 
 func NormalizeRelayRouteMode(raw string) string {
-	if strings.EqualFold(strings.TrimSpace(raw), RelayRouteModeExternal) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case RelayRouteModeExternal:
 		return RelayRouteModeExternal
+	case RelayRouteModeChain:
+		return RelayRouteModeChain
+	default:
+		return RelayRouteModeNode
 	}
-	return RelayRouteModeNode
+}
+
+func NormalizeRelayProviderSource(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), RelayProviderSourceYAML) {
+		return RelayProviderSourceYAML
+	}
+	return RelayProviderSourceSubscription
+}
+
+func NormalizeChainStrategy(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ChainStrategySingle:
+		return ChainStrategySingle
+	case ChainStrategyFallback:
+		return ChainStrategyFallback
+	case ChainStrategySelect:
+		return ChainStrategySelect
+	default:
+		return ChainStrategyURLTest
+	}
+}
+
+// RelayProxySummary describes a single parsed upstream proxy entry for UI preview and selection.
+type RelayProxySummary struct {
+	Name   string `json:"name"`
+	Type   string `json:"type"`
+	Server string `json:"server,omitempty"`
+	Port   int    `json:"port,omitempty"`
+	UDP    bool   `json:"udp,omitempty"`
+}
+
+// RelayProvider represents an upstream Mihomo proxy source (subscription URL or raw YAML).
+type RelayProvider struct {
+	ID              int64               `json:"id"`
+	Name            string              `json:"name"`
+	Enabled         bool                `json:"enabled"`
+	SourceType      string              `json:"source_type"` // "subscription" | "yaml"
+	SubURL          string              `json:"sub_url"`
+	UserAgent       string              `json:"user_agent"`
+	UpdateInterval  int                 `json:"update_interval"` // hours; 0 = manual only
+	RawYAML         string              `json:"raw_yaml"`
+	ProxiesJSON     string              `json:"-"`
+	Proxies         []RelayProxySummary `json:"proxies"`
+	ProxyCount      int                 `json:"proxy_count"`
+	TrafficUpload   int64               `json:"traffic_upload"`
+	TrafficDownload int64               `json:"traffic_download"`
+	TrafficTotal    int64               `json:"traffic_total"`
+	ExpireAt        *time.Time          `json:"expire_at"`
+	LastSyncAt      *time.Time          `json:"last_sync_at"`
+	LastError       string              `json:"last_error"`
+	Remark          string              `json:"remark"`
+	SortOrder       int                 `json:"sort_order"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
+}
+
+func (p *RelayProvider) IsExpired(now time.Time) bool {
+	return p != nil && p.ExpireAt != nil && now.After(*p.ExpireAt)
+}
+
+func (p *RelayProvider) IsQuotaExceeded() bool {
+	return p != nil && p.TrafficTotal > 0 && (p.TrafficUpload+p.TrafficDownload) >= p.TrafficTotal
+}
+
+func (p *RelayProvider) IsActive(now time.Time) bool {
+	return p != nil && p.Enabled && !p.IsQuotaExceeded() && !p.IsExpired(now)
+}
+
+// ParsedProxyMaps decodes ProxiesJSON into a slice of raw Mihomo proxy maps.
+func (p *RelayProvider) ParsedProxyMaps() []map[string]any {
+	if p == nil || strings.TrimSpace(p.ProxiesJSON) == "" {
+		return nil
+	}
+	var out []map[string]any
+	if err := json.Unmarshal([]byte(p.ProxiesJSON), &out); err != nil {
+		return nil
+	}
+	return out
 }
 
 // RelayPool represents an external transit resource/quota pool without an Agent.
@@ -837,30 +929,43 @@ func (p *RelayPool) IsActive(now time.Time) bool {
 	return p != nil && p.Enabled && !p.IsQuotaExceeded() && !p.IsExpired(now)
 }
 
-// RelayRoute maps an entry point (managed node listener or external endpoint) to a landing inbound or target address.
+// RelayRoute maps an entry point (managed node listener, external endpoint, or upstream chain provider)
+// to a landing inbound or target address.
 type RelayRoute struct {
-	ID              int64     `json:"id"`
-	Name            string    `json:"name"`
-	Enabled         bool      `json:"enabled"`
-	Mode            string    `json:"mode"` // "node" | "external"
-	PoolID          *int64    `json:"pool_id"`
-	EntryNodeID     *int64    `json:"entry_node_id"`
-	EntryHost       string    `json:"entry_host"`
-	EntryListen     string    `json:"entry_listen"`
-	EntryPort       int       `json:"entry_port"`
-	ShareHost       string    `json:"share_host"`
-	Network         string    `json:"network"` // "tcp,udp" | "tcp" | "udp"
-	TargetInboundID *int64    `json:"target_inbound_id"`
-	TargetAddr      string    `json:"target_addr"`
-	ExitNodeID      *int64    `json:"exit_node_id"`
-	ExitInboundID   *int64    `json:"exit_inbound_id"`
-	SortOrder       int       `json:"sort_order"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID               int64     `json:"id"`
+	Name             string    `json:"name"`
+	Enabled          bool      `json:"enabled"`
+	Mode             string    `json:"mode"` // "node" | "external" | "chain"
+	PoolID           *int64    `json:"pool_id"`
+	ProviderID       *int64    `json:"provider_id"`
+	EntryNodeID      *int64    `json:"entry_node_id"`
+	EntryHost        string    `json:"entry_host"`
+	EntryListen      string    `json:"entry_listen"`
+	EntryPort        int       `json:"entry_port"`
+	ShareHost        string    `json:"share_host"`
+	Network          string    `json:"network"` // "tcp,udp" | "tcp" | "udp"
+	TargetInboundID  *int64    `json:"target_inbound_id"`
+	TargetAddr       string    `json:"target_addr"`
+	ExitNodeID       *int64    `json:"exit_node_id"`
+	ExitInboundID    *int64    `json:"exit_inbound_id"`
+	ChainProxies     []string  `json:"chain_proxies"`
+	ChainFilter      string    `json:"chain_filter"`
+	ChainStrategy    string    `json:"chain_strategy"`
+	ChainTestURL     string    `json:"chain_test_url"`
+	ChainInterval    int       `json:"chain_interval"`
+	ChainTolerance   int       `json:"chain_tolerance"`
+	ChainExposeGroup bool      `json:"chain_expose_group"`
+	SortOrder        int       `json:"sort_order"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 func (r *RelayRoute) IsExternal() bool {
 	return r != nil && NormalizeRelayRouteMode(r.Mode) == RelayRouteModeExternal
+}
+
+func (r *RelayRoute) IsChain() bool {
+	return r != nil && NormalizeRelayRouteMode(r.Mode) == RelayRouteModeChain
 }
 
 func NormalizeRelayNetwork(raw string) string {
