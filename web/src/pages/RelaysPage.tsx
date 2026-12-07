@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import {
   ArrowRight,
+  Eye,
   GitBranch,
   Globe,
   GripVertical,
@@ -67,6 +68,7 @@ import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
 import { RelayPoolDialog } from "./relays/RelayPoolDialog"
 import { RelayProviderDialog } from "./relays/RelayProviderDialog"
+import { RelayProviderProxiesDialog } from "./relays/RelayProviderProxiesDialog"
 import { RelayRouteDialog } from "./relays/RelayRouteDialog"
 
 type PageTab = "routes" | "pools" | "providers"
@@ -139,6 +141,7 @@ export function RelaysPage() {
   const [providerDialogOpen, setProviderDialogOpen] = useState(false)
   const [editingProvider, setEditingProvider] = useState<RelayProvider | null>(null)
   const [deletingProvider, setDeletingProvider] = useState<RelayProvider | null>(null)
+  const [previewProviderId, setPreviewProviderId] = useState<number | null>(null)
   const [syncingProviderId, setSyncingProviderId] = useState<number | null>(null)
 
   const routesQuery = useQuery({
@@ -318,6 +321,10 @@ export function RelaysPage() {
   const poolMap = useMemo(() => new Map(allPools.map((p) => [p.id, p])), [allPools])
   const providerMap = useMemo(() => new Map(allProviders.map((p) => [p.id, p])), [allProviders])
   const inboundMap = useMemo(() => new Map(allInbounds.map((i) => [i.id, i])), [allInbounds])
+  const previewProvider = useMemo(
+    () => (previewProviderId !== null ? (providerMap.get(previewProviderId) ?? null) : null),
+    [previewProviderId, providerMap]
+  )
 
   const inboundDistinctPoolCount = useMemo(() => {
     const poolsPerInbound = new Map<number, Set<number>>()
@@ -1429,9 +1436,14 @@ export function RelaysPage() {
                                   ? t("relays.providers.sourceSub")
                                   : t("relays.providers.sourceYAML")}
                               </Badge>
-                              <span className="text-xs text-foreground tabular-nums">
+                              <button
+                                type="button"
+                                aria-label={t("relays.providers.previewAria")}
+                                onClick={() => setPreviewProviderId(prov.id)}
+                                className="text-xs text-foreground underline-offset-2 tabular-nums hover:underline"
+                              >
                                 {t("relays.providers.proxyCount", { count: prov.proxy_count })}
-                              </span>
+                              </button>
                             </div>
                             <div className="text-xs text-muted-foreground tabular-nums">
                               {t("relays.pools.boundRoutes", { count: boundCount })}
@@ -1515,6 +1527,22 @@ export function RelaysPage() {
                                   <Button
                                     variant="ghost"
                                     size="icon-sm"
+                                    aria-label={t("relays.providers.previewAria")}
+                                    onClick={() => setPreviewProviderId(prov.id)}
+                                  >
+                                    <Eye className="size-3.5" />
+                                  </Button>
+                                }
+                              />
+                              <TooltipContent>{t("relays.providers.preview")}</TooltipContent>
+                            </Tooltip>
+
+                            <Tooltip>
+                              <TooltipTrigger
+                                render={
+                                  <Button
+                                    variant="ghost"
+                                    size="icon-sm"
                                     aria-label={t("relays.providers.editAria")}
                                     onClick={() => {
                                       setEditingProvider(prov)
@@ -1581,6 +1609,20 @@ export function RelaysPage() {
           if (!o) setEditingProvider(null)
         }}
         provider={editingProvider}
+      />
+
+      <RelayProviderProxiesDialog
+        open={Boolean(previewProvider)}
+        onOpenChange={(o) => {
+          if (!o) setPreviewProviderId(null)
+        }}
+        provider={previewProvider}
+        syncing={syncProviderMutation.isPending && syncingProviderId === previewProvider?.id}
+        onSync={() => {
+          if (previewProvider) {
+            syncProviderMutation.mutate(previewProvider.id)
+          }
+        }}
       />
 
       <ConfirmDeleteDialog

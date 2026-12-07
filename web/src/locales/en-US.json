@@ -4,6 +4,7 @@
   },
   "common": {
     "cancel": "Cancel",
+    "close": "Close",
     "save": "Save",
     "create": "Create",
     "edit": "Edit",
@@ -1719,6 +1720,8 @@
       "toggleAria": "Enable or disable provider",
       "syncAria": "Sync provider now",
       "sync": "Sync",
+      "previewAria": "View parsed proxies",
+      "preview": "View Proxies",
       "editAria": "Edit provider",
       "deleteAria": "Delete provider",
       "deleteTitle": "Delete Provider",
@@ -1730,6 +1733,17 @@
       "toastDisabled": "Provider disabled and synced",
       "toastSynced": "Synced {{count}} proxies",
       "toastDeleted": "Provider deleted"
+    },
+    "providerProxies": {
+      "searchPlaceholder": "Search proxy name, type, or host...",
+      "allTypes": "All Protocols",
+      "emptyTitle": "No parsed proxies",
+      "emptyDesc": "Click Sync to fetch the subscription or check the YAML content",
+      "colName": "Name",
+      "colType": "Protocol",
+      "colEndpoint": "Endpoint",
+      "showingCount": "Showing {{shown}} / {{total}} proxies",
+      "lastSync": "Synced {{time}}"
     },
     "routeForm": {
       "createTitle": "Create Route",

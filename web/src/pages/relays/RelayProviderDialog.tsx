@@ -290,7 +290,7 @@ export function RelayProviderDialog({
                     )}
                   />
 
-                  <div className="grid gap-3 sm:grid-cols-2">
+                  <div className="grid items-start gap-3 sm:grid-cols-2">
                     <FormField
                       control={form.control}
                       name="update_interval"

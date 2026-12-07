@@ -4,6 +4,7 @@
   },
   "common": {
     "cancel": "取消",
+    "close": "关闭",
     "save": "保存",
     "create": "创建",
     "edit": "编辑",
@@ -1719,6 +1720,8 @@
       "toggleAria": "启用或停用代理源",
       "syncAria": "立即同步代理源",
       "sync": "同步",
+      "previewAria": "查看已解析节点",
+      "preview": "查看节点",
       "editAria": "编辑代理源",
       "deleteAria": "删除代理源",
       "deleteTitle": "删除代理源",
@@ -1730,6 +1733,17 @@
       "toastDisabled": "代理源已停用并同步",
       "toastSynced": "同步完成，共解析 {{count}} 个节点",
       "toastDeleted": "代理源已删除"
+    },
+    "providerProxies": {
+      "searchPlaceholder": "搜索节点名称、协议或地址...",
+      "allTypes": "全部协议",
+      "emptyTitle": "暂无已解析节点",
+      "emptyDesc": "点击「同步」拉取订阅，或检查 YAML 配置是否正确",
+      "colName": "节点名称",
+      "colType": "协议",
+      "colEndpoint": "服务器地址",
+      "showingCount": "显示 {{shown}} / {{total}} 个节点",
+      "lastSync": "同步于 {{time}}"
     },
     "routeForm": {
       "createTitle": "新建转发规则",
