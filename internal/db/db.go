@@ -364,7 +364,6 @@ CREATE TABLE IF NOT EXISTS relay_routes (
 
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_pool ON relay_routes(pool_id);
-CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_entry_node ON relay_routes(entry_node_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_target_inbound ON relay_routes(target_inbound_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_routes_node_entry_port ON relay_routes(entry_node_id, entry_port) WHERE mode = 'node' AND entry_node_id IS NOT NULL;
@@ -466,7 +465,9 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 	if err := s.ensureColumn("relay_routes", "chain_expose_group", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
-	_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id)`)
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id)`); err != nil {
+		return fmt.Errorf("create idx_relay_routes_provider: %w", err)
+	}
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS relays`)
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS user_nodes`)
 	return s.seedDefaults()
