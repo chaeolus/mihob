@@ -132,6 +132,17 @@ export function NodeStatusCell({
   if (node.mihomo_version) {
     detailLines.push(t("nodes.statusTooltipCore", { version: node.mihomo_version }))
   }
+  if (node.online) {
+    detailLines.push(
+      t("nodes.statusTooltipCoreState", {
+        status: node.mihomo_running ? t("nodes.coreRunning") : t("nodes.coreStopped"),
+      })
+    )
+  }
+  const platform = [node.os, node.arch].filter(Boolean).join("/")
+  if (platform) {
+    detailLines.push(t("nodes.statusTooltipPlatform", { platform }))
+  }
   detailLines.push(t("nodes.statusTooltipConfig", { status: configLabel }))
 
   const versionText = node.mihomo_version
@@ -158,6 +169,11 @@ export function NodeStatusCell({
         >
           {node.online ? t("nodes.online") : t("nodes.offline")}
         </Badge>
+        {node.online && !node.mihomo_running && (
+          <Badge variant="outline" className="border-warning/40 text-xs text-warning">
+            {t("nodes.coreStopped")}
+          </Badge>
+        )}
         {node.config_status === "error" && (
           <Tooltip>
             <TooltipTrigger

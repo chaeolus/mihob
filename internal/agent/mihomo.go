@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -33,15 +34,16 @@ type MihomoSupervisor struct {
 	ctrlAddr       string
 	secret         string
 
-	mu         sync.RWMutex
-	upgradeMu  sync.Mutex
-	cmd        *exec.Cmd
-	running    bool
-	version    string
-	configHash string
-	httpClient *http.Client
-	wsDialer   *websocket.Dialer
-	restartCh  chan struct{}
+	mu              sync.RWMutex
+	upgradeMu       sync.Mutex
+	versionFetching atomic.Bool
+	cmd             *exec.Cmd
+	running         bool
+	version         string
+	configHash      string
+	httpClient      *http.Client
+	wsDialer        *websocket.Dialer
+	restartCh       chan struct{}
 }
 
 func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
@@ -62,11 +64,13 @@ func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
 	}
 	managedPath := filepath.Join(dataDir, "bin", managedName)
 	activeBin := resolveInitialMihomoBin(binPath, managedPath)
+	initialVer := probeBinaryVersion(activeBin)
 
 	s := &MihomoSupervisor{
 		defaultBinPath: binPath,
 		managedBinPath: managedPath,
 		binPath:        activeBin,
+		version:        initialVer,
 		dataDir:        dataDir,
 		socketPath:     sockPath,
 		ctrlAddr:       ctrlAddr,
@@ -163,29 +167,26 @@ func (s *MihomoSupervisor) superviseLoop(ctx context.Context) {
 		s.setRunning(true, cmd)
 		log.Printf("[mihomo] started pid=%d", cmd.Process.Pid)
 
-		go func() {
-			time.Sleep(1200 * time.Millisecond)
-			if ver, err := s.FetchVersion(); err == nil && ver != "" {
-				s.mu.Lock()
-				s.version = ver
-				s.mu.Unlock()
-			}
-		}()
+		runCtx, runCancel := context.WithCancel(ctx)
+		go s.pollVersionUntilReady(runCtx)
 
 		waitCh := make(chan error, 1)
 		go func() { waitCh <- cmd.Wait() }()
 
 		select {
 		case <-ctx.Done():
+			runCancel()
 			_ = cmd.Process.Kill()
 			s.setRunning(false, nil)
 			return
 		case <-s.restartCh:
+			runCancel()
 			log.Printf("[mihomo] restart requested")
 			_ = cmd.Process.Kill()
 			<-waitCh
 			s.setRunning(false, nil)
 		case err := <-waitCh:
+			runCancel()
 			s.setRunning(false, nil)
 			if ctx.Err() != nil {
 				return
@@ -217,6 +218,44 @@ func (s *MihomoSupervisor) setBinPath(path string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.binPath = path
+}
+
+func (s *MihomoSupervisor) pollVersionUntilReady(ctx context.Context) {
+	const maxAttempts = 20
+	delay := 600 * time.Millisecond
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		delay = time.Second
+		if ver, err := s.FetchVersion(); err == nil && strings.TrimSpace(ver) != "" {
+			s.mu.Lock()
+			s.version = strings.TrimSpace(ver)
+			s.mu.Unlock()
+			return
+		}
+	}
+}
+
+// RefreshVersionAsync fetches the live mihomo version in the background if missing.
+func (s *MihomoSupervisor) RefreshVersionAsync() {
+	running, ver, _ := s.Status()
+	if !running || ver != "" {
+		return
+	}
+	if !s.versionFetching.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer s.versionFetching.Store(false)
+		if fetched, err := s.FetchVersion(); err == nil && strings.TrimSpace(fetched) != "" {
+			s.mu.Lock()
+			s.version = strings.TrimSpace(fetched)
+			s.mu.Unlock()
+		}
+	}()
 }
 
 func (s *MihomoSupervisor) Status() (running bool, version string, configHash string) {
@@ -306,7 +345,11 @@ func (s *MihomoSupervisor) ApplyConfig(payload *protocol.PushConfigPayload) erro
 
 	s.mu.Lock()
 	s.configHash = payload.ConfigHash
+	needVer := s.version == ""
 	s.mu.Unlock()
+	if needVer {
+		s.RefreshVersionAsync()
+	}
 	return nil
 }
 

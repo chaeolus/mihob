@@ -157,6 +157,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 				return
 			case <-hbTicker.C:
 				running, mVer, cfgHash := a.sup.Status()
+				if running && mVer == "" {
+					a.sup.RefreshVersionAsync()
+				}
 				conns, upRate, downRate, memUsed := a.collector.SnapshotLive()
 				nicName, availIfaces, nicUpRate, nicDownRate := a.nic.SnapshotLive()
 				if err := sendEnv(protocol.MsgHeartbeat, "", protocol.HeartbeatPayload{
