@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestNormalizeTrafficBillingMode(t *testing.T) {
 	cases := []struct {
@@ -50,5 +53,40 @@ func TestComputeNICAndMihomoDelta(t *testing.T) {
 	uni := &TrafficQuota{TrafficBillingMode: TrafficBillingOutbound}
 	if u, d, used := uni.ComputeMihomoDelta(100, 400); u != 100 || d != 400 || used != 500 {
 		t.Fatalf("Mihomo outbound got (%d,%d,%d)", u, d, used)
+	}
+}
+
+func TestAdvanceExpireAtAndNodeActive(t *testing.T) {
+	// Month-end clamp: Jan 31 + 1 month -> Feb 28 (non-leap year 2025)
+	exp := time.Date(2025, 1, 31, 23, 59, 59, 0, time.UTC)
+	now := time.Date(2025, 2, 1, 0, 0, 10, 0, time.UTC)
+	q := &TrafficQuota{
+		ExpireAt:     &exp,
+		BillingCycle: "monthly",
+		AutoRenew:    true,
+	}
+	next, ok := q.AdvanceExpireAt(now, time.UTC)
+	if !ok {
+		t.Fatalf("expected AdvanceExpireAt to succeed")
+	}
+	if next.Year() != 2025 || next.Month() != time.February || next.Day() != 28 {
+		t.Fatalf("unexpected clamped date: %s", next.Format(time.RFC3339))
+	}
+
+	// Non-recurring cycle cannot auto-renew
+	qOne := &TrafficQuota{ExpireAt: &exp, BillingCycle: "onetime", AutoRenew: true}
+	if _, ok := qOne.AdvanceExpireAt(now, time.UTC); ok {
+		t.Fatalf("onetime cycle should not auto-renew")
+	}
+
+	// Node IsActive / IsNormal checks expiration
+	expiredNode := &Node{Enabled: true, TrafficQuota: TrafficQuota{ExpireAt: &exp}}
+	if expiredNode.IsActive(now) || expiredNode.IsNormal(now) {
+		t.Fatalf("expired node must not be active or normal")
+	}
+	future := now.Add(48 * time.Hour)
+	validNode := &Node{Enabled: true, TrafficQuota: TrafficQuota{ExpireAt: &future}}
+	if !validNode.IsActive(now) || !validNode.IsNormal(now) {
+		t.Fatalf("valid node should be active and normal")
 	}
 }

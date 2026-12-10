@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import { ArrowUpCircle, Loader2 } from "lucide-react"
+import { ArrowUpCircle, Loader2, RefreshCw } from "lucide-react"
 import { TrafficProgress } from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -34,6 +34,12 @@ export function canUpgradeNode(n: Node): boolean {
   )
 }
 
+export function isNodeExpired(n: Pick<Node, "expire_at">): boolean {
+  if (!n.expire_at) return false
+  const days = daysUntil(n.expire_at)
+  return days !== null && days <= 0
+}
+
 export function NodeIdentity({
   node,
   showTags = false,
@@ -49,6 +55,7 @@ export function NodeIdentity({
   const tags = showTags ? (node.tags ?? []) : []
   const visibleTags = tags.slice(0, maxTags)
   const hiddenTags = tags.slice(maxTags)
+  const expired = isNodeExpired(node)
 
   return (
     <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", className)}>
@@ -86,6 +93,14 @@ export function NodeIdentity({
       {!node.enabled && (
         <Badge variant="outline" className="px-1.5 py-0 text-[11px] text-muted-foreground">
           {t("common.disabled")}
+        </Badge>
+      )}
+      {expired && (
+        <Badge
+          variant="outline"
+          className="border-destructive/40 px-1.5 py-0 text-[11px] text-destructive"
+        >
+          {t("nodes.expired")}
         </Badge>
       )}
     </div>
@@ -267,6 +282,9 @@ export function NodeMetaSummary({ node }: { node: Node }) {
         date: formatDateShort(node.expire_at, i18n.language),
       })
     )
+    if (node.auto_renew) {
+      tooltipLines.push(t("nodes.metaTooltipAutoRenew"))
+    }
   }
 
   const content = (
@@ -287,7 +305,8 @@ export function NodeMetaSummary({ node }: { node: Node }) {
         {node.expire_at && (
           <>
             <span className="opacity-50">·</span>
-            <span className={expireTone}>
+            <span className={cn("inline-flex items-center gap-0.5", expireTone)}>
+              {node.auto_renew && <RefreshCw className="size-2.5 shrink-0 opacity-75" />}
               {days !== null && days <= 0
                 ? t("nodes.expired")
                 : t("nodes.daysLeft", { days: days ?? 0 })}

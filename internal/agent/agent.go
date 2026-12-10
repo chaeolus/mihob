@@ -212,6 +212,7 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 				continue
 			}
 			a.nic.SetTargetInterface(p.TrafficInterface)
+			a.collector.SetDomainStatsEnabled(p.DomainStatsEnabled)
 			log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d)", p.ConfigHash, len(p.Certs))
 			err := a.sup.ApplyConfig(&p)
 			ack := protocol.ConfigAckPayload{

@@ -124,6 +124,7 @@ export interface Node {
   last_reset_at: string | null
   expire_at: string | null
   billing_cycle: string
+  auto_renew: boolean
   remark: string
   server_template_id: number | null
   server_log_level: string
@@ -360,6 +361,7 @@ export interface RelayPool {
   last_reset_at: string | null
   expire_at: string | null
   billing_cycle: string
+  auto_renew: boolean
   remark: string
   sort_order: number
   created_at: string
@@ -377,6 +379,7 @@ export interface RelayPoolInput {
   reset_day: number
   expire_at: string | null
   billing_cycle: string
+  auto_renew: boolean
   remark: string
 }
 
@@ -575,11 +578,15 @@ export interface TrafficBreakdownSummary {
   total: number
 }
 
+export type TrafficNodeFilter = "all" | "normal" | "abnormal"
+export type TrafficNodeStatus = "normal" | "disabled" | "expired" | "deleted"
+
 export interface TrafficBreakdownNode {
   node_id: number
   node_name: string
   online: boolean
   deleted: boolean
+  node_status?: TrafficNodeStatus
   upload: number
   download: number
   total: number
@@ -603,6 +610,7 @@ export interface TrafficBreakdownUserNode {
   node_id: number
   node_name: string
   deleted: boolean
+  node_status?: TrafficNodeStatus
   upload: number
   download: number
   total: number
@@ -612,6 +620,7 @@ export interface TrafficBreakdownRecordItem {
   id: number
   name: string
   deleted?: boolean
+  node_status?: TrafficNodeStatus
   upload: number
   download: number
   total: number
@@ -634,6 +643,7 @@ export interface TrafficBreakdown {
   end?: string
   timezone: string
   granularity: "hour" | "day"
+  node_filter?: TrafficNodeFilter
   bucket_count: number
   summary: TrafficBreakdownSummary
   records: TrafficBreakdownRecord[]
@@ -641,6 +651,42 @@ export interface TrafficBreakdown {
   users: TrafficBreakdownUser[]
   user_nodes: TrafficBreakdownUserNode[]
   protocols: ProtocolTrafficStat[]
+}
+
+export interface DomainTrafficStat {
+  domain: string
+  upload: number
+  download: number
+  total: number
+  node_count: number
+  user_count: number
+}
+
+export interface DomainTrafficDetail {
+  domain: string
+  node_id: number
+  node_name: string
+  node_status: TrafficNodeStatus
+  user_id: number
+  username: string
+  upload: number
+  download: number
+  total: number
+}
+
+export interface DomainTrafficReport {
+  enabled: boolean
+  retention_days: number
+  range: DashboardRange
+  start?: string
+  end?: string
+  timezone: string
+  node_filter: TrafficNodeFilter
+  node_id?: number
+  user_id?: number
+  summary: TrafficBreakdownSummary
+  domains: DomainTrafficStat[]
+  details: DomainTrafficDetail[]
 }
 
 export interface DashboardData {
@@ -706,6 +752,9 @@ export interface SystemSettings {
   clear_github_token?: boolean
   github_proxy?: string
   geox_url?: GeoXURLs
+  node_expire_delete_days?: number
+  domain_stats_enabled?: boolean
+  domain_stats_retention_days?: number
 }
 
 export interface GeoTagItem {
@@ -781,7 +830,11 @@ export interface DatabaseVacuumResult {
 
 export interface DatabaseCleanupResult {
   traffic_deleted: number
+  domain_traffic_deleted?: number
   logs_deleted: number
+  deleted_node_traffic_removed?: number
+  deleted_nodes_removed?: number
+  expired_nodes_deleted?: number
   stats: DatabaseStats
 }
 

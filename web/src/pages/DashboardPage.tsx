@@ -43,7 +43,6 @@ import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import { PROTOCOL_LABELS, type DashboardRange, type Protocol } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { ClusterTrafficTrendCard } from "./dashboard/ClusterTrafficTrendCard"
-import { TrafficBreakdownTableCard } from "./dashboard/TrafficBreakdownTableCard"
 
 type TrafficMetric = "total" | "download" | "upload"
 
@@ -578,15 +577,6 @@ export function DashboardPage() {
           </CardContent>
         </Card>
       </div>
-
-      {/* Row 3.5: Full Period Traffic Breakdown Table */}
-      <TrafficBreakdownTableCard
-        rangeParams={
-          range === "custom" && customRange
-            ? { range: "custom", start: customRange.start, end: customRange.end }
-            : { range }
-        }
-      />
 
       {/* Row 4: Protocol Traffic Share Donut + Online Node Live Load */}
       <div className="grid gap-4 lg:grid-cols-2">

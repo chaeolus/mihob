@@ -77,10 +77,11 @@ type CertFile struct {
 }
 
 type PushConfigPayload struct {
-	ConfigYAML       string     `json:"config_yaml"`
-	ConfigHash       string     `json:"config_hash"`
-	Certs            []CertFile `json:"certs"`
-	TrafficInterface string     `json:"traffic_interface,omitempty"`
+	ConfigYAML         string     `json:"config_yaml"`
+	ConfigHash         string     `json:"config_hash"`
+	Certs              []CertFile `json:"certs"`
+	TrafficInterface   string     `json:"traffic_interface,omitempty"`
+	DomainStatsEnabled bool       `json:"domain_stats_enabled,omitempty"`
 }
 
 type ConfigAckPayload struct {
@@ -106,6 +107,14 @@ type InboundTrafficDelta struct {
 	Download    int64  `json:"download"`
 }
 
+type DomainTrafficDelta struct {
+	InboundName string `json:"inbound_name,omitempty"`
+	InboundUser string `json:"inbound_user,omitempty"`
+	Domain      string `json:"domain"`
+	Upload      int64  `json:"upload"`
+	Download    int64  `json:"download"`
+}
+
 type TrafficReportPayload struct {
 	NodeUpload   int64                 `json:"node_upload"`
 	NodeDownload int64                 `json:"node_download"`
@@ -114,6 +123,7 @@ type TrafficReportPayload struct {
 	NicAvailable bool                  `json:"nic_available,omitempty"`
 	Users        []UserTrafficDelta    `json:"users"`
 	Inbounds     []InboundTrafficDelta `json:"inbounds,omitempty"`
+	Domains      []DomainTrafficDelta  `json:"domains,omitempty"`
 }
 
 type CommandAckPayload struct {

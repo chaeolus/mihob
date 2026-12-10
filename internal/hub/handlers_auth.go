@@ -330,7 +330,8 @@ func (s *Server) handleDashboardTrafficBreakdown(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	breakdown, err := s.store.QueryTrafficBreakdown(win)
+	nodeFilter := db.NormalizeNodeFilter(r.URL.Query().Get("node_filter"))
+	breakdown, err := s.store.QueryTrafficBreakdownWithFilter(win, nodeFilter)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -341,4 +342,39 @@ func (s *Server) handleDashboardTrafficBreakdown(w http.ResponseWriter, r *http.
 		}
 	}
 	writeJSON(w, http.StatusOK, breakdown)
+}
+
+func (s *Server) handleDashboardTrafficDomains(w http.ResponseWriter, r *http.Request) {
+	win, err := s.parseDashboardWindow(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	q := r.URL.Query()
+	nodeFilter := db.NormalizeNodeFilter(q.Get("node_filter"))
+	var nodeID, userID int64
+	if raw := strings.TrimSpace(q.Get("node_id")); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			nodeID = id
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			userID = id
+		}
+	}
+	limit := 200
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= 500 {
+			limit = n
+		}
+	}
+	search := strings.TrimSpace(q.Get("search"))
+
+	report, err := s.store.QueryDomainTraffic(win, nodeFilter, nodeID, userID, search, limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, report)
 }

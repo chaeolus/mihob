@@ -372,8 +372,11 @@ type connTracker struct {
 	Upload   int64  `json:"upload"`
 	Download int64  `json:"download"`
 	Metadata struct {
-		InboundName string `json:"inboundName"`
-		InboundUser string `json:"inboundUser"`
+		InboundName   string `json:"inboundName"`
+		InboundUser   string `json:"inboundUser"`
+		Host          string `json:"host"`
+		SniffHost     string `json:"sniffHost"`
+		DestinationIP string `json:"destinationIP"`
 	} `json:"metadata"`
 }
 

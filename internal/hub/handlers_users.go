@@ -634,6 +634,7 @@ var reservedFirstSegments = map[string]bool{
 	"install":       true,
 	"healthz":       true,
 	"login":         true,
+	"traffic":       true,
 	"nodes":         true,
 	"relays":        true,
 	"certificates":  true,
@@ -750,7 +751,7 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	nodesOut := make([]model.PublicSubNode, 0, len(allNodes))
 	for i := range allNodes {
 		n := &allNodes[i]
-		if !n.Enabled || !u.AccessPolicy.MatchNode(n) {
+		if !n.IsActive(now) || !u.AccessPolicy.MatchNode(n) {
 			continue
 		}
 		ins, _ := s.store.ListInboundsByNode(n.ID)
@@ -972,17 +973,20 @@ func sanitizeSingleLine(v string, maxRunes int) string {
 
 func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var raw struct {
-		HubPublicURL     *string         `json:"hub_public_url"`
-		SiteTitle        *string         `json:"site_title"`
-		SiteDescription  *string         `json:"site_description"`
-		Timezone         *string         `json:"timezone"`
-		SubPath          *string         `json:"sub_path"`
-		ACMEEmail        *string         `json:"acme_email"`
-		AgentImage       *string         `json:"agent_image"`
-		GitHubToken      *string         `json:"github_token"`
-		ClearGitHubToken bool            `json:"clear_github_token"`
-		GitHubProxy      *string         `json:"github_proxy"`
-		GeoXURLs         *model.GeoXURLs `json:"geox_url"`
+		HubPublicURL             *string         `json:"hub_public_url"`
+		SiteTitle                *string         `json:"site_title"`
+		SiteDescription          *string         `json:"site_description"`
+		Timezone                 *string         `json:"timezone"`
+		SubPath                  *string         `json:"sub_path"`
+		ACMEEmail                *string         `json:"acme_email"`
+		AgentImage               *string         `json:"agent_image"`
+		GitHubToken              *string         `json:"github_token"`
+		ClearGitHubToken         bool            `json:"clear_github_token"`
+		GitHubProxy              *string         `json:"github_proxy"`
+		GeoXURLs                 *model.GeoXURLs `json:"geox_url"`
+		NodeExpireDeleteDays     *int            `json:"node_expire_delete_days"`
+		DomainStatsEnabled       *bool           `json:"domain_stats_enabled"`
+		DomainStatsRetentionDays *int            `json:"domain_stats_retention_days"`
 	}
 	if err := decodeJSON(r, &raw); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -990,12 +994,17 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req := model.SystemSettings{
-		AgentImage: "ghcr.io/tom2almighty/mihob-agent:latest",
-		SubPath:    "sub",
-		GeoXURLs:   model.DefaultGeoXURLs(),
+		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
+		SubPath:                  "sub",
+		GeoXURLs:                 model.DefaultGeoXURLs(),
+		NodeExpireDeleteDays:     0,
+		DomainStatsEnabled:       false,
+		DomainStatsRetentionDays: 30,
 	}
+	prevDomainStatsEnabled := false
 	if existing, err := s.store.GetSystemSettings(); err == nil && existing != nil {
 		req = *existing
+		prevDomainStatsEnabled = existing.DomainStatsEnabled
 	}
 
 	if raw.HubPublicURL != nil {
@@ -1074,10 +1083,38 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		req.SubPath = normSubPath
 	}
+	if raw.NodeExpireDeleteDays != nil {
+		if *raw.NodeExpireDeleteDays < 0 || *raw.NodeExpireDeleteDays > 3650 {
+			writeError(w, http.StatusBadRequest, "node_expire_delete_days must be between 0 and 3650")
+			return
+		}
+		req.NodeExpireDeleteDays = *raw.NodeExpireDeleteDays
+	}
+	if raw.DomainStatsEnabled != nil {
+		req.DomainStatsEnabled = *raw.DomainStatsEnabled
+	}
+	if raw.DomainStatsRetentionDays != nil {
+		if *raw.DomainStatsRetentionDays < 1 || *raw.DomainStatsRetentionDays > 365 {
+			writeError(w, http.StatusBadRequest, "domain_stats_retention_days must be between 1 and 365")
+			return
+		}
+		req.DomainStatsRetentionDays = *raw.DomainStatsRetentionDays
+	}
 
 	if err := s.store.SaveSystemSettings(&req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.DomainStatsEnabled != prevDomainStatsEnabled && s.ws != nil {
+		if nodes, err := s.store.ListNodes(); err == nil {
+			ids := make([]int64, 0, len(nodes))
+			for _, n := range nodes {
+				if s.ws.IsNodeOnline(n.ID) {
+					ids = append(ids, n.ID)
+				}
+			}
+			s.ws.PushConfigToNodes(ids)
+		}
 	}
 	effTZ, _ := db.ResolveTimezone(req.Timezone)
 	req.EffectiveTimezone = effTZ

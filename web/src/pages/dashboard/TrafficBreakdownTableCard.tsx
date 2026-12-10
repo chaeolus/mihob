@@ -50,6 +50,7 @@ import type {
   TrafficBreakdownRecord,
   TrafficBreakdownRecordItem,
   TrafficBreakdownUser,
+  TrafficNodeFilter,
 } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -128,7 +129,13 @@ interface FilteredRecordRow {
   users: TrafficBreakdownRecordItem[]
 }
 
-export function TrafficBreakdownTableCard({ rangeParams }: { rangeParams: DashboardRangeParams }) {
+export function TrafficBreakdownTableCard({
+  rangeParams,
+  nodeStatusFilter = "all",
+}: {
+  rangeParams: DashboardRangeParams
+  nodeStatusFilter?: TrafficNodeFilter
+}) {
   const { t } = useTranslation()
   const [tab, setTab] = useState<BreakdownTab>("records")
   const [search, setSearch] = useState("")
@@ -140,11 +147,12 @@ export function TrafficBreakdownTableCard({ rangeParams }: { rangeParams: Dashbo
   const [pageSize, setPageSize] = useState(10)
   const [expandedBuckets, setExpandedBuckets] = useState<Record<string, boolean>>({})
 
-  const rangeKey = `${rangeParams.range}:${rangeParams.start ?? ""}:${rangeParams.end ?? ""}`
+  const rangeKey = `${rangeParams.range}:${rangeParams.start ?? ""}:${rangeParams.end ?? ""}:${nodeStatusFilter}`
   const [prevRangeKey, setPrevRangeKey] = useState(rangeKey)
   if (rangeKey !== prevRangeKey) {
     setPrevRangeKey(rangeKey)
     setPage(1)
+    setNodeFilter("all")
     setExpandedBuckets({})
   }
 
@@ -152,9 +160,14 @@ export function TrafficBreakdownTableCard({ rangeParams }: { rangeParams: Dashbo
     queryKey: queryKeys.dashboardTrafficBreakdown(
       rangeParams.range,
       rangeParams.start ?? "",
-      rangeParams.end ?? ""
+      rangeParams.end ?? "",
+      nodeStatusFilter
     ),
-    queryFn: () => api.dashboardTrafficBreakdown(rangeParams),
+    queryFn: () =>
+      api.dashboardTrafficBreakdown({
+        ...rangeParams,
+        nodeFilter: nodeStatusFilter,
+      }),
     refetchInterval: 30_000,
   })
 
@@ -752,11 +765,22 @@ export function TrafficBreakdownTableCard({ rangeParams }: { rangeParams: Dashbo
                                 )}
                               />
                               <span className="truncate">{n.node_name}</span>
-                              {n.deleted && (
+                              {n.deleted ? (
                                 <Badge variant="outline" className="px-1 py-0 text-[10px]">
                                   {t("dashboard.breakdown.deletedBadge")}
                                 </Badge>
-                              )}
+                              ) : n.node_status === "expired" ? (
+                                <Badge
+                                  variant="outline"
+                                  className="border-destructive/40 px-1 py-0 text-[10px] text-destructive"
+                                >
+                                  {t("nodes.expired")}
+                                </Badge>
+                              ) : n.node_status === "disabled" ? (
+                                <Badge variant="outline" className="px-1 py-0 text-[10px]">
+                                  {t("common.disabled")}
+                                </Badge>
+                              ) : null}
                             </div>
                           </TableCell>
                           <TableCell className="text-right text-xs text-muted-foreground tabular-nums">

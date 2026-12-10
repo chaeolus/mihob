@@ -291,3 +291,76 @@ func (p AccessPolicy) MatchInbound(in *Inbound) bool {
 func (p AccessPolicy) Allows(node *Node, in *Inbound) bool {
 	return p.MatchNode(node) && p.MatchInbound(in)
 }
+
+func removeIDFromSlice(list []int64, target int64) ([]int64, bool) {
+	if len(list) == 0 {
+		return list, false
+	}
+	changed := false
+	out := make([]int64, 0, len(list))
+	for _, id := range list {
+		if id == target {
+			changed = true
+			continue
+		}
+		out = append(out, id)
+	}
+	if !changed {
+		return list, false
+	}
+	if len(out) == 0 {
+		return nil, true
+	}
+	return out, true
+}
+
+func removeIDSetFromSlice(list []int64, remove map[int64]bool) ([]int64, bool) {
+	if len(list) == 0 || len(remove) == 0 {
+		return list, false
+	}
+	changed := false
+	out := make([]int64, 0, len(list))
+	for _, id := range list {
+		if remove[id] {
+			changed = true
+			continue
+		}
+		out = append(out, id)
+	}
+	if !changed {
+		return list, false
+	}
+	if len(out) == 0 {
+		return nil, true
+	}
+	return out, true
+}
+
+// PruneRemovedRefs removes stale references to a deleted node and its inbounds.
+func (p *AccessPolicy) PruneRemovedRefs(removedNodeID int64, removedInboundIDs map[int64]bool) bool {
+	if p == nil {
+		return false
+	}
+	changed := false
+	if removedNodeID > 0 {
+		if next, ok := removeIDFromSlice(p.NodeIDs, removedNodeID); ok {
+			p.NodeIDs = next
+			changed = true
+		}
+		if next, ok := removeIDFromSlice(p.ExcludeNodeIDs, removedNodeID); ok {
+			p.ExcludeNodeIDs = next
+			changed = true
+		}
+	}
+	if len(removedInboundIDs) > 0 {
+		if next, ok := removeIDSetFromSlice(p.InboundIDs, removedInboundIDs); ok {
+			p.InboundIDs = next
+			changed = true
+		}
+		if next, ok := removeIDSetFromSlice(p.ExcludeInboundIDs, removedInboundIDs); ok {
+			p.ExcludeInboundIDs = next
+			changed = true
+		}
+	}
+	return changed
+}

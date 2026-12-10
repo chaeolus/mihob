@@ -203,6 +203,7 @@ func (s *Server) Router() http.Handler {
 			pr.Get("/dashboard", s.handleDashboard)
 			pr.Get("/dashboard/traffic-series", s.handleDashboardTrafficSeries)
 			pr.Get("/dashboard/traffic-breakdown", s.handleDashboardTrafficBreakdown)
+			pr.Get("/dashboard/traffic-domains", s.handleDashboardTrafficDomains)
 
 			// Nodes
 			pr.Get("/nodes", s.handleListNodes)

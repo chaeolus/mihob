@@ -26,8 +26,9 @@ type Scheduler struct {
 	relay         *relay.Service
 	retentionDays func() int
 
-	// Tracks which users were last known active so expiration triggers one push+kick.
+	// Tracks which users/nodes were last known active so expiration triggers one push+kick.
 	knownActive     map[int64]bool
+	knownNodeActive map[int64]bool
 	providerSyncing atomic.Bool
 }
 
@@ -36,13 +37,14 @@ func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifyS
 		relaySvc = relay.NewService(store)
 	}
 	return &Scheduler{
-		store:         store,
-		ws:            ws,
-		acme:          acmeMgr,
-		notify:        notifySvc,
-		relay:         relaySvc,
-		retentionDays: trafficRetentionDays,
-		knownActive:   make(map[int64]bool),
+		store:           store,
+		ws:              ws,
+		acme:            acmeMgr,
+		notify:          notifySvc,
+		relay:           relaySvc,
+		retentionDays:   trafficRetentionDays,
+		knownActive:     make(map[int64]bool),
+		knownNodeActive: make(map[int64]bool),
 	}
 }
 
@@ -97,11 +99,15 @@ func (s *Scheduler) tickTrafficPrune() {
 	if s.retentionDays != nil {
 		keepDays = s.retentionDays()
 	}
-	if keepDays <= 0 {
-		return
+	if keepDays > 0 {
+		if err := s.store.PruneOldTrafficHourly(keepDays); err != nil {
+			log.Printf("[scheduler] prune hourly traffic failed: %v", err)
+		}
 	}
-	if err := s.store.PruneOldTrafficHourly(keepDays); err != nil {
-		log.Printf("[scheduler] prune hourly traffic failed: %v", err)
+	if st, err := s.store.GetSystemSettings(); err == nil && st != nil && st.DomainStatsRetentionDays > 0 {
+		if _, err := s.store.PruneOldDomainTraffic(st.DomainStatsRetentionDays); err != nil {
+			log.Printf("[scheduler] prune domain traffic failed: %v", err)
+		}
 	}
 }
 
@@ -128,25 +134,90 @@ func (s *Scheduler) tickExpirationAndResets() {
 		}
 	}
 
-	// 2. Check monthly node traffic reset day & expiring nodes
+	// 2. Check node auto-renew, expiration, grace-period cleanup, and monthly traffic reset day
 	_, loc := s.store.GetEffectiveLocation()
+	expireDeleteDays := 0
+	if st, stErr := s.store.GetSystemSettings(); stErr == nil && st != nil && st.NodeExpireDeleteDays > 0 {
+		expireDeleteDays = st.NodeExpireDeleteDays
+	}
 	nodes, err := s.store.ListNodes()
 	if err == nil {
+		liveNodeIDs := make(map[int64]bool, len(nodes))
 		for i := range nodes {
 			n := nodes[i]
+			liveNodeIDs[n.ID] = true
+
+			// 2a. Auto-renew expired nodes with a valid recurring billing cycle
+			if nextExp, ok := n.AdvanceExpireAt(now, loc); ok {
+				if err := s.store.UpdateNodeExpireAt(n.ID, nextExp); err == nil {
+					log.Printf("[scheduler] auto-renewed node #%d (%s) expire_at -> %s", n.ID, n.Name, nextExp.Format(time.RFC3339))
+					n.ExpireAt = &nextExp
+					if prev, exists := s.knownNodeActive[n.ID]; exists && !prev && n.IsActive(now) {
+						s.ws.PushConfigToNodes([]int64{n.ID})
+					}
+				}
+			}
+
+			// 2b. Grace-period auto-deletion for expired & offline nodes (safety valve: never delete an online node)
+			if expireDeleteDays > 0 && n.ExpireAt != nil && !n.CanAutoRenew() && n.IsExpired(now) {
+				graceElapsed := now.Sub(*n.ExpireAt) >= time.Duration(expireDeleteDays)*24*time.Hour
+				if graceElapsed && (s.ws == nil || !s.ws.IsNodeOnline(n.ID)) {
+					var affected []int64
+					if s.ws != nil {
+						if _, g, gErr := s.ws.BuildServerGenOptions(); gErr == nil && g != nil {
+							affected = append(affected, g.TargetsByNode[n.ID]...)
+							affected = append(affected, g.ReferrersByNode[n.ID]...)
+						}
+					}
+					if delErr := s.store.DeleteNode(n.ID); delErr == nil {
+						log.Printf("[scheduler] auto-deleted expired offline node #%d (%s) after %d-day grace period", n.ID, n.Name, expireDeleteDays)
+						delete(liveNodeIDs, n.ID)
+						delete(s.knownNodeActive, n.ID)
+						if s.ws != nil {
+							s.ws.DisconnectNode(n.ID)
+							if len(affected) > 0 {
+								s.ws.PushConfigToNodes(affected)
+							}
+						}
+						if s.notify != nil {
+							s.notify.OnNodeDeleted(n.ID)
+							s.notify.NotifyNodeAutoDeleted(&n, expireDeleteDays)
+						}
+						continue
+					}
+				}
+			}
+
+			// 2c. Detect active -> inactive transition (e.g. just expired) and push config to stop listeners / update relays
+			active := n.IsActive(now)
+			if prev, exists := s.knownNodeActive[n.ID]; exists && prev != active {
+				if !active && n.IsExpired(now) {
+					log.Printf("[scheduler] node #%d (%s) expired, stopping listeners and syncing relays", n.ID, n.Name)
+				}
+				if s.ws != nil {
+					s.ws.PushConfigToNodes([]int64{n.ID})
+				}
+			}
+			s.knownNodeActive[n.ID] = active
+
 			if s.notify != nil && n.ExpireAt != nil {
 				daysLeft := int(math.Ceil(n.ExpireAt.Sub(now).Hours() / 24))
 				s.notify.NotifyNodeExpiring(&n, daysLeft)
 			}
-			if !n.ShouldReset(now, loc) {
+			if n.IsExpired(now) || !n.ShouldReset(now, loc) {
 				continue
 			}
 			wasExceeded := n.IsQuotaExceeded()
 			if err := s.store.ResetNodeTraffic(n.ID); err == nil {
 				log.Printf("[scheduler] monthly reset traffic for node #%d (%s)", n.ID, n.Name)
-				if wasExceeded {
+				if wasExceeded && s.ws != nil {
 					_ = s.ws.PushConfigToNode(n.ID)
 				}
+			}
+		}
+		for id := range s.knownNodeActive {
+			if !liveNodeIDs[id] {
+				delete(s.knownNodeActive, id)
 			}
 		}
 	}

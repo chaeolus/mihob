@@ -32,6 +32,7 @@ import {
 } from "@/components/common/CommonUI"
 import {
   canUpgradeNode,
+  isNodeExpired,
   isVersionOlder,
   NodeIdentity,
   NodeMetaSummary,
@@ -83,7 +84,7 @@ export function NodesPage() {
   const qc = useQueryClient()
   const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
   const [search, setSearch] = useState("")
-  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline">("all")
+  const [statusFilter, setStatusFilter] = useState<"all" | "online" | "offline" | "expired">("all")
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(10)
   const [formOpen, setFormOpen] = useState(false)
@@ -229,6 +230,7 @@ export function NodesPage() {
   const allNodes = query.data ?? []
   const onlineCount = allNodes.filter((n) => n.online).length
   const offlineCount = allNodes.length - onlineCount
+  const expiredCount = allNodes.filter((n) => isNodeExpired(n)).length
   const upgradableNodes = useMemo(
     () =>
       latestVersion
@@ -242,6 +244,7 @@ export function NodesPage() {
   const filtered = allNodes.filter((n) => {
     if (statusFilter === "online" && !n.online) return false
     if (statusFilter === "offline" && n.online) return false
+    if (statusFilter === "expired" && !isNodeExpired(n)) return false
     const q = search.trim().toLowerCase()
     if (!q) return true
     return (
@@ -381,7 +384,7 @@ export function NodesPage() {
           <Tabs
             value={statusFilter}
             onValueChange={(v) => {
-              setStatusFilter((v as "all" | "online" | "offline") || "all")
+              setStatusFilter((v as "all" | "online" | "offline" | "expired") || "all")
               setPage(1)
             }}
           >
@@ -391,6 +394,7 @@ export function NodesPage() {
                   { key: "all", label: t("nodes.filterAll"), count: allNodes.length },
                   { key: "online", label: t("nodes.online"), count: onlineCount },
                   { key: "offline", label: t("nodes.offline"), count: offlineCount },
+                  { key: "expired", label: t("nodes.expired"), count: expiredCount },
                 ] as const
               ).map((item) => (
                 <TabsTrigger key={item.key} value={item.key} className="gap-1.5">

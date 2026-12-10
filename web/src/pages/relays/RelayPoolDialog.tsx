@@ -8,6 +8,7 @@ import { Layers, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
 import { DatePickerWithPresets } from "@/components/common/DatePickerWithPresets"
+import { FormSwitchCard } from "@/components/common/FormControls"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -56,6 +57,7 @@ type PoolFormValues = {
   traffic_multiplier: number
   reset_day: number
   billing_cycle: string
+  auto_renew: boolean
   expire_date?: string
   remark?: string
 }
@@ -86,6 +88,7 @@ export function RelayPoolDialog({
         traffic_multiplier: z.coerce.number().min(0).max(100),
         reset_day: z.coerce.number().int().min(1).max(31),
         billing_cycle: z.string(),
+        auto_renew: z.boolean(),
         expire_date: z.string().optional(),
         remark: z.string().trim().optional(),
       }),
@@ -104,6 +107,7 @@ export function RelayPoolDialog({
       traffic_multiplier: 0,
       reset_day: 1,
       billing_cycle: "none",
+      auto_renew: false,
       expire_date: "",
       remark: "",
     },
@@ -132,6 +136,7 @@ export function RelayPoolDialog({
         traffic_multiplier: pool.traffic_multiplier || 0,
         reset_day: pool.reset_day || 1,
         billing_cycle: pool.billing_cycle || "none",
+        auto_renew: Boolean(pool.auto_renew),
         expire_date: toLocalDateInput(pool.expire_at),
         remark: pool.remark || "",
       })
@@ -148,6 +153,7 @@ export function RelayPoolDialog({
       traffic_multiplier: 0,
       reset_day: 1,
       billing_cycle: "none",
+      auto_renew: false,
       expire_date: "",
       remark: "",
     })
@@ -168,6 +174,7 @@ export function RelayPoolDialog({
         traffic_multiplier: Number(values.traffic_multiplier || 0),
         reset_day: Number(values.reset_day || 1),
         billing_cycle: values.billing_cycle !== "none" ? values.billing_cycle : "",
+        auto_renew: Boolean(values.auto_renew),
         expire_at,
         remark: values.remark?.trim() || "",
       }
@@ -237,7 +244,7 @@ export function RelayPoolDialog({
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid items-start gap-3 sm:grid-cols-2">
                 <FormField
                   control={form.control}
                   name="traffic_limit_gb"
@@ -275,19 +282,7 @@ export function RelayPoolDialog({
                       <FormItem>
                         <FormLabel>{t("relays.poolForm.multiplier")}</FormLabel>
                         <FormControl>
-                          <div className="relative">
-                            <Input
-                              type="number"
-                              min={0}
-                              max={100}
-                              step={0.1}
-                              className="pr-8 tabular-nums"
-                              {...field}
-                            />
-                            <span className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-xs text-muted-foreground">
-                              x
-                            </span>
-                          </div>
+                          <NumberInput min={0} max={100} step={0.1} unit="x" {...field} />
                         </FormControl>
                         <FormDescription>{t("relays.poolForm.multiplierDesc")}</FormDescription>
                         <FormMessage />
@@ -305,7 +300,7 @@ export function RelayPoolDialog({
                     <FormItem>
                       <FormLabel>{t("relays.poolForm.multiplier")}</FormLabel>
                       <FormControl>
-                        <NumberInput min={0.1} max={100} step={0.1} unit="x" {...field} />
+                        <NumberInput min={0} max={100} step={0.1} unit="x" {...field} />
                       </FormControl>
                       <FormDescription>{t("relays.poolForm.multiplierDesc")}</FormDescription>
                       <FormMessage />
@@ -314,7 +309,7 @@ export function RelayPoolDialog({
                 />
               )}
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid items-start gap-3 sm:grid-cols-2">
                 <FormField
                   control={form.control}
                   name="traffic_billing_mode"
@@ -356,7 +351,7 @@ export function RelayPoolDialog({
                 />
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2">
+              <div className="grid items-start gap-3 sm:grid-cols-2">
                 <FormField
                   control={form.control}
                   name="billing_cycle"
@@ -376,6 +371,9 @@ export function RelayPoolDialog({
                           </SelectItem>
                           <SelectItem value="quarterly">
                             {t("nodes.billingCycles.quarterly")}
+                          </SelectItem>
+                          <SelectItem value="semiannual">
+                            {t("nodes.billingCycles.semiannual")}
                           </SelectItem>
                           <SelectItem value="yearly">{t("nodes.billingCycles.yearly")}</SelectItem>
                         </SelectContent>
@@ -403,6 +401,38 @@ export function RelayPoolDialog({
                   )}
                 />
               </div>
+
+              <FormField
+                control={form.control}
+                name="auto_renew"
+                render={({ field }) => {
+                  const cycle = form.watch("billing_cycle") || "none"
+                  const expireDate = form.watch("expire_date") || ""
+                  const renewable =
+                    Boolean(expireDate) &&
+                    (cycle === "monthly" ||
+                      cycle === "quarterly" ||
+                      cycle === "semiannual" ||
+                      cycle === "yearly")
+                  return (
+                    <FormItem>
+                      <FormControl>
+                        <FormSwitchCard
+                          label={t("nodes.form.autoRenew")}
+                          description={
+                            renewable
+                              ? t("nodes.form.autoRenewDesc")
+                              : t("nodes.form.autoRenewRequireCycle")
+                          }
+                          checked={renewable ? field.value : false}
+                          disabled={!renewable}
+                          onCheckedChange={field.onChange}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )
+                }}
+              />
 
               <FormField
                 control={form.control}

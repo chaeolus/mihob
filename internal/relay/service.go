@@ -27,6 +27,7 @@ type Store interface {
 	GetRelayPool(id int64) (*model.RelayPool, error)
 	AddRelayPoolTraffic(id, up, down, usedDelta int64) error
 	ResetRelayPoolTraffic(id int64) error
+	UpdateRelayPoolExpireAt(id int64, expireAt time.Time) error
 
 	ListRelayProviders() ([]model.RelayProvider, error)
 	GetRelayProvider(id int64) (*model.RelayProvider, error)
@@ -577,6 +578,16 @@ func (s *Service) Tick(now time.Time, loc *time.Location) []int64 {
 		p := pools[i]
 		liveIDs[p.ID] = true
 
+		wasExpired := p.IsExpired(now)
+		if nextExp, ok := p.AdvanceExpireAt(now, loc); ok {
+			if err := s.store.UpdateRelayPoolExpireAt(p.ID, nextExp); err == nil {
+				p.ExpireAt = &nextExp
+				if wasExpired {
+					markPoolNodes(p.ID)
+				}
+			}
+		}
+
 		if p.ShouldReset(now, loc) {
 			wasExceeded := p.IsQuotaExceeded()
 			if err := s.store.ResetRelayPoolTraffic(p.ID); err == nil {
@@ -588,7 +599,7 @@ func (s *Service) Tick(now time.Time, loc *time.Location) []int64 {
 		}
 
 		active := p.IsActive(now)
-		if prev, exists := s.knownPoolActive[p.ID]; exists && prev && !active {
+		if prev, exists := s.knownPoolActive[p.ID]; exists && prev != active {
 			markPoolNodes(p.ID)
 		}
 		s.knownPoolActive[p.ID] = active

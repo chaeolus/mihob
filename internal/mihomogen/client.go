@@ -94,7 +94,7 @@ func RenderUserSubscriptionComplete(
 	}
 
 	for _, nw := range nodes {
-		if !nw.Node.Enabled || nw.Node.IsQuotaExceeded() {
+		if !nw.Node.IsActive(now) {
 			continue
 		}
 		if !user.AccessPolicy.MatchNode(&nw.Node) {

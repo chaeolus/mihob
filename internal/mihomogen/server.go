@@ -49,7 +49,7 @@ func GenerateServerConfig(
 	usedCerts := map[int64]*model.Certificate{}
 	var relayProxies []any
 
-	if node.Enabled && !node.IsQuotaExceeded() {
+	if node.IsActive(now) {
 		var relayPlan relay.ServerPlan
 		if opts != nil {
 			relayPlan = relay.PlanNodeServer(node, relay.ClusterState{

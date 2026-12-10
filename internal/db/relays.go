@@ -192,22 +192,23 @@ func (s *Store) ReorderRelayProviders(ids []int64) error {
 
 // --- Relay Pools ---
 
-const relayPoolSelectCols = `id, name, enabled, default_host, traffic_limit, traffic_used, upload_used, download_used, traffic_billing_mode, traffic_multiplier, reset_day, last_reset_at, expire_at, billing_cycle, remark, sort_order, created_at, updated_at`
+const relayPoolSelectCols = `id, name, enabled, default_host, traffic_limit, traffic_used, upload_used, download_used, traffic_billing_mode, traffic_multiplier, reset_day, last_reset_at, expire_at, billing_cycle, auto_renew, remark, sort_order, created_at, updated_at`
 
 func scanRelayPool(row interface{ Scan(...any) error }) (*model.RelayPool, error) {
 	var p model.RelayPool
-	var enabled int
+	var enabled, autoRenew int
 	var lastReset, expireAt sql.NullTime
 	err := row.Scan(
 		&p.ID, &p.Name, &enabled, &p.DefaultHost,
 		&p.TrafficLimit, &p.TrafficUsed, &p.UploadUsed, &p.DownloadUsed,
-		&p.TrafficBillingMode, &p.TrafficMultiplier, &p.ResetDay, &lastReset, &expireAt, &p.BillingCycle,
+		&p.TrafficBillingMode, &p.TrafficMultiplier, &p.ResetDay, &lastReset, &expireAt, &p.BillingCycle, &autoRenew,
 		&p.Remark, &p.SortOrder, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	p.Enabled = enabled == 1
+	p.AutoRenew = autoRenew == 1
 	p.TrafficBillingMode = model.NormalizeTrafficBillingMode(p.TrafficBillingMode)
 	if lastReset.Valid {
 		t := lastReset.Time
@@ -267,10 +268,10 @@ func (s *Store) CreateRelayPool(p *model.RelayPool) error {
 	p.SortOrder = maxSort + 1
 
 	res, err := s.db.Exec(
-		`INSERT INTO relay_pools(name, enabled, default_host, traffic_limit, traffic_billing_mode, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, sort_order, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO relay_pools(name, enabled, default_host, traffic_limit, traffic_billing_mode, traffic_multiplier, reset_day, expire_at, billing_cycle, auto_renew, remark, sort_order, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		p.Name, boolToInt(p.Enabled), p.DefaultHost,
-		p.TrafficLimit, p.TrafficBillingMode, p.TrafficMultiplier, p.ResetDay, p.ExpireAt, p.BillingCycle,
+		p.TrafficLimit, p.TrafficBillingMode, p.TrafficMultiplier, p.ResetDay, p.ExpireAt, p.BillingCycle, boolToInt(p.AutoRenew),
 		p.Remark, p.SortOrder, now, now,
 	)
 	if err != nil {
@@ -287,14 +288,22 @@ func (s *Store) UpdateRelayPool(p *model.RelayPool) error {
 	normalizeRelayPoolFields(p)
 
 	_, err := s.db.Exec(
-		`UPDATE relay_pools SET name=?, enabled=?, default_host=?, traffic_limit=?, traffic_billing_mode=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, updated_at=? WHERE id=?`,
+		`UPDATE relay_pools SET name=?, enabled=?, default_host=?, traffic_limit=?, traffic_billing_mode=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, auto_renew=?, remark=?, updated_at=? WHERE id=?`,
 		p.Name, boolToInt(p.Enabled), p.DefaultHost,
-		p.TrafficLimit, p.TrafficBillingMode, p.TrafficMultiplier, p.ResetDay, p.ExpireAt, p.BillingCycle,
+		p.TrafficLimit, p.TrafficBillingMode, p.TrafficMultiplier, p.ResetDay, p.ExpireAt, p.BillingCycle, boolToInt(p.AutoRenew),
 		p.Remark, now, p.ID,
 	)
 	if err == nil {
 		p.UpdatedAt = now
 	}
+	return err
+}
+
+func (s *Store) UpdateRelayPoolExpireAt(id int64, expireAt time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE relay_pools SET expire_at=?, updated_at=? WHERE id=?`,
+		expireAt.UTC(), time.Now().UTC(), id,
+	)
 	return err
 }
 

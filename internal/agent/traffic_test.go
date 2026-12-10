@@ -47,3 +47,22 @@ func TestTrafficCollectorDrainAndRestore(t *testing.T) {
 		t.Fatalf("unexpected merged inbound traffic: %+v", merged.Inbounds)
 	}
 }
+
+func TestExtractRootDomain(t *testing.T) {
+	cases := []struct {
+		sniff, host, destIP string
+		want                string
+	}{
+		{"", "rr3---sn-xxx.googlevideo.com", "", "googlevideo.com"},
+		{"api.github.com", "1.2.3.4", "", "github.com"},
+		{"", "www.bbc.co.uk:443", "", "bbc.co.uk"},
+		{"", "149.154.167.91", "149.154.167.91", "_ip_"},
+		{"", "", "2606:4700::1", "_ip_"},
+		{"", "", "", ""},
+	}
+	for _, tc := range cases {
+		if got := extractRootDomain(tc.sniff, tc.host, tc.destIP); got != tc.want {
+			t.Fatalf("extractRootDomain(%q,%q,%q) = %q, want %q", tc.sniff, tc.host, tc.destIP, got, tc.want)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -112,6 +113,7 @@ CREATE TABLE IF NOT EXISTS nodes (
 	last_reset_at DATETIME,
 	expire_at DATETIME,
 	billing_cycle TEXT NOT NULL DEFAULT '',
+	auto_renew INTEGER NOT NULL DEFAULT 0,
 	remark TEXT NOT NULL DEFAULT '',
 	server_template_id INTEGER,
 	server_log_level TEXT NOT NULL DEFAULT '',
@@ -219,6 +221,16 @@ CREATE TABLE IF NOT EXISTS traffic_protocol_hourly (
 	PRIMARY KEY(bucket, protocol)
 );
 
+CREATE TABLE IF NOT EXISTS traffic_domain_daily (
+	bucket_day TEXT NOT NULL,
+	node_id INTEGER NOT NULL DEFAULT 0,
+	user_id INTEGER NOT NULL DEFAULT 0,
+	domain TEXT NOT NULL,
+	upload INTEGER NOT NULL DEFAULT 0,
+	download INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY(bucket_day, node_id, user_id, domain)
+);
+
 CREATE TABLE IF NOT EXISTS notification_channels (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL,
@@ -298,6 +310,7 @@ CREATE TABLE IF NOT EXISTS relay_pools (
 	last_reset_at DATETIME,
 	expire_at DATETIME,
 	billing_cycle TEXT NOT NULL DEFAULT '',
+	auto_renew INTEGER NOT NULL DEFAULT 0,
 	remark TEXT NOT NULL DEFAULT '',
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
@@ -373,6 +386,9 @@ CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_bucket ON traffic_user_n
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_user ON traffic_user_node_hourly(user_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_node ON traffic_user_node_hourly(node_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_protocol_hourly_bucket ON traffic_protocol_hourly(bucket);
+CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_day ON traffic_domain_daily(bucket_day);
+CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_node ON traffic_domain_daily(node_id, bucket_day);
+CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_user ON traffic_domain_daily(user_id, bucket_day);
 CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(created_at DESC);
 `
 	if _, err := s.db.Exec(schema); err != nil {
@@ -382,6 +398,12 @@ CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(cr
 		return err
 	}
 	if err := s.ensureColumn("nodes", "billing_cycle", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("nodes", "auto_renew", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_pools", "auto_renew", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("nodes", "tags", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
@@ -723,9 +745,12 @@ func (s *Store) GetEffectiveLocation() (string, *time.Location) {
 
 func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	out := &model.SystemSettings{
-		AgentImage: "ghcr.io/tom2almighty/mihob-agent:latest",
-		SubPath:    "sub",
-		GeoXURLs:   model.DefaultGeoXURLs(),
+		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
+		SubPath:                  "sub",
+		GeoXURLs:                 model.DefaultGeoXURLs(),
+		NodeExpireDeleteDays:     0,
+		DomainStatsEnabled:       false,
+		DomainStatsRetentionDays: 30,
 	}
 	if v, err := s.GetSetting("hub_public_url"); err == nil {
 		out.HubPublicURL = v
@@ -780,6 +805,20 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 			} else {
 				out.GeoXURLs.ASN = def.ASN
 			}
+		}
+	}
+	if v, err := s.GetSetting("node_expire_delete_days"); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
+			out.NodeExpireDeleteDays = n
+		}
+	}
+	if v, err := s.GetSetting("domain_stats_enabled"); err == nil {
+		v = strings.TrimSpace(v)
+		out.DomainStatsEnabled = v == "1" || strings.EqualFold(v, "true")
+	}
+	if v, err := s.GetSetting("domain_stats_retention_days"); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
+			out.DomainStatsRetentionDays = n
 		}
 	}
 	return out, nil
@@ -837,6 +876,20 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 		if err := s.SetSetting("geox_urls", string(raw)); err != nil {
 			return err
 		}
+	}
+	deleteDays := max(st.NodeExpireDeleteDays, 0)
+	if err := s.SetSetting("node_expire_delete_days", strconv.Itoa(deleteDays)); err != nil {
+		return err
+	}
+	if err := s.SetSetting("domain_stats_enabled", strconv.Itoa(boolToInt(st.DomainStatsEnabled))); err != nil {
+		return err
+	}
+	retDays := st.DomainStatsRetentionDays
+	if retDays < 1 {
+		retDays = 30
+	}
+	if err := s.SetSetting("domain_stats_retention_days", strconv.Itoa(retDays)); err != nil {
+		return err
 	}
 	return nil
 }

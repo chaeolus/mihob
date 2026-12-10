@@ -7,6 +7,7 @@ import { Loader2, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
 import { CopyButton, ErrorState } from "@/components/common/CommonUI"
+import { FormSwitchCard } from "@/components/common/FormControls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -19,6 +20,7 @@ import {
   FormMessage,
 } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
+import { NumberInput } from "@/components/ui/number-field"
 import {
   Select,
   SelectContent,
@@ -38,6 +40,7 @@ const RESERVED_SUB_SEGMENTS = new Set([
   "install",
   "healthz",
   "login",
+  "traffic",
   "nodes",
   "relays",
   "certificates",
@@ -79,6 +82,9 @@ type HubFormValues = {
   timezone: string
   custom_timezone?: string
   sub_path: string
+  node_expire_delete_days: number
+  domain_stats_enabled: boolean
+  domain_stats_retention_days: number
 }
 
 export function HubTab() {
@@ -100,6 +106,9 @@ export function HubTab() {
         timezone: z.string().trim(),
         custom_timezone: z.string().trim().optional(),
         sub_path: z.string().trim().refine(isValidSubPath, t("settings.validation.subPathInvalid")),
+        node_expire_delete_days: z.coerce.number().int().min(0).max(3650),
+        domain_stats_enabled: z.boolean(),
+        domain_stats_retention_days: z.coerce.number().int().min(1).max(365),
       }),
     [t]
   )
@@ -113,6 +122,9 @@ export function HubTab() {
       timezone: "auto",
       custom_timezone: "",
       sub_path: "sub",
+      node_expire_delete_days: 0,
+      domain_stats_enabled: false,
+      domain_stats_retention_days: 30,
     },
   })
 
@@ -128,6 +140,9 @@ export function HubTab() {
         timezone: tz === "" ? "auto" : isCommon ? tz : "custom",
         custom_timezone: isCommon ? "" : tz,
         sub_path: query.data.sub_path || "sub",
+        node_expire_delete_days: query.data.node_expire_delete_days ?? 0,
+        domain_stats_enabled: Boolean(query.data.domain_stats_enabled),
+        domain_stats_retention_days: query.data.domain_stats_retention_days ?? 30,
       })
     }
   }, [query.data, form])
@@ -146,12 +161,16 @@ export function HubTab() {
         site_description: (v.site_description || "").trim(),
         timezone: resolvedTZ,
         sub_path: v.sub_path.trim().replace(/^\/+|\/+$/g, "") || "sub",
+        node_expire_delete_days: Math.max(0, Number(v.node_expire_delete_days || 0)),
+        domain_stats_enabled: Boolean(v.domain_stats_enabled),
+        domain_stats_retention_days: Math.max(1, Number(v.domain_stats_retention_days || 30)),
       })
     },
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.settings, updated)
       qc.invalidateQueries({ queryKey: queryKeys.settings })
       qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-domains"] })
       updateSiteMeta(updated.site_title || "", updated.site_description || "")
       qc.invalidateQueries({ queryKey: queryKeys.publicTheme })
       toast.success(t("settings.toastSaved"))
@@ -367,6 +386,81 @@ export function HubTab() {
                 <CopyButton value={subUrlPreview} size="icon-sm" />
               </div>
               <p className="break-all font-mono text-xs text-foreground">{subUrlPreview}</p>
+            </div>
+
+            <Separator />
+
+            <div className="space-y-4">
+              <div className="space-y-1">
+                <h3 className="text-sm font-medium text-foreground">
+                  {t("settings.lifecycleSectionTitle")}
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  {t("settings.lifecycleSectionDesc")}
+                </p>
+              </div>
+
+              <FormField
+                control={form.control}
+                name="domain_stats_enabled"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormControl>
+                      <FormSwitchCard
+                        label={t("settings.domainStatsEnabled")}
+                        description={t("settings.domainStatsEnabledDesc")}
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              <div className="grid items-start gap-4 sm:grid-cols-2">
+                <FormField
+                  control={form.control}
+                  name="node_expire_delete_days"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("settings.nodeExpireDeleteDays")}</FormLabel>
+                      <FormControl>
+                        <NumberInput
+                          min={0}
+                          max={3650}
+                          step={1}
+                          unit={t("settings.daysUnit")}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>{t("settings.nodeExpireDeleteDaysDesc")}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="domain_stats_retention_days"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("settings.domainStatsRetentionDays")}</FormLabel>
+                      <FormControl>
+                        <NumberInput
+                          min={1}
+                          max={365}
+                          step={1}
+                          unit={t("settings.daysUnit")}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t("settings.domainStatsRetentionDaysDesc")}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
             </div>
 
             <div className="flex items-center justify-between gap-2 border-t border-border pt-4">

@@ -3,10 +3,22 @@ package agent
 import (
 	"context"
 	"log"
+	"net"
+	"sort"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"golang.org/x/net/publicsuffix"
+
 	"github.com/mihob/mihob/internal/protocol"
+)
+
+const (
+	maxDomainDeltasPerReport = 300
+	relayListenerPrefix      = "_mihob_relay_"
+	relayInternalUsername    = "_mihob_relay"
 )
 
 type connPrev struct {
@@ -21,14 +33,22 @@ type userKey struct {
 	inboundUser string
 }
 
+type domainKey struct {
+	inboundName string
+	inboundUser string
+	domain      string
+}
+
 type TrafficCollector struct {
-	sup *MihomoSupervisor
+	sup                *MihomoSupervisor
+	domainStatsEnabled atomic.Bool
 
 	mu                sync.Mutex
 	pendingNodeUp     int64
 	pendingNodeDown   int64
-	pendingUsers      map[userKey][2]int64 // [up, down]
-	pendingInbounds   map[string][2]int64  // [up, down]
+	pendingUsers      map[userKey][2]int64   // [up, down]
+	pendingInbounds   map[string][2]int64    // [up, down]
+	pendingDomains    map[domainKey][2]int64 // [up, down]
 	activeConnections int
 	upRate            int64
 	downRate          int64
@@ -40,7 +60,48 @@ func NewTrafficCollector(sup *MihomoSupervisor) *TrafficCollector {
 		sup:             sup,
 		pendingUsers:    make(map[userKey][2]int64),
 		pendingInbounds: make(map[string][2]int64),
+		pendingDomains:  make(map[domainKey][2]int64),
 	}
+}
+
+func (t *TrafficCollector) SetDomainStatsEnabled(enabled bool) {
+	t.domainStatsEnabled.Store(enabled)
+	if !enabled {
+		t.mu.Lock()
+		if len(t.pendingDomains) > 0 {
+			t.pendingDomains = make(map[domainKey][2]int64)
+		}
+		t.mu.Unlock()
+	}
+}
+
+func extractRootDomain(sniffHost, host, destIP string) string {
+	raw := strings.TrimSpace(sniffHost)
+	if raw == "" {
+		raw = strings.TrimSpace(host)
+	}
+	if raw != "" {
+		if h, _, err := net.SplitHostPort(raw); err == nil && h != "" {
+			raw = h
+		}
+		raw = strings.Trim(raw, "[]")
+		raw = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), ".")
+		if raw != "" {
+			if net.ParseIP(raw) != nil {
+				return "_ip_"
+			}
+			if len(raw) <= 253 && !strings.ContainsAny(raw, " \t\r\n/\\") {
+				if root, err := publicsuffix.EffectiveTLDPlusOne(raw); err == nil && root != "" {
+					return root
+				}
+				return raw
+			}
+		}
+	}
+	if strings.TrimSpace(destIP) != "" {
+		return "_ip_"
+	}
+	return ""
 }
 
 func (t *TrafficCollector) Start(ctx context.Context) {
@@ -100,10 +161,15 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			prevTotalUp = snap.UploadTotal
 			prevTotalDown = snap.DownloadTotal
 
-			// Track per-connection user & inbound deltas
+			// Track per-connection user, inbound, and optional root-domain deltas
+			collectDomains := t.domainStatsEnabled.Load()
 			nextConns := make(map[string]connPrev, len(snap.Connections))
 			userDeltas := make(map[userKey][2]int64)
 			inboundDeltas := make(map[string][2]int64)
+			var domainDeltas map[domainKey][2]int64
+			if collectDomains {
+				domainDeltas = make(map[domainKey][2]int64)
+			}
 			for _, c := range snap.Connections {
 				prev, existed := prevConns[c.ID]
 				var dUp, dDown int64
@@ -136,6 +202,21 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 						cur[0] += dUp
 						cur[1] += dDown
 						userDeltas[k] = cur
+					}
+					if collectDomains &&
+						c.Metadata.InboundUser != relayInternalUsername &&
+						!strings.HasPrefix(c.Metadata.InboundName, relayListenerPrefix) {
+						if dom := extractRootDomain(c.Metadata.SniffHost, c.Metadata.Host, c.Metadata.DestinationIP); dom != "" {
+							dk := domainKey{
+								inboundName: c.Metadata.InboundName,
+								inboundUser: c.Metadata.InboundUser,
+								domain:      dom,
+							}
+							dCur := domainDeltas[dk]
+							dCur[0] += dUp
+							dCur[1] += dDown
+							domainDeltas[dk] = dCur
+						}
 					}
 				}
 
@@ -174,6 +255,14 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 				cur[1] += v[1]
 				t.pendingInbounds[name] = cur
 			}
+			if collectDomains && t.domainStatsEnabled.Load() {
+				for dk, v := range domainDeltas {
+					cur := t.pendingDomains[dk]
+					cur[0] += v[0]
+					cur[1] += v[1]
+					t.pendingDomains[dk] = cur
+				}
+			}
 			t.activeConnections = len(snap.Connections)
 			t.upRate = upRate
 			t.downRate = downRate
@@ -198,7 +287,7 @@ func (t *TrafficCollector) SnapshotLive() (activeConns int, upRate, downRate int
 func (t *TrafficCollector) DrainReport() *protocol.TrafficReportPayload {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.pendingNodeUp == 0 && t.pendingNodeDown == 0 && len(t.pendingUsers) == 0 && len(t.pendingInbounds) == 0 {
+	if t.pendingNodeUp == 0 && t.pendingNodeDown == 0 && len(t.pendingUsers) == 0 && len(t.pendingInbounds) == 0 && len(t.pendingDomains) == 0 {
 		return nil
 	}
 	users := make([]protocol.UserTrafficDelta, 0, len(t.pendingUsers))
@@ -218,16 +307,47 @@ func (t *TrafficCollector) DrainReport() *protocol.TrafficReportPayload {
 			Download:    v[1],
 		})
 	}
+	var domains []protocol.DomainTrafficDelta
+	if len(t.pendingDomains) > 0 {
+		domains = make([]protocol.DomainTrafficDelta, 0, len(t.pendingDomains))
+		for dk, v := range t.pendingDomains {
+			domains = append(domains, protocol.DomainTrafficDelta{
+				InboundName: dk.inboundName,
+				InboundUser: dk.inboundUser,
+				Domain:      dk.domain,
+				Upload:      v[0],
+				Download:    v[1],
+			})
+		}
+		if len(domains) > maxDomainDeltasPerReport {
+			sort.Slice(domains, func(i, j int) bool {
+				return (domains[i].Upload + domains[i].Download) > (domains[j].Upload + domains[j].Download)
+			})
+			kept := domains[:maxDomainDeltasPerReport-1]
+			var otherUp, otherDown int64
+			for _, d := range domains[maxDomainDeltasPerReport-1:] {
+				otherUp += d.Upload
+				otherDown += d.Download
+			}
+			domains = append(kept, protocol.DomainTrafficDelta{
+				Domain:   "_other_",
+				Upload:   otherUp,
+				Download: otherDown,
+			})
+		}
+	}
 	rep := &protocol.TrafficReportPayload{
 		NodeUpload:   t.pendingNodeUp,
 		NodeDownload: t.pendingNodeDown,
 		Users:        users,
 		Inbounds:     inbounds,
+		Domains:      domains,
 	}
 	t.pendingNodeUp = 0
 	t.pendingNodeDown = 0
 	t.pendingUsers = make(map[userKey][2]int64)
 	t.pendingInbounds = make(map[string][2]int64)
+	t.pendingDomains = make(map[domainKey][2]int64)
 	return rep
 }
 
@@ -255,5 +375,17 @@ func (t *TrafficCollector) RestoreReport(rep *protocol.TrafficReportPayload) {
 		cur[0] += inb.Upload
 		cur[1] += inb.Download
 		t.pendingInbounds[inb.InboundName] = cur
+	}
+	if t.domainStatsEnabled.Load() {
+		for _, d := range rep.Domains {
+			if d.Domain == "" {
+				continue
+			}
+			dk := domainKey{inboundName: d.InboundName, inboundUser: d.InboundUser, domain: d.Domain}
+			cur := t.pendingDomains[dk]
+			cur[0] += d.Upload
+			cur[1] += d.Download
+			t.pendingDomains[dk] = cur
+		}
 	}
 }

@@ -140,6 +140,7 @@ func ResolveRouteRuntime(r *model.RelayRoute, nodes []model.Node, inbounds []mod
 	}
 	entryNodeID := *r.EntryNodeID
 
+	now := time.Now().UTC()
 	var targetInbound *model.Inbound
 	var targetNode *model.Node
 	var targetInboundID int64
@@ -150,7 +151,7 @@ func ResolveRouteRuntime(r *model.RelayRoute, nodes []model.Node, inbounds []mod
 			return "", nil, nil, false
 		}
 		targetNode = FindNodeByID(targetInbound.NodeID, nodes)
-		if targetNode == nil || !targetNode.Enabled || targetNode.IsQuotaExceeded() {
+		if targetNode == nil || !targetNode.IsActive(now) {
 			return "", nil, nil, false
 		}
 		if targetNode.ID == entryNodeID {
@@ -163,7 +164,7 @@ func ResolveRouteRuntime(r *model.RelayRoute, nodes []model.Node, inbounds []mod
 			return "", nil, nil, false
 		}
 		exitNode = FindNodeByID(*r.ExitNodeID, nodes)
-		if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() {
+		if exitNode == nil || !exitNode.IsActive(now) {
 			return "", nil, nil, false
 		}
 		exitInbound = ResolveExitInbound(r, exitNode.ID, targetInboundID, inbounds)
@@ -449,12 +450,12 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 				continue
 			}
 			entryNode := nodeByID[*r.EntryNodeID]
-			if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() || entryNode.ID == node.ID {
+			if entryNode == nil || !entryNode.IsActive(now) || entryNode.ID == node.ID {
 				continue
 			}
 			if r.ExitNodeID != nil {
 				exitNode := nodeByID[*r.ExitNodeID]
-				if exitNode == nil || !exitNode.Enabled || exitNode.IsQuotaExceeded() || exitNode.ID == entryNode.ID {
+				if exitNode == nil || !exitNode.IsActive(now) || exitNode.ID == entryNode.ID {
 					continue
 				}
 			}
@@ -507,13 +508,14 @@ func BuildTopologyEdges(state ClusterState) TopologyEdges {
 		}
 	}
 
+	now := time.Now().UTC()
 	for i := range state.Routes {
 		r := &state.Routes[i]
 		if !r.Enabled || r.IsExternal() || r.IsChain() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 {
 			continue
 		}
 		entryNode := FindNodeByID(*r.EntryNodeID, state.Nodes)
-		if entryNode == nil || !entryNode.Enabled || entryNode.IsQuotaExceeded() {
+		if entryNode == nil || !entryNode.IsActive(now) {
 			continue
 		}
 		var targetInboundID int64
@@ -525,7 +527,7 @@ func BuildTopologyEdges(state ClusterState) TopologyEdges {
 		}
 		if r.ExitNodeID != nil {
 			exitNode := FindNodeByID(*r.ExitNodeID, state.Nodes)
-			if exitNode != nil && exitNode.Enabled && !exitNode.IsQuotaExceeded() {
+			if exitNode != nil && exitNode.IsActive(now) {
 				addEdge(entryNode.ID, exitNode.ID)
 				if exitInbound := ResolveExitInbound(r, exitNode.ID, targetInboundID, state.Inbounds); exitInbound != nil {
 					edges.ExitInboundIDs[exitInbound.ID] = true

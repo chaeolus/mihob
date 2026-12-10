@@ -12,6 +12,7 @@ import type {
   DatabaseCleanupResult,
   DatabaseStatsResponse,
   DatabaseVacuumResult,
+  DomainTrafficReport,
   GeoDataFileStatus,
   GeoDataTagsResponse,
   Inbound,
@@ -37,6 +38,7 @@ import type {
   Template,
   ThemeConfig,
   TrafficBreakdown,
+  TrafficNodeFilter,
   User,
   WARPRegisterResult,
 } from "./types"
@@ -108,8 +110,32 @@ export const queryKeys = {
   dashboard: ["dashboard"] as const,
   dashboardRange: (range: DashboardRange, start = "", end = "") =>
     ["dashboard", range, start, end] as const,
-  dashboardTrafficBreakdown: (range: DashboardRange, start = "", end = "") =>
-    ["dashboard", "traffic-breakdown", range, start, end] as const,
+  dashboardTrafficBreakdown: (
+    range: DashboardRange,
+    start = "",
+    end = "",
+    nodeFilter: TrafficNodeFilter = "all"
+  ) => ["dashboard", "traffic-breakdown", range, start, end, nodeFilter] as const,
+  dashboardTrafficDomains: (
+    range: DashboardRange,
+    start = "",
+    end = "",
+    nodeFilter: TrafficNodeFilter = "all",
+    nodeId = 0,
+    userId = 0,
+    search = ""
+  ) =>
+    [
+      "dashboard",
+      "traffic-domains",
+      range,
+      start,
+      end,
+      nodeFilter,
+      nodeId,
+      userId,
+      search,
+    ] as const,
   dashboardTrafficSeries: (
     range: DashboardRange,
     dimension: DashboardTrafficDimension,
@@ -167,14 +193,51 @@ export const api = {
     }
     return request<DashboardData>(`/api/dashboard?${qs.toString()}`)
   },
-  dashboardTrafficBreakdown: (params: DashboardRangeParams | DashboardRange = "24h") => {
-    const p: DashboardRangeParams = typeof params === "string" ? { range: params } : params
+  dashboardTrafficBreakdown: (
+    params: (DashboardRangeParams & { nodeFilter?: TrafficNodeFilter }) | DashboardRange = "24h"
+  ) => {
+    const p: DashboardRangeParams & { nodeFilter?: TrafficNodeFilter } =
+      typeof params === "string" ? { range: params } : params
     const qs = new URLSearchParams({ range: p.range })
     if (p.range === "custom" && p.start && p.end) {
       qs.set("start", p.start)
       qs.set("end", p.end)
     }
+    if (p.nodeFilter && p.nodeFilter !== "all") {
+      qs.set("node_filter", p.nodeFilter)
+    }
     return request<TrafficBreakdown>(`/api/dashboard/traffic-breakdown?${qs.toString()}`)
+  },
+  dashboardTrafficDomains: (
+    params: DashboardRangeParams & {
+      nodeFilter?: TrafficNodeFilter
+      nodeId?: number
+      userId?: number
+      search?: string
+      limit?: number
+    }
+  ) => {
+    const qs = new URLSearchParams({ range: params.range })
+    if (params.range === "custom" && params.start && params.end) {
+      qs.set("start", params.start)
+      qs.set("end", params.end)
+    }
+    if (params.nodeFilter && params.nodeFilter !== "all") {
+      qs.set("node_filter", params.nodeFilter)
+    }
+    if (params.nodeId && params.nodeId > 0) {
+      qs.set("node_id", String(params.nodeId))
+    }
+    if (params.userId && params.userId > 0) {
+      qs.set("user_id", String(params.userId))
+    }
+    if (params.search?.trim()) {
+      qs.set("search", params.search.trim())
+    }
+    if (params.limit && params.limit > 0) {
+      qs.set("limit", String(params.limit))
+    }
+    return request<DomainTrafficReport>(`/api/dashboard/traffic-domains?${qs.toString()}`)
   },
   dashboardTrafficSeries: (
     range: DashboardRange,
@@ -512,7 +575,10 @@ export const api = {
     request<DatabaseVacuumResult>("/api/settings/database/vacuum", { method: "POST" }),
   cleanupDatabase: (body: {
     traffic_older_than_days?: number
+    domain_traffic_older_than_days?: number
     clear_notification_logs?: boolean
+    clear_deleted_node_traffic?: boolean
+    delete_expired_offline_nodes_days?: number
   }) =>
     request<DatabaseCleanupResult>("/api/settings/database/cleanup", {
       method: "POST",

@@ -436,6 +436,54 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		}
 	}
 
+	// Record root-domain traffic when globally enabled
+	if len(report.Domains) > 0 {
+		if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil && st.DomainStatsEnabled {
+			userIDCache := make(map[string]int64)
+			type aggKey struct {
+				userID int64
+				domain string
+			}
+			agg := make(map[aggKey][2]int64, len(report.Domains))
+			for _, d := range report.Domains {
+				if d.Domain == "" || (d.Upload <= 0 && d.Download <= 0) {
+					continue
+				}
+				if d.InboundUser == model.RelayUsername {
+					continue
+				}
+				var uid int64
+				if d.InboundUser != "" {
+					if cached, ok := userIDCache[d.InboundUser]; ok {
+						uid = cached
+					} else if u, uErr := m.store.GetUserByIdentifier(d.InboundUser); uErr == nil && u != nil {
+						uid = u.ID
+						userIDCache[d.InboundUser] = uid
+					} else {
+						userIDCache[d.InboundUser] = 0
+					}
+				}
+				k := aggKey{userID: uid, domain: d.Domain}
+				cur := agg[k]
+				cur[0] += d.Upload
+				cur[1] += d.Download
+				agg[k] = cur
+			}
+			if len(agg) > 0 {
+				entries := make([]db.DomainTrafficEntry, 0, len(agg))
+				for k, v := range agg {
+					entries = append(entries, db.DomainTrafficEntry{
+						UserID:   k.userID,
+						Domain:   k.domain,
+						Upload:   v[0],
+						Download: v[1],
+					})
+				}
+				_ = m.store.RecordDomainTrafficBatch(nodeID, entries, now)
+			}
+		}
+	}
+
 	// Re-check node quota
 	prevNodeUsed := node.TrafficUsed
 	node.TrafficUsed += nodeUsedDelta
@@ -572,11 +620,16 @@ func (m *WSManager) PushConfigToNode(nodeID int64) error {
 		return nil
 	}
 
+	domainStatsEnabled := false
+	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
+		domainStatsEnabled = st.DomainStatsEnabled
+	}
 	env, err := protocol.NewEnvelope(protocol.MsgPushConfig, crypto.RandomHex(6), protocol.PushConfigPayload{
-		ConfigYAML:       bundle.ConfigYAML,
-		ConfigHash:       bundle.ConfigHash,
-		Certs:            bundle.Certs,
-		TrafficInterface: node.TrafficInterface,
+		ConfigYAML:         bundle.ConfigYAML,
+		ConfigHash:         bundle.ConfigHash,
+		Certs:              bundle.Certs,
+		TrafficInterface:   node.TrafficInterface,
+		DomainStatsEnabled: domainStatsEnabled,
 	})
 	if err != nil {
 		return err

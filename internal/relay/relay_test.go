@@ -98,6 +98,15 @@ func (s *stubStore) GetRelayPool(id int64) (*model.RelayPool, error) {
 	return &p, nil
 }
 
+func (s *stubStore) UpdateRelayPoolExpireAt(id int64, expireAt time.Time) error {
+	if p, ok := s.pools[id]; ok {
+		exp := expireAt
+		p.ExpireAt = &exp
+		s.pools[id] = p
+	}
+	return nil
+}
+
 func (s *stubStore) AddRelayPoolTraffic(id, up, down, usedDelta int64) error {
 	cur := s.poolTraffic[id]
 	cur[0] += up

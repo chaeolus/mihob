@@ -1177,7 +1177,7 @@ export function RelaysPage() {
                           {days !== null ? (
                             <span
                               className={cn(
-                                "text-xs tabular-nums",
+                                "inline-flex items-center gap-1 text-xs tabular-nums",
                                 days <= 0
                                   ? "font-medium text-destructive"
                                   : days <= 7
@@ -1185,6 +1185,9 @@ export function RelaysPage() {
                                     : "text-muted-foreground"
                               )}
                             >
+                              {pool.auto_renew && (
+                                <RefreshCw className="size-3 shrink-0 opacity-75" />
+                              )}
                               {days <= 0 ? t("nodes.expired") : t("nodes.daysLeft", { days })}
                             </span>
                           ) : (

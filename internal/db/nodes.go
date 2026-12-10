@@ -11,7 +11,7 @@ import (
 
 func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 	var n model.Node
-	var enabled int
+	var enabled, autoRenew int
 	var tagsJSON string
 	var outboundJSON string
 	var serverTmplID, serverIPv6 sql.NullInt64
@@ -20,7 +20,7 @@ func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 		&n.ID, &n.Name, &n.Host, &tagsJSON, &n.Token, &enabled,
 		&n.TrafficLimit, &n.TrafficUsed, &n.UploadUsed, &n.DownloadUsed,
 		&n.TrafficSource, &n.TrafficBillingMode, &n.TrafficInterface,
-		&n.TrafficMultiplier, &n.ResetDay, &lastReset, &expireAt, &n.BillingCycle, &n.Remark,
+		&n.TrafficMultiplier, &n.ResetDay, &lastReset, &expireAt, &n.BillingCycle, &autoRenew, &n.Remark,
 		&serverTmplID, &n.ServerLogLevel, &serverIPv6, &outboundJSON, &n.ExtraServerYAML,
 		&n.MihomoVersion, &n.AgentVersion, &n.ConfigHash, &n.ConfigStatus,
 		&n.ConfigError, &lastSeen, &n.CreatedAt, &n.UpdatedAt, &n.InboundCount,
@@ -31,6 +31,7 @@ func scanNode(row interface{ Scan(...any) error }) (*model.Node, error) {
 	n.TrafficSource = model.NormalizeTrafficSource(n.TrafficSource)
 	n.TrafficBillingMode = model.NormalizeTrafficBillingMode(n.TrafficBillingMode)
 	n.Enabled = enabled == 1
+	n.AutoRenew = autoRenew == 1
 	_ = json.Unmarshal([]byte(tagsJSON), &n.Tags)
 	n.Tags = model.NormalizeTags(n.Tags)
 	if outboundJSON != "" {
@@ -71,7 +72,7 @@ const nodeSelectSQL = `
 SELECT n.id, n.name, n.host, n.tags, n.token, n.enabled,
        n.traffic_limit, n.traffic_used, n.upload_used, n.download_used,
        n.traffic_source, n.traffic_billing_mode, n.traffic_interface,
-       n.traffic_multiplier, n.reset_day, n.last_reset_at, n.expire_at, n.billing_cycle, n.remark,
+       n.traffic_multiplier, n.reset_day, n.last_reset_at, n.expire_at, n.billing_cycle, n.auto_renew, n.remark,
        n.server_template_id, n.server_log_level, n.server_ipv6, n.outbound_config, n.extra_server_yaml,
        n.mihomo_version, n.agent_version, n.config_hash, n.config_status,
        n.config_error, n.last_seen_at, n.created_at, n.updated_at,
@@ -136,10 +137,10 @@ func (s *Store) CreateNode(n *model.Node) error {
 	n.OutboundConfig.Normalize()
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	res, err := s.db.Exec(
-		`INSERT INTO nodes(name, host, tags, token, enabled, traffic_limit, traffic_source, traffic_billing_mode, traffic_interface, traffic_multiplier, reset_day, expire_at, billing_cycle, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+		`INSERT INTO nodes(name, host, tags, token, enabled, traffic_limit, traffic_source, traffic_billing_mode, traffic_interface, traffic_multiplier, reset_day, expire_at, billing_cycle, auto_renew, remark, server_template_id, server_log_level, server_ipv6, outbound_config, extra_server_yaml, config_status, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
 		n.Name, n.Host, string(tagsJSON), n.Token, boolToInt(n.Enabled),
-		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
+		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, boolToInt(n.AutoRenew), n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, now,
 	)
 	if err != nil {
@@ -167,10 +168,18 @@ func (s *Store) UpdateNode(n *model.Node) error {
 	outboundJSON, _ := json.Marshal(n.OutboundConfig)
 	now := time.Now().UTC()
 	_, err := s.db.Exec(
-		`UPDATE nodes SET name=?, host=?, tags=?, enabled=?, traffic_limit=?, traffic_source=?, traffic_billing_mode=?, traffic_interface=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
+		`UPDATE nodes SET name=?, host=?, tags=?, enabled=?, traffic_limit=?, traffic_source=?, traffic_billing_mode=?, traffic_interface=?, traffic_multiplier=?, reset_day=?, expire_at=?, billing_cycle=?, auto_renew=?, remark=?, server_template_id=?, server_log_level=?, server_ipv6=?, outbound_config=?, extra_server_yaml=?, updated_at=? WHERE id=?`,
 		n.Name, n.Host, string(tagsJSON), boolToInt(n.Enabled),
-		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, n.Remark,
+		n.TrafficLimit, n.TrafficSource, n.TrafficBillingMode, n.TrafficInterface, n.TrafficMultiplier, n.ResetDay, n.ExpireAt, n.BillingCycle, boolToInt(n.AutoRenew), n.Remark,
 		n.ServerTemplateID, n.ServerLogLevel, nullBoolToSQL(n.ServerIPv6), string(outboundJSON), n.ExtraServerYAML, now, n.ID,
+	)
+	return err
+}
+
+func (s *Store) UpdateNodeExpireAt(id int64, expireAt time.Time) error {
+	_, err := s.db.Exec(
+		`UPDATE nodes SET expire_at=?, updated_at=? WHERE id=?`,
+		expireAt.UTC(), time.Now().UTC(), id,
 	)
 	return err
 }
@@ -230,6 +239,19 @@ func (s *Store) DeleteNode(id int64) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	// Collect inbound IDs belonging to this node before cascade delete so stale user access_policy refs can be pruned.
+	removedInbounds := map[int64]bool{}
+	if inRows, qErr := tx.Query(`SELECT id FROM inbounds WHERE node_id = ?`, id); qErr == nil {
+		for inRows.Next() {
+			var inID int64
+			if inRows.Scan(&inID) == nil && inID > 0 {
+				removedInbounds[inID] = true
+			}
+		}
+		_ = inRows.Close()
+	}
+
 	if _, err := tx.Exec(
 		`INSERT OR REPLACE INTO deleted_nodes(id, name) SELECT id, name FROM nodes WHERE id = ?`, id,
 	); err != nil {
@@ -238,6 +260,39 @@ func (s *Store) DeleteNode(id int64) error {
 	if _, err := tx.Exec(`DELETE FROM nodes WHERE id = ?`, id); err != nil {
 		return err
 	}
+
+	// Clean stale node/inbound references in users.access_policy JSON.
+	type policyUpdate struct {
+		userID int64
+		raw    string
+	}
+	var updates []policyUpdate
+	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
+		for uRows.Next() {
+			var uid int64
+			var raw string
+			if uRows.Scan(&uid, &raw) != nil || raw == "" || raw == "{}" {
+				continue
+			}
+			var pol model.AccessPolicy
+			if json.Unmarshal([]byte(raw), &pol) != nil {
+				continue
+			}
+			if pol.PruneRemovedRefs(id, removedInbounds) {
+				if encoded, mErr := json.Marshal(pol); mErr == nil {
+					updates = append(updates, policyUpdate{userID: uid, raw: string(encoded)})
+				}
+			}
+		}
+		_ = uRows.Close()
+	}
+	now := time.Now().UTC()
+	for _, up := range updates {
+		if _, err := tx.Exec(`UPDATE users SET access_policy = ?, updated_at = ? WHERE id = ?`, up.raw, now, up.userID); err != nil {
+			return err
+		}
+	}
+
 	return tx.Commit()
 }
 

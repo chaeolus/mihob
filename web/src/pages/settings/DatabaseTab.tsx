@@ -34,7 +34,10 @@ export function DatabaseTab() {
   const qc = useQueryClient()
   const [vacuumConfirmOpen, setVacuumConfirmOpen] = useState(false)
   const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false)
-  const [trafficDays, setTrafficDays] = useState<string>("90")
+  const [trafficDays, setTrafficDays] = useState<string>("0")
+  const [domainTrafficDays, setDomainTrafficDays] = useState<string>("0")
+  const [expiredOfflineDays, setExpiredOfflineDays] = useState<string>("0")
+  const [clearDeletedNodeTraffic, setClearDeletedNodeTraffic] = useState(false)
   const [clearLogs, setClearLogs] = useState(false)
 
   const statsQuery = useQuery({
@@ -77,17 +80,33 @@ export function DatabaseTab() {
     mutationFn: () =>
       api.cleanupDatabase({
         traffic_older_than_days: Number(trafficDays) || 0,
+        domain_traffic_older_than_days: Number(domainTrafficDays) || 0,
+        delete_expired_offline_nodes_days: Number(expiredOfflineDays) || 0,
+        clear_deleted_node_traffic: clearDeletedNodeTraffic,
         clear_notification_logs: clearLogs,
       }),
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: queryKeys.databaseStats })
       qc.invalidateQueries({ queryKey: queryKeys.notificationLogs })
+      qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-breakdown"] })
+      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-domains"] })
       setCleanupConfirmOpen(false)
+      setTrafficDays("0")
+      setDomainTrafficDays("0")
+      setExpiredOfflineDays("0")
+      setClearDeletedNodeTraffic(false)
       setClearLogs(false)
+      const totalTraffic =
+        (res.traffic_deleted ?? 0) +
+        (res.domain_traffic_deleted ?? 0) +
+        (res.deleted_node_traffic_removed ?? 0)
       toast.success(
-        t("settings.database.toastCleanupSuccess", {
-          traffic: res.traffic_deleted,
-          logs: res.logs_deleted,
+        t("settings.database.toastCleanupSummary", {
+          traffic: totalTraffic,
+          logs: res.logs_deleted ?? 0,
+          nodes: res.expired_nodes_deleted ?? 0,
         })
       )
     },
@@ -96,7 +115,12 @@ export function DatabaseTab() {
 
   const stats = statsQuery.data?.stats
   const runtime = statsQuery.data?.runtime
-  const canCleanup = Number(trafficDays) > 0 || clearLogs
+  const canCleanup =
+    Number(trafficDays) > 0 ||
+    Number(domainTrafficDays) > 0 ||
+    Number(expiredOfflineDays) > 0 ||
+    clearDeletedNodeTraffic ||
+    clearLogs
 
   return (
     <div className="space-y-6">
@@ -197,6 +221,16 @@ export function DatabaseTab() {
             <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
               {t("settings.database.countTemplates", { count: stats.table_counts.templates ?? 0 })}
             </Badge>
+            <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
+              {t("settings.database.countDomainRows", {
+                count: stats.table_counts.traffic_domain_daily ?? 0,
+              })}
+            </Badge>
+            <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
+              {t("settings.database.countDeletedNodes", {
+                count: stats.table_counts.deleted_nodes ?? 0,
+              })}
+            </Badge>
           </div>
         </>
       )}
@@ -282,27 +316,94 @@ export function DatabaseTab() {
         </div>
 
         <div className="space-y-3">
+          <div className="grid items-start gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-foreground">
+                {t("settings.database.pruneTrafficLabel")}
+              </div>
+              <Select value={trafficDays} onValueChange={(v) => setTrafficDays(v ?? "0")}>
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
+                  <SelectItem value="30">
+                    {t("settings.database.pruneDays", { days: 30 })}
+                  </SelectItem>
+                  <SelectItem value="90">
+                    {t("settings.database.pruneDays", { days: 90 })}
+                  </SelectItem>
+                  <SelectItem value="180">
+                    {t("settings.database.pruneDays", { days: 180 })}
+                  </SelectItem>
+                  <SelectItem value="365">
+                    {t("settings.database.pruneDays", { days: 365 })}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="text-xs font-medium text-foreground">
+                {t("settings.database.pruneDomainTrafficLabel")}
+              </div>
+              <Select
+                value={domainTrafficDays}
+                onValueChange={(v) => setDomainTrafficDays(v ?? "0")}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
+                  <SelectItem value="7">{t("settings.database.pruneDays", { days: 7 })}</SelectItem>
+                  <SelectItem value="30">
+                    {t("settings.database.pruneDays", { days: 30 })}
+                  </SelectItem>
+                  <SelectItem value="90">
+                    {t("settings.database.pruneDays", { days: 90 })}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
           <div className="space-y-1.5">
             <div className="text-xs font-medium text-foreground">
-              {t("settings.database.pruneTrafficLabel")}
+              {t("settings.database.pruneExpiredNodesLabel")}
             </div>
-            <Select value={trafficDays} onValueChange={(v) => setTrafficDays(v ?? "0")}>
+            <Select
+              value={expiredOfflineDays}
+              onValueChange={(v) => setExpiredOfflineDays(v ?? "0")}
+            >
               <SelectTrigger className="w-full sm:max-w-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
-                <SelectItem value="30">{t("settings.database.pruneDays", { days: 30 })}</SelectItem>
-                <SelectItem value="90">{t("settings.database.pruneDays", { days: 90 })}</SelectItem>
-                <SelectItem value="180">
-                  {t("settings.database.pruneDays", { days: 180 })}
+                <SelectItem value="7">
+                  {t("settings.database.pruneExpiredNodesDays", { days: 7 })}
                 </SelectItem>
-                <SelectItem value="365">
-                  {t("settings.database.pruneDays", { days: 365 })}
+                <SelectItem value="14">
+                  {t("settings.database.pruneExpiredNodesDays", { days: 14 })}
+                </SelectItem>
+                <SelectItem value="30">
+                  {t("settings.database.pruneExpiredNodesDays", { days: 30 })}
+                </SelectItem>
+                <SelectItem value="90">
+                  {t("settings.database.pruneExpiredNodesDays", { days: 90 })}
                 </SelectItem>
               </SelectContent>
             </Select>
           </div>
+
+          <FormSwitchCard
+            label={t("settings.database.clearDeletedNodeTrafficLabel")}
+            description={t("settings.database.clearDeletedNodeTrafficDesc")}
+            checked={clearDeletedNodeTraffic}
+            onCheckedChange={setClearDeletedNodeTraffic}
+          />
+
           <FormSwitchCard
             label={t("settings.database.clearLogsLabel")}
             checked={clearLogs}

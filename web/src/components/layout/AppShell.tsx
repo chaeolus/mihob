@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { NavLink, useLocation, useMatch, useNavigate } from "react-router-dom"
 import {
+  BarChart3,
   Bell,
   Check,
   ChevronsUpDown,
@@ -44,6 +45,7 @@ const SIDEBAR_STORAGE_KEY = "mihob_sidebar_collapsed"
 
 const NAV_ITEMS = [
   { to: "/", labelKey: "nav.dashboard" as const, icon: LayoutDashboard, end: true },
+  { to: "/traffic", labelKey: "nav.traffic" as const, icon: BarChart3 },
   { to: "/nodes", labelKey: "nav.nodes" as const, icon: Server },
   { to: "/relays", labelKey: "nav.relays" as const, icon: Waypoints },
   { to: "/certificates", labelKey: "nav.certificates" as const, icon: ShieldCheck },

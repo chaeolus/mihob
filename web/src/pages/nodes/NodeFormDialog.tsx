@@ -8,6 +8,7 @@ import { z } from "zod"
 import { Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { DatePickerWithPresets } from "@/components/common/DatePickerWithPresets"
+import { FormSwitchCard } from "@/components/common/FormControls"
 import { TagInput } from "@/components/common/TagInput"
 import { YamlEditor } from "@/components/common/YamlEditor"
 import { Button } from "@/components/ui/button"
@@ -64,6 +65,7 @@ type NodeFormValues = {
   reset_day: number
   expire_date?: string
   billing_cycle?: string
+  auto_renew: boolean
   enabled: boolean
   remark?: string
   server_template_id: string
@@ -173,6 +175,7 @@ export function NodeFormDialog({
           .max(31, t("nodes.form.validation.resetDayRange")),
         expire_date: z.string().optional(),
         billing_cycle: z.string().optional(),
+        auto_renew: z.boolean(),
         enabled: z.boolean(),
         remark: z.string().trim().optional(),
         server_template_id: z.string(),
@@ -198,6 +201,7 @@ export function NodeFormDialog({
       reset_day: 1,
       expire_date: "",
       billing_cycle: "none",
+      auto_renew: false,
       enabled: true,
       remark: "",
       server_template_id: "default",
@@ -234,6 +238,7 @@ export function NodeFormDialog({
           reset_day: node.reset_day || 1,
           expire_date: toLocalDateInput(node.expire_at),
           billing_cycle: node.billing_cycle || "none",
+          auto_renew: Boolean(node.auto_renew),
           enabled: node.enabled,
           remark: node.remark || "",
           server_template_id: node.server_template_id ? String(node.server_template_id) : "default",
@@ -259,6 +264,7 @@ export function NodeFormDialog({
           reset_day: 1,
           expire_date: "",
           billing_cycle: "none",
+          auto_renew: false,
           enabled: true,
           remark: "",
           server_template_id: "default",
@@ -289,6 +295,7 @@ export function NodeFormDialog({
         expire_at,
         billing_cycle:
           values.billing_cycle && values.billing_cycle !== "none" ? values.billing_cycle : "",
+        auto_renew: Boolean(values.auto_renew),
         enabled: values.enabled,
         remark: values.remark || "",
         server_template_id:
@@ -704,7 +711,7 @@ export function NodeFormDialog({
                     />
                   </div>
 
-                  <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="grid items-start gap-4 sm:grid-cols-2">
                     <FormField
                       control={form.control}
                       name="billing_cycle"
@@ -761,6 +768,38 @@ export function NodeFormDialog({
                       )}
                     />
                   </div>
+
+                  <FormField
+                    control={form.control}
+                    name="auto_renew"
+                    render={({ field }) => {
+                      const cycle = form.watch("billing_cycle") || "none"
+                      const expireDate = form.watch("expire_date") || ""
+                      const renewable =
+                        Boolean(expireDate) &&
+                        (cycle === "monthly" ||
+                          cycle === "quarterly" ||
+                          cycle === "semiannual" ||
+                          cycle === "yearly")
+                      return (
+                        <FormItem>
+                          <FormControl>
+                            <FormSwitchCard
+                              label={t("nodes.form.autoRenew")}
+                              description={
+                                renewable
+                                  ? t("nodes.form.autoRenewDesc")
+                                  : t("nodes.form.autoRenewRequireCycle")
+                              }
+                              checked={renewable ? field.value : false}
+                              disabled={!renewable}
+                              onCheckedChange={field.onChange}
+                            />
+                          </FormControl>
+                        </FormItem>
+                      )
+                    }}
+                  />
                 </TabsContent>
 
                 <TabsContent value="outbound" keepMounted className="mt-0 space-y-4">

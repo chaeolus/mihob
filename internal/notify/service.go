@@ -504,8 +504,25 @@ func (s *Service) OnNodeConnected(node *model.Node) {
 	s.Emit(model.NotifyEventNodeOnline, title, msg, "", 0)
 }
 
+func (s *Service) OnNodeDeleted(nodeID int64) {
+	if s == nil || nodeID <= 0 {
+		return
+	}
+	s.mu.Lock()
+	if t, ok := s.offlineTimers[nodeID]; ok {
+		t.Stop()
+		delete(s.offlineTimers, nodeID)
+	}
+	delete(s.notifiedOffline, nodeID)
+	s.mu.Unlock()
+}
+
 func (s *Service) OnNodeDisconnected(node *model.Node) {
 	if s == nil || node == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if node.IsExpired(now) && !node.CanAutoRenew() {
 		return
 	}
 	rules, ok := s.getRules()
@@ -520,14 +537,28 @@ func (s *Service) OnNodeDisconnected(node *model.Node) {
 	fire := func() {
 		s.mu.Lock()
 		delete(s.offlineTimers, nodeID)
-		s.notifiedOffline[nodeID] = true
 		s.mu.Unlock()
+
+		// Re-check persisted node state if available (e.g., node expired during delay)
+		if s.store != nil {
+			if latest, err := s.store.GetNode(nodeID); err == nil && latest != nil {
+				nowCheck := time.Now().UTC()
+				if latest.IsExpired(nowCheck) && !latest.CanAutoRenew() {
+					return
+				}
+				nodeName = latest.Name
+			}
+		}
 
 		// Re-check rule in case admin disabled it during delay
 		r, enabled := s.getRules()
 		if !enabled || !r.NodeOffline {
 			return
 		}
+		s.mu.Lock()
+		s.notifiedOffline[nodeID] = true
+		s.mu.Unlock()
+
 		title := fmt.Sprintf("节点离线告警 · %s", nodeName)
 		msg := fmt.Sprintf("节点「%s」与 Hub 断开连接（已持续 %d 秒未恢复）。\n时间：%s", nodeName, r.NodeOfflineDelaySec, time.Now().Format("2006-01-02 15:04:05 MST"))
 		s.Emit(model.NotifyEventNodeOffline, title, msg, "", 0)
@@ -613,21 +644,37 @@ func (s *Service) NotifyNodeExpiring(node *model.Node, daysLeft int) {
 	if !ok || !rules.NodeExpiring || node == nil || node.ExpireAt == nil {
 		return
 	}
+	if node.CanAutoRenew() {
+		return
+	}
 	if daysLeft > rules.NodeExpiringDays {
 		return
 	}
-	dayKey := time.Now().UTC().Format("2006-01-02")
-	dedupeKey := fmt.Sprintf("node_expire:%d:%s", node.ID, dayKey)
-	var title, statusLine string
+	var title, statusLine, dedupeKey string
+	cooldown := 24 * time.Hour
 	if daysLeft <= 0 {
-		title = fmt.Sprintf("节点已过期 · %s", node.Name)
-		statusLine = "该节点已到达或超过到期时间，请及时续费或处理。"
+		dedupeKey = fmt.Sprintf("node_expired_once:%d:%s", node.ID, node.ExpireAt.UTC().Format("2006-01-02"))
+		cooldown = 365 * 24 * time.Hour
+		title = fmt.Sprintf("节点已到期停服 · %s", node.Name)
+		statusLine = "该节点已到期，已自动停止分发并下线监听。"
 	} else {
+		dayKey := time.Now().UTC().Format("2006-01-02")
+		dedupeKey = fmt.Sprintf("node_expire:%d:%s", node.ID, dayKey)
 		title = fmt.Sprintf("节点即将到期 (剩 %d 天) · %s", daysLeft, node.Name)
 		statusLine = fmt.Sprintf("距离到期仅剩 %d 天（到期日：%s）。", daysLeft, node.ExpireAt.Format("2006-01-02"))
 	}
-	msg := fmt.Sprintf("节点「%s」续费提醒：\n%s", node.Name, statusLine)
-	s.Emit(model.NotifyEventNodeExpiring, title, msg, dedupeKey, 24*time.Hour)
+	msg := fmt.Sprintf("节点「%s」到期提醒：\n%s", node.Name, statusLine)
+	s.Emit(model.NotifyEventNodeExpiring, title, msg, dedupeKey, cooldown)
+}
+
+func (s *Service) NotifyNodeAutoDeleted(node *model.Node, graceDays int) {
+	rules, ok := s.getRules()
+	if !ok || !rules.NodeExpiring || node == nil {
+		return
+	}
+	title := fmt.Sprintf("已到期节点已自动清理 · %s", node.Name)
+	msg := fmt.Sprintf("节点「%s」到期已超过 %d 天宽限期且处于离线状态，已自动删除（历史流量记录已保留）。", node.Name, graceDays)
+	s.Emit(model.NotifyEventNodeExpiring, title, msg, fmt.Sprintf("node_auto_del:%d", node.ID), 24*time.Hour)
 }
 
 func (s *Service) NotifyCertRenew(cert *model.Certificate, success bool, errMsg string) {
@@ -845,13 +892,13 @@ func BuildScheduledReport(
 	if sc.IncludeExpiring {
 		var lines []string
 		for _, n := range nodes {
-			if n.ExpireAt == nil {
+			if n.ExpireAt == nil || n.CanAutoRenew() {
 				continue
 			}
 			days := int(math.Ceil(n.ExpireAt.Sub(now).Hours() / 24))
 			if days <= 14 {
 				if days <= 0 {
-					lines = append(lines, fmt.Sprintf("• 节点「%s」已过期", n.Name))
+					lines = append(lines, fmt.Sprintf("• 节点「%s」已到期", n.Name))
 				} else {
 					lines = append(lines, fmt.Sprintf("• 节点「%s」剩 %d 天到期 (%s)", n.Name, days, n.ExpireAt.Format("2006-01-02")))
 				}

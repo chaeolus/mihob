@@ -21,6 +21,7 @@ type relayPoolUpsertRequest struct {
 	ResetDay           int        `json:"reset_day"`
 	ExpireAt           *time.Time `json:"expire_at"`
 	BillingCycle       string     `json:"billing_cycle"`
+	AutoRenew          bool       `json:"auto_renew"`
 	Remark             string     `json:"remark"`
 }
 
@@ -69,6 +70,7 @@ func (s *Server) handleCreateRelayPool(w http.ResponseWriter, r *http.Request) {
 			ResetDay:           req.ResetDay,
 			ExpireAt:           req.ExpireAt,
 			BillingCycle:       req.BillingCycle,
+			AutoRenew:          req.AutoRenew,
 		},
 		Remark: req.Remark,
 	}
@@ -119,6 +121,7 @@ func (s *Server) handleUpdateRelayPool(w http.ResponseWriter, r *http.Request) {
 	existing.ResetDay = req.ResetDay
 	existing.ExpireAt = req.ExpireAt
 	existing.BillingCycle = req.BillingCycle
+	existing.AutoRenew = req.AutoRenew
 	existing.Remark = req.Remark
 
 	if err := s.relay.ValidateAndNormalizePool(existing); err != nil {

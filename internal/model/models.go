@@ -115,6 +115,7 @@ type TrafficQuota struct {
 	LastResetAt        *time.Time `json:"last_reset_at"`
 	ExpireAt           *time.Time `json:"expire_at"`
 	BillingCycle       string     `json:"billing_cycle"`
+	AutoRenew          bool       `json:"auto_renew"`
 }
 
 func (q *TrafficQuota) IsQuotaExceeded() bool {
@@ -123,6 +124,69 @@ func (q *TrafficQuota) IsQuotaExceeded() bool {
 
 func (q *TrafficQuota) IsExpired(now time.Time) bool {
 	return q != nil && q.ExpireAt != nil && now.After(*q.ExpireAt)
+}
+
+func BillingCycleMonths(cycle string) int {
+	switch strings.ToLower(strings.TrimSpace(cycle)) {
+	case "monthly":
+		return 1
+	case "quarterly":
+		return 3
+	case "semiannual":
+		return 6
+	case "yearly":
+		return 12
+	default:
+		return 0
+	}
+}
+
+func addCalendarMonths(t time.Time, months int) time.Time {
+	year, month, day := t.Date()
+	hour, min, sec := t.Clock()
+	nsec := t.Nanosecond()
+	loc := t.Location()
+
+	totalMonths := int(month-1) + months
+	targetYear := year + totalMonths/12
+	rem := totalMonths % 12
+	if rem < 0 {
+		rem += 12
+		targetYear--
+	}
+	targetMonth := time.Month(rem + 1)
+	maxDay := daysInMonth(targetYear, targetMonth)
+	if day > maxDay {
+		day = maxDay
+	}
+	return time.Date(targetYear, targetMonth, day, hour, min, sec, nsec, loc)
+}
+
+func (q *TrafficQuota) CanAutoRenew() bool {
+	return q != nil && q.AutoRenew && q.ExpireAt != nil && BillingCycleMonths(q.BillingCycle) > 0
+}
+
+// AdvanceExpireAt rolls ExpireAt forward by BillingCycle until it is after now.
+func (q *TrafficQuota) AdvanceExpireAt(now time.Time, loc *time.Location) (time.Time, bool) {
+	if !q.CanAutoRenew() || !q.IsExpired(now) {
+		return time.Time{}, false
+	}
+	months := BillingCycleMonths(q.BillingCycle)
+	if months <= 0 {
+		return time.Time{}, false
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	next := q.ExpireAt.In(loc)
+	nowLoc := now.In(loc)
+	for i := 0; i < 1200 && !next.After(nowLoc); i++ {
+		next = addCalendarMonths(next, months)
+	}
+	if !next.After(nowLoc) {
+		return time.Time{}, false
+	}
+	return next.UTC(), true
 }
 
 // ComputeMihomoDelta converts one-leg Mihomo byte counters into host-level traffic stats.
@@ -464,6 +528,14 @@ func (n *Node) IsQuotaExceeded() bool {
 	return n != nil && n.TrafficQuota.IsQuotaExceeded()
 }
 
+func (n *Node) IsActive(now time.Time) bool {
+	return n != nil && n.Enabled && !n.IsQuotaExceeded() && !n.IsExpired(now)
+}
+
+func (n *Node) IsNormal(now time.Time) bool {
+	return n != nil && n.Enabled && !n.IsExpired(now)
+}
+
 type Template struct {
 	ID          int64     `json:"id"`
 	Kind        string    `json:"kind"` // "client" | "server"
@@ -519,11 +591,19 @@ type TrafficBreakdownSummary struct {
 	Total    int64 `json:"total"`
 }
 
+const (
+	NodeStatusNormal   = "normal"
+	NodeStatusDisabled = "disabled"
+	NodeStatusExpired  = "expired"
+	NodeStatusDeleted  = "deleted"
+)
+
 type TrafficBreakdownNode struct {
 	NodeID      int64  `json:"node_id"`
 	NodeName    string `json:"node_name"`
 	Online      bool   `json:"online"`
 	Deleted     bool   `json:"deleted"`
+	NodeStatus  string `json:"node_status"`
 	Upload      int64  `json:"upload"`
 	Download    int64  `json:"download"`
 	Total       int64  `json:"total"`
@@ -542,23 +622,25 @@ type TrafficBreakdownUser struct {
 }
 
 type TrafficBreakdownUserNode struct {
-	UserID   int64  `json:"user_id"`
-	Username string `json:"username"`
-	NodeID   int64  `json:"node_id"`
-	NodeName string `json:"node_name"`
-	Deleted  bool   `json:"deleted"`
-	Upload   int64  `json:"upload"`
-	Download int64  `json:"download"`
-	Total    int64  `json:"total"`
+	UserID     int64  `json:"user_id"`
+	Username   string `json:"username"`
+	NodeID     int64  `json:"node_id"`
+	NodeName   string `json:"node_name"`
+	Deleted    bool   `json:"deleted"`
+	NodeStatus string `json:"node_status"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
+	Total      int64  `json:"total"`
 }
 
 type TrafficBreakdownRecordItem struct {
-	ID       int64  `json:"id"`
-	Name     string `json:"name"`
-	Deleted  bool   `json:"deleted,omitempty"`
-	Upload   int64  `json:"upload"`
-	Download int64  `json:"download"`
-	Total    int64  `json:"total"`
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Deleted    bool   `json:"deleted,omitempty"`
+	NodeStatus string `json:"node_status,omitempty"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
+	Total      int64  `json:"total"`
 }
 
 type TrafficBreakdownRecord struct {
@@ -578,6 +660,7 @@ type TrafficBreakdown struct {
 	End         string                     `json:"end,omitempty"`
 	Timezone    string                     `json:"timezone"`
 	Granularity string                     `json:"granularity"`
+	NodeFilter  string                     `json:"node_filter,omitempty"`
 	BucketCount int                        `json:"bucket_count"`
 	Summary     TrafficBreakdownSummary    `json:"summary"`
 	Records     []TrafficBreakdownRecord   `json:"records"`
@@ -585,6 +668,42 @@ type TrafficBreakdown struct {
 	Users       []TrafficBreakdownUser     `json:"users"`
 	UserNodes   []TrafficBreakdownUserNode `json:"user_nodes"`
 	Protocols   []ProtocolTrafficStat      `json:"protocols"`
+}
+
+type DomainTrafficStat struct {
+	Domain    string `json:"domain"`
+	Upload    int64  `json:"upload"`
+	Download  int64  `json:"download"`
+	Total     int64  `json:"total"`
+	NodeCount int    `json:"node_count"`
+	UserCount int    `json:"user_count"`
+}
+
+type DomainTrafficDetail struct {
+	Domain     string `json:"domain"`
+	NodeID     int64  `json:"node_id"`
+	NodeName   string `json:"node_name"`
+	NodeStatus string `json:"node_status"`
+	UserID     int64  `json:"user_id"`
+	Username   string `json:"username"`
+	Upload     int64  `json:"upload"`
+	Download   int64  `json:"download"`
+	Total      int64  `json:"total"`
+}
+
+type DomainTrafficReport struct {
+	Enabled       bool                    `json:"enabled"`
+	RetentionDays int                     `json:"retention_days"`
+	Range         string                  `json:"range"`
+	Start         string                  `json:"start,omitempty"`
+	End           string                  `json:"end,omitempty"`
+	Timezone      string                  `json:"timezone"`
+	NodeFilter    string                  `json:"node_filter"`
+	NodeID        int64                   `json:"node_id,omitempty"`
+	UserID        int64                   `json:"user_id,omitempty"`
+	Summary       TrafficBreakdownSummary `json:"summary"`
+	Domains       []DomainTrafficStat     `json:"domains"`
+	Details       []DomainTrafficDetail   `json:"details"`
 }
 
 type GeoXURLs struct {
@@ -604,20 +723,23 @@ func DefaultGeoXURLs() GeoXURLs {
 }
 
 type SystemSettings struct {
-	HubPublicURL      string   `json:"hub_public_url"`
-	SiteTitle         string   `json:"site_title"`
-	SiteDescription   string   `json:"site_description"`
-	Timezone          string   `json:"timezone"`
-	EffectiveTimezone string   `json:"effective_timezone,omitempty"`
-	ACMEEmail         string   `json:"acme_email"`
-	AgentImage        string   `json:"agent_image"`
-	SubPath           string   `json:"sub_path"`
-	GitHubToken       string   `json:"github_token,omitempty"`
-	GitHubTokenMasked string   `json:"github_token_masked,omitempty"`
-	HasGitHubToken    bool     `json:"has_github_token,omitempty"`
-	ClearGitHubToken  bool     `json:"clear_github_token,omitempty"`
-	GitHubProxy       string   `json:"github_proxy"`
-	GeoXURLs          GeoXURLs `json:"geox_url"`
+	HubPublicURL             string   `json:"hub_public_url"`
+	SiteTitle                string   `json:"site_title"`
+	SiteDescription          string   `json:"site_description"`
+	Timezone                 string   `json:"timezone"`
+	EffectiveTimezone        string   `json:"effective_timezone,omitempty"`
+	ACMEEmail                string   `json:"acme_email"`
+	AgentImage               string   `json:"agent_image"`
+	SubPath                  string   `json:"sub_path"`
+	GitHubToken              string   `json:"github_token,omitempty"`
+	GitHubTokenMasked        string   `json:"github_token_masked,omitempty"`
+	HasGitHubToken           bool     `json:"has_github_token,omitempty"`
+	ClearGitHubToken         bool     `json:"clear_github_token,omitempty"`
+	GitHubProxy              string   `json:"github_proxy"`
+	GeoXURLs                 GeoXURLs `json:"geox_url"`
+	NodeExpireDeleteDays     int      `json:"node_expire_delete_days"`
+	DomainStatsEnabled       bool     `json:"domain_stats_enabled"`
+	DomainStatsRetentionDays int      `json:"domain_stats_retention_days"`
 }
 
 type GeoTagItem struct {

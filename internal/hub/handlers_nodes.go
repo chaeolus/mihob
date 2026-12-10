@@ -74,6 +74,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		ResetDay           int                       `json:"reset_day"`
 		ExpireAt           *time.Time                `json:"expire_at"`
 		BillingCycle       string                    `json:"billing_cycle"`
+		AutoRenew          bool                      `json:"auto_renew"`
 		Remark             string                    `json:"remark"`
 		ServerTemplateID   *int64                    `json:"server_template_id"`
 		ServerLogLevel     string                    `json:"server_log_level"`
@@ -130,6 +131,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 			ResetDay:           req.ResetDay,
 			ExpireAt:           req.ExpireAt,
 			BillingCycle:       strings.TrimSpace(req.BillingCycle),
+			AutoRenew:          req.AutoRenew,
 		},
 		TrafficSource:    model.NormalizeTrafficSource(req.TrafficSource),
 		TrafficInterface: strings.TrimSpace(req.TrafficInterface),
@@ -173,6 +175,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		ResetDay           int                       `json:"reset_day"`
 		ExpireAt           *time.Time                `json:"expire_at"`
 		BillingCycle       string                    `json:"billing_cycle"`
+		AutoRenew          bool                      `json:"auto_renew"`
 		Remark             string                    `json:"remark"`
 		ServerTemplateID   *int64                    `json:"server_template_id"`
 		ServerLogLevel     string                    `json:"server_log_level"`
@@ -236,6 +239,7 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 	existing.ResetDay = req.ResetDay
 	existing.ExpireAt = req.ExpireAt
 	existing.BillingCycle = strings.TrimSpace(req.BillingCycle)
+	existing.AutoRenew = req.AutoRenew
 	existing.Remark = strings.TrimSpace(req.Remark)
 	existing.ServerTemplateID = req.ServerTemplateID
 	existing.ServerLogLevel = req.ServerLogLevel
@@ -315,6 +319,9 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.DeleteNode(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if s.notify != nil {
+		s.notify.OnNodeDeleted(id)
 	}
 	s.ws.DisconnectNode(id)
 	if len(affected) > 0 {

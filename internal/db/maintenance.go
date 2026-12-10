@@ -60,7 +60,15 @@ func (s *Store) GetDatabaseStats() (*DatabaseStats, error) {
 		"users",
 		"certificates",
 		"templates",
+		"relay_pools",
+		"relay_providers",
+		"relay_routes",
 		"traffic_hourly",
+		"traffic_user_hourly",
+		"traffic_user_node_hourly",
+		"traffic_protocol_hourly",
+		"traffic_domain_daily",
+		"deleted_nodes",
 		"notification_logs",
 	}
 	for _, tbl := range tables {
@@ -91,6 +99,67 @@ func (s *Store) VacuumAndCheckpoint() (beforeBytes, afterBytes int64, err error)
 	return beforeBytes, afterBytes, nil
 }
 
+// PruneOrphanDeletedNodes removes deleted_nodes entries no longer referenced by any traffic table.
+func (s *Store) PruneOrphanDeletedNodes() (int64, error) {
+	res, err := s.db.Exec(`
+		DELETE FROM deleted_nodes
+		WHERE id NOT IN (SELECT DISTINCT node_id FROM traffic_hourly WHERE node_id > 0)
+		  AND id NOT IN (SELECT DISTINCT node_id FROM traffic_user_node_hourly WHERE node_id > 0)
+		  AND id NOT IN (SELECT DISTINCT node_id FROM traffic_domain_daily WHERE node_id > 0)
+	`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// PruneOldDomainTraffic deletes daily domain traffic older than keepDays UTC days.
+func (s *Store) PruneOldDomainTraffic(keepDays int) (int64, error) {
+	if keepDays <= 0 {
+		return 0, nil
+	}
+	cutoff := time.Now().UTC().AddDate(0, 0, -keepDays).Format("2006-01-02")
+	res, err := s.db.Exec(`DELETE FROM traffic_domain_daily WHERE bucket_day < ?`, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	_, _ = s.PruneOrphanDeletedNodes()
+	return n, nil
+}
+
+// CleanupDeletedNodeTraffic deletes historical traffic rows belonging to nodes that no longer exist
+// and removes all deleted_nodes name mappings.
+func (s *Store) CleanupDeletedNodeTraffic() (trafficDeleted, deletedNodesRemoved int64, err error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, tbl := range []string{"traffic_hourly", "traffic_user_node_hourly", "traffic_domain_daily"} {
+		res, execErr := tx.Exec(`DELETE FROM ` + tbl + ` WHERE node_id > 0 AND node_id NOT IN (SELECT id FROM nodes)`)
+		if execErr != nil {
+			return 0, 0, fmt.Errorf("prune deleted nodes from %s: %w", tbl, execErr)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			trafficDeleted += n
+		}
+	}
+	res, err := tx.Exec(`DELETE FROM deleted_nodes`)
+	if err != nil {
+		return 0, 0, fmt.Errorf("clear deleted_nodes: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		deletedNodesRemoved = n
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return trafficDeleted, deletedNodesRemoved, nil
+}
+
 // CleanupMaintenanceData prunes old hourly traffic records and/or clears notification logs.
 func (s *Store) CleanupMaintenanceData(trafficOlderThanDays int, clearNotificationLogs bool) (trafficDeleted, logsDeleted int64, err error) {
 	if trafficOlderThanDays > 0 {
@@ -104,6 +173,7 @@ func (s *Store) CleanupMaintenanceData(trafficOlderThanDays int, clearNotificati
 				trafficDeleted += n
 			}
 		}
+		_, _ = s.PruneOrphanDeletedNodes()
 	}
 	if clearNotificationLogs {
 		res, execErr := s.db.Exec(`DELETE FROM notification_logs`)
