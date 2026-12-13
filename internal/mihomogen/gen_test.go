@@ -1652,3 +1652,125 @@ func TestRenderUserSubscriptionChainRoutes(t *testing.T) {
 		t.Fatalf("expected 2 proxies inside hidden chain group, got %+v", chainGroup["proxies"])
 	}
 }
+
+func TestMihomoV11935SnellV6UserKeyAndXHTTPWindow(t *testing.T) {
+	priv, pub, err := crypto.GenerateRealityKeyPair()
+	if err != nil {
+		t.Fatalf("reality keypair: %v", err)
+	}
+	node := &model.Node{ID: 1, Name: "JP-01", Host: "jp.example.com", Enabled: true}
+	user := model.User{
+		ID: 1, Username: "alice", UUID: "11111111-2222-4333-8444-555555555555", Password: "pw1",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32), Enabled: true,
+		AccessPolicy: model.DefaultAccessPolicy(),
+	}
+	relayUser := model.User{
+		ID: 2, Username: model.RelayUsername, UUID: "99999999-9999-4999-8999-999999999999", Password: "pw2",
+		Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
+	}
+
+	inbounds := []model.Inbound{
+		{
+			ID: 1, NodeID: 1, Name: "vless-xhttp", Tag: "XHTTP", Protocol: model.ProtoVLESS,
+			Port: 443, Enabled: true,
+			Settings: model.InboundSettings{
+				Security:                       "reality",
+				Network:                        "xhttp",
+				XHTTPPath:                      "/x",
+				XHTTPMode:                      "stream-one",
+				XHTTPNoSSEHeader:               true,
+				XHTTPMaxReceiveBufferPerStream: 16 * 1024 * 1024,
+				RealityDest:                    "www.microsoft.com:443",
+				RealityPrivateKey:              priv,
+				RealityPublicKey:               pub,
+			},
+		},
+		{
+			ID: 2, NodeID: 1, Name: "snell-v6-on", Tag: "SnellV6On", Protocol: model.ProtoSnell,
+			Port: 10001, Enabled: true,
+			Settings: model.InboundSettings{
+				SnellPSK:       "test-snell-v6-psk-123456",
+				SnellVersion:   6,
+				SnellMode:      "unshaped",
+				SnellV6UserKey: true,
+			},
+		},
+		{
+			ID: 3, NodeID: 1, Name: "snell-v6-off", Tag: "SnellV6Off", Protocol: model.ProtoSnell,
+			Port: 10002, Enabled: true,
+			Settings: model.InboundSettings{
+				SnellPSK:       "test-snell-v6-psk-123456",
+				SnellVersion:   6,
+				SnellV6UserKey: false,
+			},
+		},
+		{
+			ID: 4, NodeID: 1, Name: "snell-v4", Tag: "SnellV4", Protocol: model.ProtoSnell,
+			Port: 10003, Enabled: true,
+			Settings: model.InboundSettings{
+				SnellPSK:       "test-snell-v4-psk-123456",
+				SnellVersion:   4,
+				SnellV6UserKey: true, // must be ignored on version < 6
+			},
+		},
+	}
+
+	// Verify server listener keeps no-sse-header on xhttp-config
+	bundle, err := GenerateServerConfig(node, inbounds, []model.User{user}, map[int64]*model.Certificate{}, "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("GenerateServerConfig: %v", err)
+	}
+	var srvDoc map[string]any
+	if err := yaml.Unmarshal([]byte(bundle.ConfigYAML), &srvDoc); err != nil {
+		t.Fatalf("unmarshal server: %v", err)
+	}
+	l0 := srvDoc["listeners"].([]any)[0].(map[string]any)
+	xCfg := l0["xhttp-config"].(map[string]any)
+	if xCfg["no-sse-header"] != true {
+		t.Fatalf("expected server xhttp-config.no-sse-header=true, got %+v", xCfg)
+	}
+
+	// Verify client proxies
+	subYAML, err := RenderUserSubscription(&user, []NodeWithInbounds{{Node: *node, Inbounds: inbounds}}, map[int64]*model.Certificate{}, db.DefaultMihomoTemplate)
+	if err != nil {
+		t.Fatalf("RenderUserSubscription: %v", err)
+	}
+	var cliDoc map[string]any
+	if err := yaml.Unmarshal([]byte(subYAML), &cliDoc); err != nil {
+		t.Fatalf("unmarshal client: %v", err)
+	}
+	proxies := cliDoc["proxies"].([]any)
+	if len(proxies) != 4 {
+		t.Fatalf("expected 4 proxies, got %d", len(proxies))
+	}
+
+	xProxy := proxies[0].(map[string]any)
+	xOpts := xProxy["xhttp-opts"].(map[string]any)
+	if xOpts["max-receive-buffer-per-stream"] != 16*1024*1024 {
+		t.Fatalf("expected xhttp max-receive-buffer-per-stream=16777216, got %+v", xOpts)
+	}
+	if _, exists := xOpts["no-sse-header"]; exists {
+		t.Fatalf("client xhttp-opts must not emit server-only no-sse-header: %+v", xOpts)
+	}
+
+	snellOn := proxies[1].(map[string]any)
+	if snellOn["userkey"] != user.UUID {
+		t.Fatalf("expected snell v6 userkey=%s, got %+v", user.UUID, snellOn)
+	}
+
+	snellOff := proxies[2].(map[string]any)
+	if _, exists := snellOff["userkey"]; exists {
+		t.Fatalf("expected snell v6 without toggle to omit userkey, got %+v", snellOff)
+	}
+
+	snellV4 := proxies[3].(map[string]any)
+	if _, exists := snellV4["userkey"]; exists {
+		t.Fatalf("expected snell v4 to never emit userkey, got %+v", snellV4)
+	}
+
+	// Relay user uses internal username as userkey so traffic filter excludes relay traffic
+	relayProxy := buildClientProxy("relay-snell", node, &inbounds[1], &relayUser, map[int64]*model.Certificate{})
+	if relayProxy["userkey"] != model.RelayUsername {
+		t.Fatalf("expected relay userkey=%s, got %+v", model.RelayUsername, relayProxy)
+	}
+}

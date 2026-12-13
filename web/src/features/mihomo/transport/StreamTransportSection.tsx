@@ -3,7 +3,14 @@ import { useTranslation } from "react-i18next"
 import { Shuffle } from "lucide-react"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import { Button } from "@/components/ui/button"
-import { FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form"
+import {
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -257,6 +264,29 @@ export function StreamTransportSection({
               )}
             />
           </div>
+          <FormField
+            control={form.control}
+            name="xhttp_max_receive_buffer_per_stream"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.xhttpMaxReceiveBufferPerStream")}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    placeholder="0"
+                    className="tabular-nums"
+                    {...field}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t("nodes.inbound.fields.xhttpMaxReceiveBufferPerStreamDesc")}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
           <FormField
             control={form.control}
             name="xhttp_no_sse_header"

@@ -79,6 +79,7 @@ const DEFAULT_VALUES: InboundFormValues = {
   xhttp_host: "",
   xhttp_no_sse_header: false,
   xhttp_x_padding_bytes: "",
+  xhttp_max_receive_buffer_per_stream: 0,
   flow: "xtls-rprx-vision",
   vless_decryption: "",
   vless_encryption: "",
@@ -123,6 +124,7 @@ const DEFAULT_VALUES: InboundFormValues = {
   snell_psk: "",
   snell_version: 4,
   snell_mode: "default",
+  snell_v6_userkey: false,
   snell_obfs_mode: "",
   snell_obfs_host: "",
   sudoku_key: "",
@@ -221,6 +223,7 @@ function buildInboundPayload(v: InboundFormValues): Record<string, unknown> {
       xhttp_host: v.xhttp_host,
       xhttp_no_sse_header: Boolean(v.xhttp_no_sse_header),
       xhttp_x_padding_bytes: v.xhttp_x_padding_bytes || "",
+      xhttp_max_receive_buffer_per_stream: v.xhttp_max_receive_buffer_per_stream || 0,
       flow: v.flow,
       vless_decryption: v.vless_decryption,
       vless_encryption: v.vless_encryption,
@@ -266,6 +269,7 @@ function buildInboundPayload(v: InboundFormValues): Record<string, unknown> {
       snell_psk: v.snell_psk,
       snell_version: v.snell_version,
       snell_mode: v.snell_mode,
+      snell_v6_userkey: Boolean(v.snell_v6_userkey),
       snell_obfs_mode: v.snell_obfs_mode,
       snell_obfs_host: v.snell_obfs_host,
       sudoku_key: v.sudoku_key,
@@ -393,6 +397,7 @@ export function InboundFormView({
         xhttp_host: s.xhttp_host || "",
         xhttp_no_sse_header: Boolean(s.xhttp_no_sse_header),
         xhttp_x_padding_bytes: s.xhttp_x_padding_bytes || "",
+        xhttp_max_receive_buffer_per_stream: s.xhttp_max_receive_buffer_per_stream ?? 0,
         flow: s.flow || "",
         vless_decryption: s.vless_decryption || "",
         vless_encryption: s.vless_encryption || "",
@@ -438,6 +443,7 @@ export function InboundFormView({
         snell_psk: s.snell_psk || "",
         snell_version: s.snell_version ?? 4,
         snell_mode: s.snell_mode || "default",
+        snell_v6_userkey: Boolean(s.snell_v6_userkey),
         snell_obfs_mode: s.snell_obfs_mode || "",
         snell_obfs_host: s.snell_obfs_host || "",
         sudoku_key: s.sudoku_key || "",
@@ -526,6 +532,8 @@ export function InboundFormView({
   const handleInvalid = (errors: Record<string, unknown>) => {
     if (errors.name || errors.port || errors.protocol || errors.tag) {
       setActiveTab("basic")
+    } else if (errors.xhttp_max_receive_buffer_per_stream) {
+      setActiveTab("transport")
     } else if (errors.routing_mark || errors.extra_server_yaml || errors.extra_client_yaml) {
       setActiveTab("advanced")
     }

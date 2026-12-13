@@ -30,6 +30,8 @@ export function ProtocolAuthSections({
 }) {
   const { t } = useTranslation()
   const ssCipher = form.watch("ss_cipher")
+  const snellVersion = Number(form.watch("snell_version") || 4)
+  const snellV6UserKey = Boolean(form.watch("snell_v6_userkey"))
 
   return (
     <>
@@ -300,9 +302,29 @@ export function ProtocolAuthSections({
               </FormItem>
             )}
           />
-          <p className="text-xs text-muted-foreground">
-            {t("nodes.inbound.fields.sharedSecretHint")}
-          </p>
+          {snellVersion === 6 && (
+            <FormField
+              control={form.control}
+              name="snell_v6_userkey"
+              render={({ field }) => (
+                <FormItem>
+                  <FormControl>
+                    <FormSwitchCard
+                      label={t("nodes.inbound.fields.snellV6UserKey")}
+                      description={t("nodes.inbound.fields.snellV6UserKeyDesc")}
+                      checked={Boolean(field.value)}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </FormItem>
+              )}
+            />
+          )}
+          {!(snellVersion === 6 && snellV6UserKey) && (
+            <p className="text-xs text-muted-foreground">
+              {t("nodes.inbound.fields.sharedSecretHint")}
+            </p>
+          )}
         </div>
       )}
 

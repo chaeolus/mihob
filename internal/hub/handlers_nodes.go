@@ -2,6 +2,7 @@ package hub
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -544,6 +545,10 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "客户端高级 YAML 无效: "+err.Error())
 		return
 	}
+	if req.Settings.XHTTPMaxReceiveBufferPerStream < 0 || int64(req.Settings.XHTTPMaxReceiveBufferPerStream) > math.MaxInt32 {
+		writeError(w, http.StatusBadRequest, "XHTTP 单流接收窗口必须在 0 到 2147483647 字节之间")
+		return
+	}
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = fmt.Sprintf("%s-%d", req.Protocol, req.Port)
 	}
@@ -641,6 +646,10 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := mihomogen.ValidateExtraYAML(req.Settings.ExtraClientYAML); err != nil {
 		writeError(w, http.StatusBadRequest, "客户端高级 YAML 无效: "+err.Error())
+		return
+	}
+	if req.Settings.XHTTPMaxReceiveBufferPerStream < 0 || int64(req.Settings.XHTTPMaxReceiveBufferPerStream) > math.MaxInt32 {
+		writeError(w, http.StatusBadRequest, "XHTTP 单流接收窗口必须在 0 到 2147483647 字节之间")
 		return
 	}
 	if strings.TrimSpace(req.Name) != "" {
@@ -1060,8 +1069,14 @@ mkdir -p "$INSTALL_DIR/data"
 
 if ! command -v mihomo >/dev/null 2>&1; then
   if [[ "$MIHOMO_VERSION" == "latest" ]]; then
-    MIHOMO_VERSION="$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" 2>/dev/null | grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
-    MIHOMO_VERSION="${MIHOMO_VERSION:-v1.19.34}"
+    MIHOMO_VERSION="$(curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+    if [[ -z "$MIHOMO_VERSION" ]]; then
+      MIHOMO_VERSION="$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" 2>/dev/null | grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
+    fi
+    if [[ -z "$MIHOMO_VERSION" ]]; then
+      echo "[mihob] Failed to resolve latest mihomo version from GitHub. Set MIHOMO_VERSION manually." >&2
+      exit 1
+    fi
   fi
   echo "[mihob] Installing mihomo ${MIHOMO_VERSION} (${GO_ARCH})..."
   TMP_GZ="/tmp/mihomo.gz"

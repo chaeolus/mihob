@@ -2,6 +2,7 @@ package mihomogen
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -487,11 +488,11 @@ func buildClientProxyBase(
 			if xHost != "" {
 				xOpts["host"] = xHost
 			}
-			if in.Settings.XHTTPNoSSEHeader {
-				xOpts["no-sse-header"] = true
-			}
 			if pad := strings.TrimSpace(in.Settings.XHTTPPaddingBytes); pad != "" {
 				xOpts["x-padding-bytes"] = pad
+			}
+			if w := in.Settings.XHTTPMaxReceiveBufferPerStream; w > 0 && int64(w) <= math.MaxInt32 {
+				xOpts["max-receive-buffer-per-stream"] = w
 			}
 			p["xhttp-opts"] = xOpts
 		default:
@@ -824,6 +825,15 @@ func buildClientProxyBase(
 		if ver == 6 {
 			if mode := strings.TrimSpace(in.Settings.SnellMode); mode != "" {
 				p["mode"] = mode
+			}
+			if in.Settings.SnellV6UserKey && user != nil {
+				userKey := strings.TrimSpace(user.UUID)
+				if user.Username == model.RelayUsername || userKey == "" {
+					userKey = strings.TrimSpace(user.Username)
+				}
+				if userKey != "" {
+					p["userkey"] = userKey
+				}
 			}
 		} else if obfsMode := strings.TrimSpace(in.Settings.SnellObfsMode); obfsMode != "" {
 			obfsOpts := map[string]any{

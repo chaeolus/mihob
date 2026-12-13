@@ -215,6 +215,7 @@ export interface InboundSettings {
   xhttp_host?: string
   xhttp_no_sse_header?: boolean
   xhttp_x_padding_bytes?: string
+  xhttp_max_receive_buffer_per_stream?: number
   reality_dest?: string
   reality_server_names?: string[]
   reality_private_key?: string
@@ -260,6 +261,7 @@ export interface InboundSettings {
   snell_psk?: string
   snell_version?: number
   snell_mode?: string
+  snell_v6_userkey?: boolean
   snell_obfs_mode?: string
   snell_obfs_host?: string
   sudoku_key?: string

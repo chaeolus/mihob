@@ -347,15 +347,16 @@ type InboundSettings struct {
 	ListenerProxy string `json:"listener_proxy,omitempty"`
 
 	// Transport for vless/vmess/trojan: "tcp" | "ws" | "grpc" | "xhttp"
-	Network           string `json:"network,omitempty"`
-	WSPath            string `json:"ws_path,omitempty"`
-	WSHost            string `json:"ws_host,omitempty"`
-	GRPCServiceName   string `json:"grpc_service_name,omitempty"`
-	XHTTPPath         string `json:"xhttp_path,omitempty"`
-	XHTTPMode         string `json:"xhttp_mode,omitempty"`
-	XHTTPHost         string `json:"xhttp_host,omitempty"`
-	XHTTPNoSSEHeader  bool   `json:"xhttp_no_sse_header,omitempty"`
-	XHTTPPaddingBytes string `json:"xhttp_x_padding_bytes,omitempty"`
+	Network                        string `json:"network,omitempty"`
+	WSPath                         string `json:"ws_path,omitempty"`
+	WSHost                         string `json:"ws_host,omitempty"`
+	GRPCServiceName                string `json:"grpc_service_name,omitempty"`
+	XHTTPPath                      string `json:"xhttp_path,omitempty"`
+	XHTTPMode                      string `json:"xhttp_mode,omitempty"`
+	XHTTPHost                      string `json:"xhttp_host,omitempty"`
+	XHTTPNoSSEHeader               bool   `json:"xhttp_no_sse_header,omitempty"`
+	XHTTPPaddingBytes              string `json:"xhttp_x_padding_bytes,omitempty"`
+	XHTTPMaxReceiveBufferPerStream int    `json:"xhttp_max_receive_buffer_per_stream,omitempty"`
 
 	// Reality
 	RealityDest        string   `json:"reality_dest,omitempty"`
@@ -420,11 +421,12 @@ type InboundSettings struct {
 	ShadowQuicZeroRTT  bool   `json:"shadowquic_zero_rtt,omitempty"`
 
 	// Snell (single-PSK)
-	SnellPSK      string `json:"snell_psk,omitempty"`
-	SnellVersion  int    `json:"snell_version,omitempty"` // 1..6 (default 4)
-	SnellMode     string `json:"snell_mode,omitempty"`    // v6 only: default | unshaped | unsafe-raw
-	SnellObfsMode string `json:"snell_obfs_mode,omitempty"`
-	SnellObfsHost string `json:"snell_obfs_host,omitempty"`
+	SnellPSK       string `json:"snell_psk,omitempty"`
+	SnellVersion   int    `json:"snell_version,omitempty"`    // 1..6 (default 4)
+	SnellMode      string `json:"snell_mode,omitempty"`       // v6 only: default | unshaped | unsafe-raw
+	SnellV6UserKey bool   `json:"snell_v6_userkey,omitempty"` // v6 only: emit per-user client userkey (Mihomo v1.19.35+)
+	SnellObfsMode  string `json:"snell_obfs_mode,omitempty"`
+	SnellObfsHost  string `json:"snell_obfs_host,omitempty"`
 
 	// Sudoku (single-key)
 	SudokuKey                string `json:"sudoku_key,omitempty"`
