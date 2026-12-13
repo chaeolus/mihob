@@ -765,23 +765,9 @@ export function ClusterTrafficTrendCard({
 
           <Tabs
             value={chartType}
-            onValueChange={(v) => setChartType((v as TrendChartType) || "line")}
+            onValueChange={(v) => setChartType((v as TrendChartType) || "bar")}
           >
             <TabsList size="xs" aria-label={t("dashboard.trend.chartTypeAria")}>
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <TabsTrigger
-                      value="line"
-                      className="px-2"
-                      aria-label={t("dashboard.trend.chartLine")}
-                    >
-                      <TrendingUp className="size-3.5" />
-                    </TabsTrigger>
-                  }
-                />
-                <TooltipContent>{t("dashboard.trend.chartLine")}</TooltipContent>
-              </Tooltip>
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -795,6 +781,20 @@ export function ClusterTrafficTrendCard({
                   }
                 />
                 <TooltipContent>{t("dashboard.trend.chartBar")}</TooltipContent>
+              </Tooltip>
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <TabsTrigger
+                      value="line"
+                      className="px-2"
+                      aria-label={t("dashboard.trend.chartLine")}
+                    >
+                      <TrendingUp className="size-3.5" />
+                    </TabsTrigger>
+                  }
+                />
+                <TooltipContent>{t("dashboard.trend.chartLine")}</TooltipContent>
               </Tooltip>
             </TabsList>
           </Tabs>
