@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { memo, useMemo, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import {
@@ -159,7 +159,7 @@ function TrendTooltip({
   )
 }
 
-export function ClusterTrafficTrendCard({
+export const ClusterTrafficTrendCard = memo(function ClusterTrafficTrendCard({
   range,
   customStart,
   customEnd,
@@ -1002,4 +1002,4 @@ export function ClusterTrafficTrendCard({
       </CardContent>
     </Card>
   )
-}
+})
