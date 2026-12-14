@@ -1028,6 +1028,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	if raw.HubPublicURL != nil {
 		req.HubPublicURL = strings.TrimRight(strings.TrimSpace(*raw.HubPublicURL), "/")
+		if err := validateHubPublicURL(req.HubPublicURL); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	} else {
 		req.HubPublicURL = strings.TrimRight(strings.TrimSpace(req.HubPublicURL), "/")
 	}
@@ -1052,6 +1056,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if raw.AgentImage != nil {
 		req.AgentImage = strings.TrimSpace(*raw.AgentImage)
+		if err := validateAgentImage(req.AgentImage); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	if raw.ClearGitHubToken {
 		req.GitHubToken = ""

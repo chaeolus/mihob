@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"io/fs"
 	"log"
@@ -508,6 +509,44 @@ func decodeJSON(r *http.Request, dst any) error {
 	return dec.Decode(dst)
 }
 
+func validateHubPublicURL(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if strings.ContainsAny(raw, " \t\r\n'\"`$\\;") {
+		return errors.New("invalid hub_public_url: contains forbidden characters")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil {
+		return errors.New("invalid hub_public_url: must be a valid http/https URL")
+	}
+	return nil
+}
+
+func validateAgentImage(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if len(raw) > 256 || strings.Contains(raw, "..") || strings.ContainsAny(raw, " \t\r\n'\"`$\\;|&()<>") {
+		return errors.New("invalid agent_image reference")
+	}
+	for _, r := range raw {
+		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '_' || r == '/' || r == ':' || r == '@' || r == '-') {
+			return errors.New("invalid agent_image reference")
+		}
+	}
+	return nil
+}
+
+func sanitizeRequestHost(host string) string {
+	h := strings.TrimSpace(host)
+	if h == "" || strings.ContainsAny(h, " \t\r\n'\"`$\\;/") {
+		return "localhost"
+	}
+	return h
+}
+
 func (s *Server) resolvePublicURL(r *http.Request) string {
 	if st, err := s.store.GetSystemSettings(); err == nil && strings.TrimSpace(st.HubPublicURL) != "" {
 		return strings.TrimRight(strings.TrimSpace(st.HubPublicURL), "/")
@@ -516,5 +555,5 @@ func (s *Server) resolvePublicURL(r *http.Request) string {
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	return scheme + "://" + sanitizeRequestHost(r.Host)
 }

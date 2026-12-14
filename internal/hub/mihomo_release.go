@@ -46,6 +46,32 @@ type githubReleaseAsset struct {
 	Name               string `json:"name"`
 	BrowserDownloadURL string `json:"browser_download_url"`
 	Size               int64  `json:"size"`
+	Digest             string `json:"digest"`
+}
+
+func verifyFileSHA256Digest(filePath, digest string) error {
+	trimmed := strings.TrimSpace(digest)
+	if trimmed == "" {
+		return nil
+	}
+	expected, ok := strings.CutPrefix(strings.ToLower(trimmed), "sha256:")
+	if !ok || len(expected) != 64 {
+		return nil
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	actual := hex.EncodeToString(h.Sum(nil))
+	if actual != expected {
+		return fmt.Errorf("SHA-256 mismatch: expected %s, got %s", expected, actual)
+	}
+	return nil
 }
 
 type githubRelease struct {
@@ -315,9 +341,11 @@ func (m *MihomoReleaseManager) EnsureBinaryCached(ctx context.Context, version, 
 
 	expectedAsset := fmt.Sprintf("mihomo-linux-%s-%s.gz", arch, version)
 	var downloadURL string
+	var assetDigest string
 	for _, a := range rel.Assets {
 		if a.Name == expectedAsset {
 			downloadURL = a.BrowserDownloadURL
+			assetDigest = a.Digest
 			break
 		}
 	}
@@ -370,6 +398,10 @@ func (m *MihomoReleaseManager) EnsureBinaryCached(ctx context.Context, version, 
 	if n > maxMihomoArchiveBytes {
 		_ = os.Remove(tmpPath)
 		return nil, errors.New("downloaded mihomo archive exceeds size limit")
+	}
+	if err := verifyFileSHA256Digest(tmpPath, assetDigest); err != nil {
+		_ = os.Remove(tmpPath)
+		return nil, fmt.Errorf("verify downloaded mihomo digest: %w", err)
 	}
 
 	// Verify gzip integrity & compute SHA-256 of the decompressed executable binary

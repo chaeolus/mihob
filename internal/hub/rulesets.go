@@ -132,9 +132,11 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 		return "", err
 	}
 	var downloadURL string
+	var assetDigest string
 	for _, a := range rel.Assets {
 		if a.Name == assetName {
 			downloadURL = a.BrowserDownloadURL
+			assetDigest = a.Digest
 			break
 		}
 	}
@@ -175,7 +177,7 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 	if err != nil {
 		return "", err
 	}
-	_, copyErr := io.Copy(af, io.LimitReader(resp.Body, maxMihomoArchiveBytes))
+	written, copyErr := io.Copy(af, io.LimitReader(resp.Body, maxMihomoArchiveBytes+1))
 	closeErr := af.Close()
 	defer os.Remove(tmpArchive)
 	if copyErr != nil {
@@ -183,6 +185,15 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 	}
 	if closeErr != nil {
 		return "", closeErr
+	}
+	if written == 0 {
+		return "", errors.New("downloaded mihomo archive is empty")
+	}
+	if written > maxMihomoArchiveBytes {
+		return "", errors.New("downloaded mihomo archive exceeds size limit")
+	}
+	if err := verifyFileSHA256Digest(tmpArchive, assetDigest); err != nil {
+		return "", fmt.Errorf("verify mihomo archive checksum: %w", err)
 	}
 
 	tmpBin := cachedBin + ".tmp"
@@ -244,11 +255,20 @@ func extractSingleGzipBinary(gzPath, dstPath string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(dst, io.LimitReader(gzr, maxMihomoBinaryBytes))
+	n, err := io.Copy(dst, io.LimitReader(gzr, maxMihomoBinaryBytes+1))
 	if cErr := dst.Close(); err == nil {
 		err = cErr
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("extracted mihomo binary is empty")
+	}
+	if n > maxMihomoBinaryBytes {
+		return errors.New("extracted mihomo binary exceeds size limit")
+	}
+	return nil
 }
 
 func extractSingleZipBinary(zipPath, dstPath string) error {
@@ -270,13 +290,22 @@ func extractSingleZipBinary(zipPath, dstPath string) error {
 			_ = rc.Close()
 			return err
 		}
-		_, copyErr := io.Copy(dst, io.LimitReader(rc, maxMihomoBinaryBytes))
+		n, copyErr := io.Copy(dst, io.LimitReader(rc, maxMihomoBinaryBytes+1))
 		_ = rc.Close()
 		closeErr := dst.Close()
 		if copyErr != nil {
 			return copyErr
 		}
-		return closeErr
+		if closeErr != nil {
+			return closeErr
+		}
+		if n == 0 {
+			return errors.New("extracted mihomo binary is empty")
+		}
+		if n > maxMihomoBinaryBytes {
+			return errors.New("extracted mihomo binary exceeds size limit")
+		}
+		return nil
 	}
 	return errors.New("no executable found in mihomo zip archive")
 }
