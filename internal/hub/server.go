@@ -341,6 +341,16 @@ func (s *Server) handleFallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Fast-path static assets without hitting subscription path lookup.
+	if strings.HasPrefix(r.URL.Path, "/assets/") {
+		if s.webFS != nil {
+			s.serveSPA(w, r)
+			return
+		}
+		http.NotFound(w, r)
+		return
+	}
+
 	// Check dynamic subscription route: /{sub_path}/{token}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		if token, ok := s.matchSubscriptionPath(r.URL.Path); ok {

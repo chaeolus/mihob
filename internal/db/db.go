@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -18,8 +19,16 @@ import (
 )
 
 type Store struct {
-	db   *sql.DB
-	path string
+	db            *sql.DB
+	path          string
+	settingsMu    sync.RWMutex
+	settingsCache *model.SystemSettings
+}
+
+func (s *Store) invalidateSettingsCache() {
+	s.settingsMu.Lock()
+	s.settingsCache = nil
+	s.settingsMu.Unlock()
 }
 
 func Open(dbPath string) (*Store, error) {
@@ -728,6 +737,9 @@ func (s *Store) SetSetting(key, value string) error {
 		`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		key, value,
 	)
+	if err == nil {
+		s.invalidateSettingsCache()
+	}
 	return err
 }
 
@@ -751,12 +763,35 @@ func ResolveTimezone(configured string) (string, *time.Location) {
 }
 
 func (s *Store) GetEffectiveLocation() (string, *time.Location) {
-	tz, _ := s.GetSetting("timezone")
-	return ResolveTimezone(tz)
+	if st, err := s.GetSystemSettings(); err == nil && st != nil {
+		return ResolveTimezone(st.Timezone)
+	}
+	return ResolveTimezone("")
 }
 
 func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
-	out := &model.SystemSettings{
+	s.settingsMu.RLock()
+	if s.settingsCache != nil {
+		out := *s.settingsCache
+		s.settingsMu.RUnlock()
+		return &out, nil
+	}
+	s.settingsMu.RUnlock()
+
+	rows, err := s.db.Query(`SELECT key, value FROM settings`)
+	if err != nil {
+		return nil, err
+	}
+	kv := make(map[string]string, 16)
+	for rows.Next() {
+		var k, v string
+		if scanErr := rows.Scan(&k, &v); scanErr == nil {
+			kv[k] = v
+		}
+	}
+	_ = rows.Close()
+
+	out := model.SystemSettings{
 		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
 		SubPath:                  "sub",
 		GeoXURLs:                 model.DefaultGeoXURLs(),
@@ -764,36 +799,36 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 		DomainStatsEnabled:       false,
 		DomainStatsRetentionDays: 30,
 	}
-	if v, err := s.GetSetting("hub_public_url"); err == nil {
+	if v, ok := kv["hub_public_url"]; ok {
 		out.HubPublicURL = v
 	}
-	if v, err := s.GetSetting("site_title"); err == nil {
+	if v, ok := kv["site_title"]; ok {
 		out.SiteTitle = v
 	}
-	if v, err := s.GetSetting("site_description"); err == nil {
+	if v, ok := kv["site_description"]; ok {
 		out.SiteDescription = v
 	}
-	if v, err := s.GetSetting("timezone"); err == nil {
+	if v, ok := kv["timezone"]; ok {
 		out.Timezone = strings.TrimSpace(v)
 	}
 	effTZ, _ := ResolveTimezone(out.Timezone)
 	out.EffectiveTimezone = effTZ
-	if v, err := s.GetSetting("acme_email"); err == nil {
+	if v, ok := kv["acme_email"]; ok {
 		out.ACMEEmail = v
 	}
-	if v, err := s.GetSetting("agent_image"); err == nil && v != "" {
+	if v, ok := kv["agent_image"]; ok && v != "" {
 		out.AgentImage = v
 	}
-	if v, err := s.GetSetting("sub_path"); err == nil && v != "" {
+	if v, ok := kv["sub_path"]; ok && v != "" {
 		out.SubPath = v
 	}
-	if v, err := s.GetSetting("github_token"); err == nil {
+	if v, ok := kv["github_token"]; ok {
 		out.GitHubToken = v
 	}
-	if v, err := s.GetSetting("github_proxy"); err == nil {
+	if v, ok := kv["github_proxy"]; ok {
 		out.GitHubProxy = v
 	}
-	if raw, err := s.GetSetting("geox_urls"); err == nil && raw != "" {
+	if raw, ok := kv["geox_urls"]; ok && raw != "" {
 		var parsed model.GeoXURLs
 		if json.Unmarshal([]byte(raw), &parsed) == nil {
 			def := model.DefaultGeoXURLs()
@@ -819,56 +854,32 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 			}
 		}
 	}
-	if v, err := s.GetSetting("node_expire_delete_days"); err == nil {
+	if v, ok := kv["node_expire_delete_days"]; ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 0 {
 			out.NodeExpireDeleteDays = n
 		}
 	}
-	if v, err := s.GetSetting("domain_stats_enabled"); err == nil {
+	if v, ok := kv["domain_stats_enabled"]; ok {
 		v = strings.TrimSpace(v)
 		out.DomainStatsEnabled = v == "1" || strings.EqualFold(v, "true")
 	}
-	if v, err := s.GetSetting("domain_stats_retention_days"); err == nil {
+	if v, ok := kv["domain_stats_retention_days"]; ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
 			out.DomainStatsRetentionDays = n
 		}
 	}
-	return out, nil
+
+	cached := out
+	s.settingsMu.Lock()
+	s.settingsCache = &cached
+	s.settingsMu.Unlock()
+	return &out, nil
 }
 
 func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
-	if err := s.SetSetting("hub_public_url", st.HubPublicURL); err != nil {
-		return err
-	}
-	if err := s.SetSetting("site_title", st.SiteTitle); err != nil {
-		return err
-	}
-	if err := s.SetSetting("site_description", st.SiteDescription); err != nil {
-		return err
-	}
-	if err := s.SetSetting("timezone", strings.TrimSpace(st.Timezone)); err != nil {
-		return err
-	}
-	if err := s.SetSetting("acme_email", st.ACMEEmail); err != nil {
-		return err
-	}
-	if st.AgentImage != "" {
-		if err := s.SetSetting("agent_image", st.AgentImage); err != nil {
-			return err
-		}
-	}
 	subPath := st.SubPath
 	if subPath == "" {
 		subPath = "sub"
-	}
-	if err := s.SetSetting("sub_path", subPath); err != nil {
-		return err
-	}
-	if err := s.SetSetting("github_token", st.GitHubToken); err != nil {
-		return err
-	}
-	if err := s.SetSetting("github_proxy", st.GitHubProxy); err != nil {
-		return err
 	}
 	def := model.DefaultGeoXURLs()
 	geo := st.GeoXURLs
@@ -884,25 +895,53 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 	if strings.TrimSpace(geo.ASN) == "" {
 		geo.ASN = def.ASN
 	}
-	if raw, err := json.Marshal(geo); err == nil {
-		if err := s.SetSetting("geox_urls", string(raw)); err != nil {
-			return err
-		}
-	}
 	deleteDays := max(st.NodeExpireDeleteDays, 0)
-	if err := s.SetSetting("node_expire_delete_days", strconv.Itoa(deleteDays)); err != nil {
-		return err
-	}
-	if err := s.SetSetting("domain_stats_enabled", strconv.Itoa(boolToInt(st.DomainStatsEnabled))); err != nil {
-		return err
-	}
 	retDays := st.DomainStatsRetentionDays
 	if retDays < 1 {
 		retDays = 30
 	}
-	if err := s.SetSetting("domain_stats_retention_days", strconv.Itoa(retDays)); err != nil {
+
+	pairs := [][2]string{
+		{"hub_public_url", st.HubPublicURL},
+		{"site_title", st.SiteTitle},
+		{"site_description", st.SiteDescription},
+		{"timezone", strings.TrimSpace(st.Timezone)},
+		{"acme_email", st.ACMEEmail},
+		{"sub_path", subPath},
+		{"github_token", st.GitHubToken},
+		{"github_proxy", st.GitHubProxy},
+		{"node_expire_delete_days", strconv.Itoa(deleteDays)},
+		{"domain_stats_enabled", strconv.Itoa(boolToInt(st.DomainStatsEnabled))},
+		{"domain_stats_retention_days", strconv.Itoa(retDays)},
+	}
+	if st.AgentImage != "" {
+		pairs = append(pairs, [2]string{"agent_image", st.AgentImage})
+	}
+	if raw, err := json.Marshal(geo); err == nil {
+		pairs = append(pairs, [2]string{"geox_urls", string(raw)})
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
 		return err
 	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.Prepare(`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, kv := range pairs {
+		if _, err := stmt.Exec(kv[0], kv[1]); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.invalidateSettingsCache()
 	return nil
 }
 
