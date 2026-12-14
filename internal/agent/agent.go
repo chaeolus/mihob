@@ -107,6 +107,17 @@ func buildAgentWSURL(hubURL string) (string, error) {
 	return u.String(), nil
 }
 
+const (
+	agentWSReadLimit  = 4 * 1024 * 1024 // 4 MiB max inbound hub frame
+	agentWSPongWait   = 35 * time.Second
+	agentWSPingPeriod = 10 * time.Second
+)
+
+type configApplyJob struct {
+	reqID   string
+	payload protocol.PushConfigPayload
+}
+
 func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	header := http.Header{}
 	header.Set("X-Node-Token", a.cfg.NodeToken)
@@ -118,6 +129,13 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	}
 	defer conn.Close()
 
+	conn.SetReadLimit(agentWSReadLimit)
+	_ = conn.SetReadDeadline(time.Now().Add(agentWSPongWait))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(agentWSPongWait))
+		return nil
+	})
+
 	var writeMu sync.Mutex
 	sendEnv := func(msgType, reqID string, payload any) error {
 		env, err := protocol.NewEnvelope(msgType, reqID, payload)
@@ -128,6 +146,11 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		defer writeMu.Unlock()
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 		return conn.WriteJSON(env)
+	}
+	sendPing := func() error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
 	}
 
 	// Send Hello
@@ -145,16 +168,57 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	sessionCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Heartbeat + traffic report loop
+	// Unblock conn.ReadJSON immediately whenever the session or parent context is cancelled.
 	go func() {
-		hbTicker := time.NewTicker(5 * time.Second)
-		trTicker := time.NewTicker(10 * time.Second)
-		defer hbTicker.Stop()
-		defer trTicker.Stop()
+		<-sessionCtx.Done()
+		_ = conn.Close()
+	}()
+
+	// Dedicated serialized worker for applying pushed configs so slow validations
+	// or reloads never block the WS read loop (and Pong processing).
+	configCh := make(chan configApplyJob, 16)
+	go func() {
 		for {
 			select {
 			case <-sessionCtx.Done():
 				return
+			case job := <-configCh:
+				a.nic.SetTargetInterface(job.payload.TrafficInterface)
+				a.collector.SetDomainStatsEnabled(job.payload.DomainStatsEnabled)
+				log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d)", job.payload.ConfigHash, len(job.payload.Certs))
+				err := a.sup.ApplyConfig(sessionCtx, &job.payload)
+				ack := protocol.ConfigAckPayload{
+					Success:    err == nil,
+					ConfigHash: job.payload.ConfigHash,
+				}
+				if err != nil {
+					ack.Error = err.Error()
+					log.Printf("[agent] config apply failed: %v", err)
+				} else {
+					log.Printf("[agent] config applied & reloaded successfully")
+				}
+				_ = sendEnv(protocol.MsgConfigAck, job.reqID, ack)
+			}
+		}
+	}()
+
+	// Heartbeat + traffic report + WS ping loop
+	go func() {
+		hbTicker := time.NewTicker(5 * time.Second)
+		trTicker := time.NewTicker(10 * time.Second)
+		pingTicker := time.NewTicker(agentWSPingPeriod)
+		defer hbTicker.Stop()
+		defer trTicker.Stop()
+		defer pingTicker.Stop()
+		for {
+			select {
+			case <-sessionCtx.Done():
+				return
+			case <-pingTicker.C:
+				if err := sendPing(); err != nil {
+					cancel()
+					return
+				}
 			case <-hbTicker.C:
 				running, mVer, cfgHash := a.sup.Status()
 				if running && mVer == "" {
@@ -208,27 +272,27 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		if err := conn.ReadJSON(&env); err != nil {
 			return err
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(agentWSPongWait))
 		switch env.Type {
 		case protocol.MsgPushConfig:
 			var p protocol.PushConfigPayload
 			if err := json.Unmarshal(env.Payload, &p); err != nil {
 				continue
 			}
-			a.nic.SetTargetInterface(p.TrafficInterface)
-			a.collector.SetDomainStatsEnabled(p.DomainStatsEnabled)
-			log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d)", p.ConfigHash, len(p.Certs))
-			err := a.sup.ApplyConfig(&p)
-			ack := protocol.ConfigAckPayload{
-				Success:    err == nil,
-				ConfigHash: p.ConfigHash,
+			select {
+			case configCh <- configApplyJob{reqID: env.RequestID, payload: p}:
+			default:
+				// Drop oldest queued config if burst exceeds buffer, keeping latest.
+				select {
+				case <-configCh:
+				default:
+				}
+				select {
+				case configCh <- configApplyJob{reqID: env.RequestID, payload: p}:
+				case <-sessionCtx.Done():
+					return sessionCtx.Err()
+				}
 			}
-			if err != nil {
-				ack.Error = err.Error()
-				log.Printf("[agent] config apply failed: %v", err)
-			} else {
-				log.Printf("[agent] config applied & reloaded successfully")
-			}
-			_ = sendEnv(protocol.MsgConfigAck, env.RequestID, ack)
 
 		case protocol.MsgKickUser:
 			var p protocol.KickUserPayload

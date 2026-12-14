@@ -36,6 +36,7 @@ type MihomoSupervisor struct {
 
 	mu              sync.RWMutex
 	upgradeMu       sync.Mutex
+	opMu            sync.Mutex // serializes ApplyConfig and the swap/restart phase of UpgradeMihomo
 	versionFetching atomic.Bool
 	cmd             *exec.Cmd
 	running         bool
@@ -283,20 +284,52 @@ func (s *MihomoSupervisor) injectController(doc map[string]any) map[string]any {
 	return doc
 }
 
-func (s *MihomoSupervisor) ApplyConfig(payload *protocol.PushConfigPayload) error {
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
+}
+
+func (s *MihomoSupervisor) ApplyConfig(ctx context.Context, payload *protocol.PushConfigPayload) error {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
 	certsDir := filepath.Join(s.dataDir, "certs")
 	if err := os.MkdirAll(certsDir, 0o755); err != nil {
 		return err
 	}
 
-	// 1. Write certificates
+	// 1. Write certificates atomically
 	for _, cf := range payload.Certs {
 		crtPath := filepath.Join(certsDir, fmt.Sprintf("cert-%d.crt", cf.ID))
 		keyPath := filepath.Join(certsDir, fmt.Sprintf("cert-%d.key", cf.ID))
-		if err := os.WriteFile(crtPath, []byte(cf.CertPEM), 0o644); err != nil {
+		if err := writeFileAtomic(crtPath, []byte(cf.CertPEM), 0o644); err != nil {
 			return fmt.Errorf("write cert %d: %w", cf.ID, err)
 		}
-		if err := os.WriteFile(keyPath, []byte(cf.KeyPEM), 0o600); err != nil {
+		if err := writeFileAtomic(keyPath, []byte(cf.KeyPEM), 0o600); err != nil {
 			return fmt.Errorf("write key %d: %w", cf.ID, err)
 		}
 	}
@@ -312,15 +345,23 @@ func (s *MihomoSupervisor) ApplyConfig(payload *protocol.PushConfigPayload) erro
 		return fmt.Errorf("marshal final yaml: %w", err)
 	}
 
-	// 3. Validate candidate with `mihomo -t`
+	// 3. Validate candidate with `mihomo -t` (with timeout)
 	candPath := filepath.Join(s.dataDir, "config.candidate.yaml")
-	if err := os.WriteFile(candPath, finalBytes, 0o600); err != nil {
+	if err := writeFileAtomic(candPath, finalBytes, 0o600); err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(candPath) }()
 
-	testCmd := exec.Command(s.currentBinPath(), "-t", "-d", s.dataDir, "-f", candPath)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	valCtx, valCancel := context.WithTimeout(ctx, 20*time.Second)
+	defer valCancel()
+	testCmd := exec.CommandContext(valCtx, s.currentBinPath(), "-t", "-d", s.dataDir, "-f", candPath)
 	if out, err := testCmd.CombinedOutput(); err != nil {
+		if valCtx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("mihomo config validation timed out after 20s")
+		}
 		return fmt.Errorf("mihomo config validation failed: %s", strings.TrimSpace(string(out)))
 	}
 
@@ -328,9 +369,9 @@ func (s *MihomoSupervisor) ApplyConfig(payload *protocol.PushConfigPayload) erro
 	cfgPath := filepath.Join(s.dataDir, "config.yaml")
 	bakPath := filepath.Join(s.dataDir, "config.bak.yaml")
 	if oldBytes, err := os.ReadFile(cfgPath); err == nil {
-		_ = os.WriteFile(bakPath, oldBytes, 0o600)
+		_ = writeFileAtomic(bakPath, oldBytes, 0o600)
 	}
-	if err := os.WriteFile(cfgPath, finalBytes, 0o600); err != nil {
+	if err := writeFileAtomic(cfgPath, finalBytes, 0o600); err != nil {
 		return err
 	}
 
@@ -338,7 +379,7 @@ func (s *MihomoSupervisor) ApplyConfig(payload *protocol.PushConfigPayload) erro
 	if err := s.reloadConfigAPI(cfgPath); err != nil {
 		// Rollback on reload failure
 		if bakBytes, bErr := os.ReadFile(bakPath); bErr == nil {
-			_ = os.WriteFile(cfgPath, bakBytes, 0o600)
+			_ = writeFileAtomic(cfgPath, bakBytes, 0o600)
 		}
 		return fmt.Errorf("hot reload failed (rolled back): %w", err)
 	}

@@ -200,16 +200,31 @@ func copyFileAtomic(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".tmp-copy-*")
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
-		_ = out.Close()
-		_ = os.Remove(dst)
+	tmpPath := tmp.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+	if _, err := io.Copy(tmp, in); err != nil {
+		_ = tmp.Close()
+		cleanup()
 		return err
 	}
-	return out.Close()
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		cleanup()
+		return err
+	}
+	return nil
 }
 
 // UpgradeMihomo safely downloads, verifies, pre-validates, atomically swaps, restarts,
@@ -239,6 +254,11 @@ func (s *MihomoSupervisor) UpgradeMihomo(ctx context.Context, hubURL, nodeToken 
 	if probedVer == "" {
 		return "", errors.New("pre-flight check failed: downloaded mihomo binary cannot execute")
 	}
+
+	// Serialize pre-flight config check, binary swap, restart, and health check with ApplyConfig
+	// without holding opMu during the slow network download phase.
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
 
 	// Pre-flight 2: validate current active config.yaml against the new binary before stopping current process
 	cfgPath := filepath.Join(s.dataDir, "config.yaml")
