@@ -12,6 +12,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/mihob/mihob/internal/mihomogen"
 	"github.com/mihob/mihob/internal/model"
 )
@@ -19,6 +21,7 @@ import (
 const (
 	endpointCacheFreshTTL   = 5 * time.Minute
 	endpointCacheStaleTTL   = 24 * time.Hour
+	maxEndpointCacheEntries = 256
 	maxEndpointFetchBytes   = 512 * 1024
 	maxEndpointsPerSource   = 50
 	maxEndpointsPerInbound  = 100
@@ -35,6 +38,7 @@ type EndpointResolver struct {
 	mu     sync.RWMutex
 	cache  map[string]cachedEndpointList
 	client *http.Client
+	sf     singleflight.Group
 }
 
 func NewEndpointResolver() *EndpointResolver {
@@ -237,52 +241,87 @@ func (r *EndpointResolver) fetchRaw(ctx context.Context, rawURL string, allowCac
 		r.mu.RUnlock()
 	}
 
-	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+	ch := r.sf.DoChan(key, func() (any, error) {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, key, nil)
-	if err != nil {
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, key, nil)
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Accept", "text/plain, */*;q=0.8")
+		req.Header.Set("User-Agent", "mihob-endpoint-fetcher/1.0")
+
+		resp, err := r.client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("remote server returned HTTP %d", resp.StatusCode)
+		}
+
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxEndpointFetchBytes+1))
+		if err != nil {
+			return "", err
+		}
+		if len(body) > maxEndpointFetchBytes {
+			return "", fmt.Errorf("response exceeds %d KB limit", maxEndpointFetchBytes/1024)
+		}
+		text := string(body)
+
+		fetchedAt := time.Now()
+		r.mu.Lock()
+		r.pruneCacheLocked(fetchedAt)
+		r.cache[key] = cachedEndpointList{raw: text, fetchedAt: fetchedAt}
+		r.mu.Unlock()
+		return text, nil
+	})
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	select {
+	case <-ctx.Done():
 		if stale != nil {
 			return stale.raw, nil
 		}
-		return "", err
-	}
-	req.Header.Set("Accept", "text/plain, */*;q=0.8")
-	req.Header.Set("User-Agent", "mihob-endpoint-fetcher/1.0")
-
-	resp, err := r.client.Do(req)
-	if err != nil {
-		if stale != nil {
-			return stale.raw, nil
+		return "", ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			if stale != nil {
+				return stale.raw, nil
+			}
+			return "", res.Err
 		}
-		return "", err
+		text, _ := res.Val.(string)
+		return text, nil
 	}
-	defer resp.Body.Close()
+}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if stale != nil {
-			return stale.raw, nil
+func (r *EndpointResolver) pruneCacheLocked(now time.Time) {
+	for k, item := range r.cache {
+		if now.Sub(item.fetchedAt) >= endpointCacheStaleTTL {
+			delete(r.cache, k)
 		}
-		return "", fmt.Errorf("remote server returned HTTP %d", resp.StatusCode)
 	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxEndpointFetchBytes+1))
-	if err != nil {
-		if stale != nil {
-			return stale.raw, nil
+	for len(r.cache) >= maxEndpointCacheEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		first := true
+		for k, item := range r.cache {
+			if first || item.fetchedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = item.fetchedAt
+				first = false
+			}
 		}
-		return "", err
+		if first {
+			break
+		}
+		delete(r.cache, oldestKey)
 	}
-	if len(body) > maxEndpointFetchBytes {
-		return "", fmt.Errorf("response exceeds %d KB limit", maxEndpointFetchBytes/1024)
-	}
-	text := string(body)
-
-	r.mu.Lock()
-	r.cache[key] = cachedEndpointList{raw: text, fetchedAt: now}
-	r.mu.Unlock()
-
-	return text, nil
 }
 
 // ParseClientEndpointLines parses newline-delimited host:port[#label] (or CSV/space-delimited) endpoint lists.

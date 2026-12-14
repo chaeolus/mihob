@@ -20,8 +20,11 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 const (
@@ -102,6 +105,7 @@ type MihomoReleaseManager struct {
 
 	dlMu    sync.Mutex
 	dlLocks map[string]*sync.Mutex
+	sf      singleflight.Group
 }
 
 func NewMihomoReleaseManager(store *db.Store, dataDir string) *MihomoReleaseManager {
@@ -252,29 +256,47 @@ func (m *MihomoReleaseManager) GetLatestRelease(ctx context.Context, forceRefres
 		m.metaMu.RUnlock()
 	}
 
-	rel, err := m.fetchRelease(ctx, strings.TrimRight(m.apiBaseURL, "/")+"/latest")
-	if err != nil {
-		return nil, err
+	ch := m.sf.DoChan("latest", func() (any, error) {
+		reqCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		rel, err := m.fetchRelease(reqCtx, strings.TrimRight(m.apiBaseURL, "/")+"/latest")
+		if err != nil {
+			return nil, err
+		}
+
+		now := time.Now().UTC()
+		info := &model.MihomoReleaseInfo{
+			Version:     rel.TagName,
+			PublishedAt: rel.PublishedAt,
+			ReleaseURL:  rel.HTMLURL,
+			Assets:      releaseSupportedArches(rel),
+			CheckedAt:   now,
+			Cached:      false,
+		}
+
+		m.metaMu.Lock()
+		m.latestInfo = info
+		m.latestRaw = rel
+		m.checkedAt = now
+		m.metaMu.Unlock()
+
+		cp := *info
+		return &cp, nil
+	})
+	if ctx == nil {
+		ctx = context.Background()
 	}
-
-	now := time.Now().UTC()
-	info := &model.MihomoReleaseInfo{
-		Version:     rel.TagName,
-		PublishedAt: rel.PublishedAt,
-		ReleaseURL:  rel.HTMLURL,
-		Assets:      releaseSupportedArches(rel),
-		CheckedAt:   now,
-		Cached:      false,
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return nil, res.Err
+		}
+		info, _ := res.Val.(*model.MihomoReleaseInfo)
+		cp := *info
+		return &cp, nil
 	}
-
-	m.metaMu.Lock()
-	m.latestInfo = info
-	m.latestRaw = rel
-	m.checkedAt = now
-	m.metaMu.Unlock()
-
-	cp := *info
-	return &cp, nil
 }
 
 func (m *MihomoReleaseManager) lockForKey(key string) *sync.Mutex {
@@ -361,16 +383,31 @@ func (m *MihomoReleaseManager) EnsureBinaryCached(ctx context.Context, version, 
 		return nil, fmt.Errorf("create mihomo cache dir: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+	var ghProxy string
+	if m.store != nil && !m.allowLoopbackForTest {
+		if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
+			ghProxy = normalizeGitHubProxy(st.GitHubProxy)
+		}
+	}
+	fetchURL := downloadURL
+	dlClient := m.httpClient
+	if ghProxy != "" {
+		fetchURL = applyGitHubProxyToURL(downloadURL, ghProxy)
+		dlClient = safenet.NewHTTPClient(90*time.Second, 5)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "mihob-hub")
-	if tok := m.githubToken(); tok != "" && strings.EqualFold(parsedURL.Hostname(), "github.com") {
-		req.Header.Set("Authorization", "Bearer "+tok)
+	if ghProxy == "" {
+		if tok := m.githubToken(); tok != "" && strings.EqualFold(parsedURL.Hostname(), "github.com") {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
 	}
 
-	resp, err := m.httpClient.Do(req)
+	resp, err := dlClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("download mihomo archive: %w", err)
 	}
