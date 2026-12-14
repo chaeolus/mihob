@@ -350,8 +350,14 @@ func (s *Store) SetRelayPoolTraffic(id, trafficUsed int64) error {
 	if trafficUsed < 0 {
 		trafficUsed = 0
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var oldUp, oldDown int64
-	_ = s.db.QueryRow(`SELECT upload_used, download_used FROM relay_pools WHERE id = ?`, id).Scan(&oldUp, &oldDown)
+	_ = tx.QueryRow(`SELECT upload_used, download_used FROM relay_pools WHERE id = ?`, id).Scan(&oldUp, &oldDown)
 
 	var newUp, newDown int64
 	if oldSum := oldUp + oldDown; oldSum > 0 && trafficUsed > 0 {
@@ -362,11 +368,13 @@ func (s *Store) SetRelayPoolTraffic(id, trafficUsed int64) error {
 		newDown = trafficUsed - newUp
 	}
 
-	_, err := s.db.Exec(
+	if _, err := tx.Exec(
 		`UPDATE relay_pools SET traffic_used=?, upload_used=?, download_used=?, updated_at=? WHERE id=?`,
 		trafficUsed, newUp, newDown, time.Now().UTC(), id,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) ResetRelayPoolTraffic(id int64) error {

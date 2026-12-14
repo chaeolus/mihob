@@ -213,8 +213,14 @@ func (s *Store) SetNodeTraffic(id, trafficUsed int64) error {
 	if trafficUsed < 0 {
 		trafficUsed = 0
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var oldUp, oldDown int64
-	_ = s.db.QueryRow(`SELECT upload_used, download_used FROM nodes WHERE id = ?`, id).Scan(&oldUp, &oldDown)
+	_ = tx.QueryRow(`SELECT upload_used, download_used FROM nodes WHERE id = ?`, id).Scan(&oldUp, &oldDown)
 
 	var newUp, newDown int64
 	if oldSum := oldUp + oldDown; oldSum > 0 && trafficUsed > 0 {
@@ -226,11 +232,13 @@ func (s *Store) SetNodeTraffic(id, trafficUsed int64) error {
 	}
 
 	now := time.Now().UTC()
-	_, err := s.db.Exec(
+	if _, err := tx.Exec(
 		`UPDATE nodes SET traffic_used=?, upload_used=?, download_used=?, updated_at=? WHERE id=?`,
 		trafficUsed, newUp, newDown, now, id,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) DeleteNode(id int64) error {
@@ -486,8 +494,49 @@ func (s *Store) UpdateInbound(in *model.Inbound) error {
 }
 
 func (s *Store) DeleteInbound(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM inbounds WHERE id = ?`, id)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.Exec(`DELETE FROM inbounds WHERE id = ?`, id); err != nil {
+		return err
+	}
+
+	// Prune stale inbound references from users.access_policy JSON.
+	removedInbounds := map[int64]bool{id: true}
+	type policyUpdate struct {
+		userID int64
+		raw    string
+	}
+	var updates []policyUpdate
+	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
+		for uRows.Next() {
+			var uid int64
+			var raw string
+			if uRows.Scan(&uid, &raw) != nil || raw == "" || raw == "{}" {
+				continue
+			}
+			var pol model.AccessPolicy
+			if json.Unmarshal([]byte(raw), &pol) != nil {
+				continue
+			}
+			if pol.PruneRemovedRefs(0, removedInbounds) {
+				if encoded, mErr := json.Marshal(pol); mErr == nil {
+					updates = append(updates, policyUpdate{userID: uid, raw: string(encoded)})
+				}
+			}
+		}
+		_ = uRows.Close()
+	}
+	now := time.Now().UTC()
+	for _, up := range updates {
+		if _, err := tx.Exec(`UPDATE users SET access_policy = ?, updated_at = ? WHERE id = ?`, up.raw, now, up.userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) AddInboundTraffic(id, up, down int64) error {

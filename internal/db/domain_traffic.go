@@ -2,7 +2,6 @@ package db
 
 import (
 	"database/sql"
-	"sort"
 	"strings"
 	"time"
 
@@ -164,7 +163,116 @@ func (s *Store) QueryDomainTraffic(
 		args = append(args, "%"+q+"%")
 	}
 
-	rows, err := s.db.Query(
+	now := time.Now().UTC()
+	rdb := s.rdb()
+
+	// Push nodeStatusFilter into SQL using exact Go-evaluated node status IDs
+	// (avoids SQLite datetime format comparison pitfalls while enabling SQL LIMIT).
+	if normFilter == "normal" || normFilter == "abnormal" {
+		normalIDs := make([]int64, 0, 32)
+		nRows, nErr := rdb.Query(`SELECT id, enabled, expire_at FROM nodes`)
+		if nErr != nil {
+			return nil, nErr
+		}
+		for nRows.Next() {
+			var nid int64
+			var en int
+			var exp sql.NullTime
+			if nRows.Scan(&nid, &en, &exp) == nil {
+				if computeNodeStatus(true, en, exp, now) == model.NodeStatusNormal {
+					normalIDs = append(normalIDs, nid)
+				}
+			}
+		}
+		_ = nRows.Close()
+
+		if normFilter == "normal" {
+			if len(normalIDs) == 0 {
+				return out, nil
+			}
+			placeholders := strings.Repeat("?,", len(normalIDs))
+			conds = append(conds, "t.node_id IN ("+placeholders[:len(placeholders)-1]+")")
+			for _, id := range normalIDs {
+				args = append(args, id)
+			}
+		} else if len(normalIDs) > 0 {
+			placeholders := strings.Repeat("?,", len(normalIDs))
+			conds = append(conds, "t.node_id NOT IN ("+placeholders[:len(placeholders)-1]+")")
+			for _, id := range normalIDs {
+				args = append(args, id)
+			}
+		}
+	}
+
+	whereClause := strings.Join(conds, " AND ")
+
+	// 1. Total summary across all matching rows (single aggregate query).
+	var sumUp, sumDown sql.NullInt64
+	if err := rdb.QueryRow(
+		`SELECT COALESCE(SUM(t.upload), 0), COALESCE(SUM(t.download), 0)
+		 FROM traffic_domain_daily t
+		 WHERE `+whereClause,
+		args...,
+	).Scan(&sumUp, &sumDown); err != nil {
+		return nil, err
+	}
+	out.Summary.Upload = sumUp.Int64
+	out.Summary.Download = sumDown.Int64
+	out.Summary.Total = sumUp.Int64 + sumDown.Int64
+	if out.Summary.Total == 0 {
+		return out, nil
+	}
+
+	// 2. Top-N domains bounded directly in SQL.
+	domArgs := append(append([]any{}, args...), limit)
+	domRows, err := rdb.Query(
+		`SELECT t.domain,
+		        SUM(t.upload) AS up_sum,
+		        SUM(t.download) AS down_sum,
+		        COUNT(DISTINCT t.node_id) AS node_cnt,
+		        COUNT(DISTINCT CASE WHEN t.user_id > 0 THEN t.user_id END) AS user_cnt
+		 FROM traffic_domain_daily t
+		 WHERE `+whereClause+`
+		 GROUP BY t.domain
+		 HAVING (up_sum + down_sum) > 0
+		 ORDER BY (up_sum + down_sum) DESC, t.domain ASC
+		 LIMIT ?`,
+		domArgs...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	domains := make([]model.DomainTrafficStat, 0, min(limit, 64))
+	topNames := make([]any, 0, min(limit, 64))
+	for domRows.Next() {
+		var st model.DomainTrafficStat
+		if err := domRows.Scan(&st.Domain, &st.Upload, &st.Download, &st.NodeCount, &st.UserCount); err != nil {
+			_ = domRows.Close()
+			return nil, err
+		}
+		st.Total = st.Upload + st.Download
+		domains = append(domains, st)
+		topNames = append(topNames, st.Domain)
+	}
+	if err := domRows.Err(); err != nil {
+		_ = domRows.Close()
+		return nil, err
+	}
+	_ = domRows.Close()
+
+	if len(domains) == 0 {
+		return out, nil
+	}
+
+	// 3. Top-2000 breakdown details restricted strictly to returned top domains.
+	domPlaceholders := strings.Repeat("?,", len(topNames))
+	detWhere := whereClause + " AND t.domain IN (" + domPlaceholders[:len(domPlaceholders)-1] + ")"
+	detArgs := make([]any, 0, len(args)+len(topNames)+1)
+	detArgs = append(detArgs, args...)
+	detArgs = append(detArgs, topNames...)
+	detArgs = append(detArgs, 2000)
+
+	detRows, err := rdb.Query(
 		`SELECT t.domain, t.node_id, COALESCE(n.name, dn.name, '#' || t.node_id),
 		        CASE WHEN n.id IS NOT NULL THEN 1 ELSE 0 END AS node_exists,
 		        COALESCE(n.enabled, 0), n.expire_at,
@@ -174,27 +282,20 @@ func (s *Store) QueryDomainTraffic(
 		 LEFT JOIN nodes n ON n.id = t.node_id
 		 LEFT JOIN deleted_nodes dn ON dn.id = t.node_id
 		 LEFT JOIN users u ON u.id = t.user_id
-		 WHERE `+strings.Join(conds, " AND ")+`
+		 WHERE `+detWhere+`
 		 GROUP BY t.domain, t.node_id, t.user_id
 		 HAVING (up_sum + down_sum) > 0
-		 ORDER BY (up_sum + down_sum) DESC`,
-		args...,
+		 ORDER BY (up_sum + down_sum) DESC, t.domain ASC, t.node_id ASC
+		 LIMIT ?`,
+		detArgs...,
 	)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer detRows.Close()
 
-	now := time.Now().UTC()
-	type domAcc struct {
-		stat  model.DomainTrafficStat
-		nodes map[int64]bool
-		users map[int64]bool
-	}
-	byDomain := map[string]*domAcc{}
-	allDetails := make([]model.DomainTrafficDetail, 0)
-
-	for rows.Next() {
+	details := make([]model.DomainTrafficDetail, 0, min(len(domains)*4, 256))
+	for detRows.Next() {
 		var (
 			domain     string
 			nid        int64
@@ -207,93 +308,26 @@ func (s *Store) QueryDomainTraffic(
 			up         int64
 			down       int64
 		)
-		if err := rows.Scan(&domain, &nid, &nodeName, &nodeExists, &nodeEn, &nodeExp, &uid, &username, &up, &down); err != nil {
+		if err := detRows.Scan(&domain, &nid, &nodeName, &nodeExists, &nodeEn, &nodeExp, &uid, &username, &up, &down); err != nil {
 			return nil, err
 		}
-		status := computeNodeStatus(nodeExists == 1, nodeEn, nodeExp, now)
-		if !matchNodeStatusFilter(status, normFilter) {
-			continue
-		}
-		total := up + down
-		out.Summary.Upload += up
-		out.Summary.Download += down
-		out.Summary.Total += total
-
-		acc, ok := byDomain[domain]
-		if !ok {
-			acc = &domAcc{
-				stat:  model.DomainTrafficStat{Domain: domain},
-				nodes: map[int64]bool{},
-				users: map[int64]bool{},
-			}
-			byDomain[domain] = acc
-		}
-		acc.stat.Upload += up
-		acc.stat.Download += down
-		acc.stat.Total += total
-		acc.nodes[nid] = true
-		if uid > 0 {
-			acc.users[uid] = true
-		}
-
-		allDetails = append(allDetails, model.DomainTrafficDetail{
+		details = append(details, model.DomainTrafficDetail{
 			Domain:     domain,
 			NodeID:     nid,
 			NodeName:   nodeName,
-			NodeStatus: status,
+			NodeStatus: computeNodeStatus(nodeExists == 1, nodeEn, nodeExp, now),
 			UserID:     uid,
 			Username:   username,
 			Upload:     up,
 			Download:   down,
-			Total:      total,
+			Total:      up + down,
 		})
 	}
-	if err := rows.Err(); err != nil {
+	if err := detRows.Err(); err != nil {
 		return nil, err
 	}
 
-	domains := make([]model.DomainTrafficStat, 0, len(byDomain))
-	for _, acc := range byDomain {
-		acc.stat.NodeCount = len(acc.nodes)
-		acc.stat.UserCount = len(acc.users)
-		domains = append(domains, acc.stat)
-	}
-	sort.Slice(domains, func(i, j int) bool {
-		if domains[i].Total != domains[j].Total {
-			return domains[i].Total > domains[j].Total
-		}
-		return domains[i].Domain < domains[j].Domain
-	})
-	if len(domains) > limit {
-		domains = domains[:limit]
-	}
-
-	// Keep details matching returned top domains (capped cleanly for payload hygiene)
-	keptDomains := make(map[string]bool, len(domains))
-	for _, d := range domains {
-		keptDomains[d.Domain] = true
-	}
-	filteredDetails := make([]model.DomainTrafficDetail, 0, min(len(allDetails), limit*4))
-	for _, item := range allDetails {
-		if !keptDomains[item.Domain] {
-			continue
-		}
-		filteredDetails = append(filteredDetails, item)
-	}
-	sort.Slice(filteredDetails, func(i, j int) bool {
-		if filteredDetails[i].Total != filteredDetails[j].Total {
-			return filteredDetails[i].Total > filteredDetails[j].Total
-		}
-		if filteredDetails[i].Domain != filteredDetails[j].Domain {
-			return filteredDetails[i].Domain < filteredDetails[j].Domain
-		}
-		return filteredDetails[i].NodeID < filteredDetails[j].NodeID
-	})
-	if len(filteredDetails) > 2000 {
-		filteredDetails = filteredDetails[:2000]
-	}
-
 	out.Domains = domains
-	out.Details = filteredDetails
+	out.Details = details
 	return out, nil
 }

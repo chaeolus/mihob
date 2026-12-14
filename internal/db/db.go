@@ -419,20 +419,26 @@ CREATE TABLE IF NOT EXISTS relay_routes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_inbounds_node ON inbounds(node_id);
+CREATE INDEX IF NOT EXISTS idx_inbounds_cert ON inbounds(cert_id);
+CREATE INDEX IF NOT EXISTS idx_nodes_server_template ON nodes(server_template_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_pool ON relay_routes(pool_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_entry_node ON relay_routes(entry_node_id);
 CREATE INDEX IF NOT EXISTS idx_relay_routes_target_inbound ON relay_routes(target_inbound_id);
+CREATE INDEX IF NOT EXISTS idx_relay_routes_exit_node ON relay_routes(exit_node_id);
+CREATE INDEX IF NOT EXISTS idx_relay_routes_exit_inbound ON relay_routes(exit_inbound_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_routes_node_entry_port ON relay_routes(entry_node_id, entry_port) WHERE mode = 'node' AND entry_node_id IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_traffic_hourly_bucket ON traffic_hourly(bucket);
-CREATE INDEX IF NOT EXISTS idx_traffic_user_hourly_bucket ON traffic_user_hourly(bucket);
-CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_bucket ON traffic_user_node_hourly(bucket);
+CREATE INDEX IF NOT EXISTS idx_traffic_hourly_node ON traffic_hourly(node_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_user ON traffic_user_node_hourly(user_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_node ON traffic_user_node_hourly(node_id, bucket);
-CREATE INDEX IF NOT EXISTS idx_traffic_protocol_hourly_bucket ON traffic_protocol_hourly(bucket);
-CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_day ON traffic_domain_daily(bucket_day);
 CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_node ON traffic_domain_daily(node_id, bucket_day);
 CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_user ON traffic_domain_daily(user_id, bucket_day);
 CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(created_at DESC);
+
+DROP INDEX IF EXISTS idx_traffic_hourly_bucket;
+DROP INDEX IF EXISTS idx_traffic_user_hourly_bucket;
+DROP INDEX IF EXISTS idx_traffic_user_node_hourly_bucket;
+DROP INDEX IF EXISTS idx_traffic_protocol_hourly_bucket;
+DROP INDEX IF EXISTS idx_traffic_domain_daily_day;
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate schema: %w", err)

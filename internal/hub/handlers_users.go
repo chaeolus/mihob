@@ -508,7 +508,7 @@ func (s *Server) handlePreviewTemplate(w http.ResponseWriter, r *http.Request) {
 			content = t.Content
 		}
 	}
-	rendered, err := s.renderSubscriptionForUser(u, content)
+	rendered, err := s.renderSubscriptionForUser(r.Context(), u, content)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -756,6 +756,11 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	status := computeUserStatus(u, now)
 
 	allNodes, _ := s.store.ListNodes()
+	allInbounds, _ := s.store.ListAllInbounds()
+	inboundsByNode := make(map[int64][]model.Inbound, len(allNodes))
+	for i := range allInbounds {
+		inboundsByNode[allInbounds[i].NodeID] = append(inboundsByNode[allInbounds[i].NodeID], allInbounds[i])
+	}
 	allPools, _ := s.store.ListRelayPools()
 	allRoutes, _ := s.store.ListRelayRoutes()
 	relayState := relay.ClusterState{
@@ -770,7 +775,7 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 		if !n.IsActive(now) || !u.AccessPolicy.MatchNode(n) {
 			continue
 		}
-		ins, _ := s.store.ListInboundsByNode(n.ID)
+		ins := inboundsByNode[n.ID]
 		protoSeen := make(map[string]bool)
 		protos := make([]string, 0, len(ins))
 		for j := range ins {
@@ -818,7 +823,7 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 
 	if u.IsActive(now) {
 		if tmpl, err := s.resolveUserTemplate(u); err == nil {
-			if rendered, err := s.renderSubscriptionForUser(u, tmpl.Content); err == nil {
+			if rendered, err := s.renderSubscriptionForUserWithData(r.Context(), u, tmpl.Content, allNodes, inboundsByNode, allPools, allRoutes); err == nil {
 				info.YAML = rendered
 			}
 		}
@@ -827,7 +832,7 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, info)
 }
 
-func (s *Server) serveSubscriptionYAML(w http.ResponseWriter, _ *http.Request, token string) {
+func (s *Server) serveSubscriptionYAML(w http.ResponseWriter, r *http.Request, token string) {
 	if token == "" {
 		http.Error(w, "missing token", http.StatusNotFound)
 		return
@@ -846,7 +851,7 @@ func (s *Server) serveSubscriptionYAML(w http.ResponseWriter, _ *http.Request, t
 		http.Error(w, "template error: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	rendered, err := s.renderSubscriptionForUser(u, tmpl.Content)
+	rendered, err := s.renderSubscriptionForUser(r.Context(), u, tmpl.Content)
 	if err != nil {
 		http.Error(w, "render error: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -891,7 +896,33 @@ func (s *Server) resolveUserTemplate(u *model.User) (*model.Template, error) {
 	return s.store.GetDefaultTemplate()
 }
 
-func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (string, error) {
+func (s *Server) renderSubscriptionForUser(ctx context.Context, u *model.User, templateYAML string) (string, error) {
+	allNodes, err := s.store.ListNodes()
+	if err != nil {
+		return "", err
+	}
+	allInbounds, err := s.store.ListAllInbounds()
+	if err != nil {
+		return "", err
+	}
+	inboundsByNode := make(map[int64][]model.Inbound, len(allNodes))
+	for i := range allInbounds {
+		inboundsByNode[allInbounds[i].NodeID] = append(inboundsByNode[allInbounds[i].NodeID], allInbounds[i])
+	}
+	allPools, _ := s.store.ListRelayPools()
+	allRoutes, _ := s.store.ListRelayRoutes()
+	return s.renderSubscriptionForUserWithData(ctx, u, templateYAML, allNodes, inboundsByNode, allPools, allRoutes)
+}
+
+func (s *Server) renderSubscriptionForUserWithData(
+	ctx context.Context,
+	u *model.User,
+	templateYAML string,
+	allNodes []model.Node,
+	inboundsByNode map[int64][]model.Inbound,
+	allPools []model.RelayPool,
+	allRoutes []model.RelayRoute,
+) (string, error) {
 	certsList, err := s.store.ListCertificates()
 	if err != nil {
 		return "", err
@@ -901,20 +932,13 @@ func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (
 		certsMap[certsList[i].ID] = &certsList[i]
 	}
 
-	allNodes, err := s.store.ListNodes()
-	if err != nil {
-		return "", err
-	}
 	nodesWithInbounds := make([]mihomogen.NodeWithInbounds, 0, len(allNodes))
 	for i := range allNodes {
 		n := &allNodes[i]
 		if !u.AccessPolicy.MatchNode(n) {
 			continue
 		}
-		ins, err := s.store.ListInboundsByNode(n.ID)
-		if err != nil {
-			continue
-		}
+		ins := inboundsByNode[n.ID]
 		filtered := make([]model.Inbound, 0, len(ins))
 		for j := range ins {
 			if u.AccessPolicy.MatchInbound(&ins[j]) {
@@ -929,10 +953,8 @@ func (s *Server) renderSubscriptionForUser(u *model.User, templateYAML string) (
 			Inbounds: filtered,
 		})
 	}
-	allPools, _ := s.store.ListRelayPools()
-	allProviders, _ := s.store.ListRelayProviders()
-	allRoutes, _ := s.store.ListRelayRoutes()
-	resolved := s.endpoints.ResolveForInbounds(context.Background(), nodesWithInbounds)
+	allProviders, _ := s.store.ListRelayProvidersRaw()
+	resolved := s.endpoints.ResolveForInbounds(ctx, nodesWithInbounds)
 	rendered, err := mihomogen.RenderUserSubscriptionComplete(u, nodesWithInbounds, allNodes, allPools, allProviders, allRoutes, certsMap, templateYAML, resolved)
 	if err != nil {
 		return "", err
