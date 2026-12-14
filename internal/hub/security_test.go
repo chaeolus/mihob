@@ -3,12 +3,14 @@ package hub
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/notify"
@@ -207,5 +209,47 @@ func TestSecurityHardeningEndToEnd(t *testing.T) {
 	t.Setenv("MIHOB_ALLOW_PRIVATE_WEBHOOK", "true")
 	if err := notify.ValidateURL("generic+http://127.0.0.1:8080/hook"); err != nil {
 		t.Fatalf("expected loopback webhook allowed when MIHOB_ALLOW_PRIVATE_WEBHOOK=true, got %v", err)
+	}
+}
+
+func TestTrustedRealIPRightToLeftAndBoundedLimiter(t *testing.T) {
+	var seenAddr string
+	mw := trustedRealIPMiddlewareWithFlag(false)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAddr = r.RemoteAddr
+	}))
+
+	// Spoofed leftmost IP behind local reverse proxy should be ignored; rightmost untrusted IP wins.
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	req.Header.Add("X-Forwarded-For", "1.1.1.1, 203.0.113.9")
+	req.Header.Add("X-Forwarded-For", "172.18.0.2")
+	mw.ServeHTTP(httptest.NewRecorder(), req)
+	if seenAddr != "203.0.113.9" {
+		t.Fatalf("expected rightmost public IP 203.0.113.9, got %q", seenAddr)
+	}
+
+	// Direct public client cannot spoof XFF at all.
+	reqDirect := httptest.NewRequest(http.MethodPost, "/api/auth/login", nil)
+	reqDirect.RemoteAddr = "198.51.100.8:4444"
+	reqDirect.Header.Set("X-Forwarded-For", "203.0.113.99")
+	mw.ServeHTTP(httptest.NewRecorder(), reqDirect)
+	if seenAddr != "198.51.100.8:4444" {
+		t.Fatalf("expected direct remote addr untouched, got %q", seenAddr)
+	}
+
+	// Rate limiter stays bounded and does not evict locked entries.
+	lim := newLoginRateLimiter()
+	now := time.Now()
+	for range loginFailureLockoutCount {
+		lim.RecordFailure("203.0.113.1", now)
+	}
+	for i := 0; i < maxLoginRateLimiterEntries+100; i++ {
+		lim.Allow(fmt.Sprintf("198.51.%d.%d", i/250, i%250), now.Add(time.Duration(i)*time.Millisecond))
+	}
+	if len(lim.entries) > maxLoginRateLimiterEntries {
+		t.Fatalf("expected limiter entries <= %d, got %d", maxLoginRateLimiterEntries, len(lim.entries))
+	}
+	if ok, _ := lim.Allow("203.0.113.1", now.Add(5*time.Second)); ok {
+		t.Fatal("expected locked IP to remain locked despite entry churn")
 	}
 }

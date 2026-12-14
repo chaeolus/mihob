@@ -12,11 +12,13 @@ import (
 )
 
 const (
-	loginWindowDuration      = 60 * time.Second
-	loginMaxAttemptsPerWin   = 10
-	loginFailureLockoutCount = 5
-	loginLockoutDuration     = 60 * time.Second
-	maxAPIRequestBodyBytes   = 2 << 20 // 2 MiB
+	loginWindowDuration        = 60 * time.Second
+	loginMaxAttemptsPerWin     = 10
+	loginFailureLockoutCount   = 5
+	loginLockoutDuration       = 60 * time.Second
+	maxLoginRateLimiterEntries = 4096
+	loginRateLimiterGCInterval = 30 * time.Second
+	maxAPIRequestBodyBytes     = 2 << 20 // 2 MiB
 )
 
 var extraDisallowedPrefixes = func() []netip.Prefix {
@@ -93,20 +95,58 @@ func isTrustedProxyIPWithFlag(remoteAddr string, forceTrust bool) bool {
 	return addr.IsLoopback() || addr.IsPrivate()
 }
 
+// extractClientIPFromXFF walks all X-Forwarded-For values from right to left,
+// stripping trusted local/private reverse-proxy hops so a client-spoofed leftmost IP
+// cannot bypass rate limiting while standard reverse-proxy setups work out of the box.
+func extractClientIPFromXFF(headers []string) string {
+	var ips []string
+	for _, h := range headers {
+		for _, part := range strings.Split(h, ",") {
+			cand := strings.TrimSpace(part)
+			if cand == "" {
+				continue
+			}
+			if ip := net.ParseIP(cand); ip != nil {
+				ips = append(ips, ip.String())
+			}
+		}
+	}
+	if len(ips) == 0 {
+		return ""
+	}
+	for i := len(ips) - 1; i >= 0; i-- {
+		if !isLocalOrPrivateIP(ips[i]) {
+			return ips[i]
+		}
+	}
+	// Purely LAN/private deployment: all hops are private, use the outermost hop.
+	return ips[0]
+}
+
+func isLocalOrPrivateIP(raw string) bool {
+	host := raw
+	if h, _, err := net.SplitHostPort(raw); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(host))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	return addr.IsLoopback() || addr.IsPrivate()
+}
+
 // trustedRealIPMiddleware replaces unconditional middleware.RealIP so public direct clients
 // cannot spoof X-Forwarded-For / X-Real-IP, while reverse-proxied deployments keep working.
 func trustedRealIPMiddlewareWithFlag(forceTrust bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if isTrustedProxyIPWithFlag(r.RemoteAddr, forceTrust) {
-				if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-					first := strings.TrimSpace(strings.Split(xff, ",")[0])
-					if ip := net.ParseIP(first); ip != nil {
-						r.RemoteAddr = first
-					}
+				if clientIP := extractClientIPFromXFF(r.Header.Values("X-Forwarded-For")); clientIP != "" {
+					r.RemoteAddr = clientIP
 				} else if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
 					if ip := net.ParseIP(xri); ip != nil {
-						r.RemoteAddr = xri
+						r.RemoteAddr = ip.String()
 					}
 				}
 			}
@@ -169,6 +209,7 @@ type loginAttemptState struct {
 type loginRateLimiter struct {
 	mu      sync.Mutex
 	entries map[string]*loginAttemptState
+	lastGC  time.Time
 }
 
 func newLoginRateLimiter() *loginRateLimiter {
@@ -187,6 +228,11 @@ func (l *loginRateLimiter) Allow(ip string, now time.Time) (bool, int) {
 
 	st := l.entries[ip]
 	if st == nil {
+		if len(l.entries) >= maxLoginRateLimiterEntries {
+			if !l.evictOldestUnlockedLocked(now) {
+				return false, int(loginLockoutDuration.Seconds())
+			}
+		}
 		st = &loginAttemptState{}
 		l.entries[ip] = st
 	}
@@ -222,6 +268,9 @@ func (l *loginRateLimiter) RecordFailure(ip string, now time.Time) {
 
 	st := l.entries[ip]
 	if st == nil {
+		if len(l.entries) >= maxLoginRateLimiterEntries && !l.evictOldestUnlockedLocked(now) {
+			return
+		}
 		st = &loginAttemptState{}
 		l.entries[ip] = st
 	}
@@ -243,12 +292,37 @@ func (l *loginRateLimiter) gcLocked(now time.Time) {
 	if len(l.entries) < 256 {
 		return
 	}
+	if len(l.entries) < maxLoginRateLimiterEntries && !l.lastGC.IsZero() && now.Sub(l.lastGC) < loginRateLimiterGCInterval {
+		return
+	}
+	l.lastGC = now
 	staleCutoff := now.Add(-10 * time.Minute)
 	for k, v := range l.entries {
-		if v.lastSeen.Before(staleCutoff) && now.After(v.lockedUntil) {
+		if v.lastSeen.Before(staleCutoff) && !now.Before(v.lockedUntil) {
 			delete(l.entries, k)
 		}
 	}
+}
+
+func (l *loginRateLimiter) evictOldestUnlockedLocked(now time.Time) bool {
+	var oldestKey string
+	var oldestSeen time.Time
+	found := false
+	for k, v := range l.entries {
+		if !v.lockedUntil.IsZero() && now.Before(v.lockedUntil) {
+			continue
+		}
+		if !found || v.lastSeen.Before(oldestSeen) {
+			oldestKey = k
+			oldestSeen = v.lastSeen
+			found = true
+		}
+	}
+	if !found {
+		return false
+	}
+	delete(l.entries, oldestKey)
+	return true
 }
 
 func writeRateLimited(w http.ResponseWriter, retryAfterSec int) {
