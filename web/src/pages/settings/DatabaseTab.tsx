@@ -90,8 +90,6 @@ export function DatabaseTab() {
       qc.invalidateQueries({ queryKey: queryKeys.notificationLogs })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       qc.invalidateQueries({ queryKey: queryKeys.dashboard })
-      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-breakdown"] })
-      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-domains"] })
       setCleanupConfirmOpen(false)
       setTrafficDays("0")
       setDomainTrafficDays("0")

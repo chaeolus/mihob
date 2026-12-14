@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import {
   ArrowDown,
@@ -163,11 +163,15 @@ export function TrafficBreakdownTableCard({
       rangeParams.end ?? "",
       nodeStatusFilter
     ),
-    queryFn: () =>
-      api.dashboardTrafficBreakdown({
-        ...rangeParams,
-        nodeFilter: nodeStatusFilter,
-      }),
+    queryFn: ({ signal }) =>
+      api.dashboardTrafficBreakdown(
+        {
+          ...rangeParams,
+          nodeFilter: nodeStatusFilter,
+        },
+        signal
+      ),
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
   })
 

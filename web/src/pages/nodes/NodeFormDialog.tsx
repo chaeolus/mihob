@@ -317,7 +317,7 @@ export function NodeFormDialog({
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(isEdit ? t("nodes.toastUpdated") : t("nodes.toastCreated"))
       onOpenChange(false)
     },

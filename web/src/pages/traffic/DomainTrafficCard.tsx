@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useState } from "react"
-import { useQuery } from "@tanstack/react-query"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import {
@@ -38,6 +38,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes, getUserDisplayName } from "@/lib/format"
+import { useDebouncedValue } from "@/lib/useDebouncedValue"
 import type {
   DashboardRangeParams,
   DomainTrafficDetail,
@@ -183,6 +184,7 @@ export function DomainTrafficCard({
 
   const selectedNodeId = nodeId !== "all" ? Number(nodeId) : 0
   const selectedUserId = userId !== "all" ? Number(userId) : 0
+  const debouncedSearch = useDebouncedValue(search.trim(), 280)
 
   const query = useQuery({
     queryKey: queryKeys.dashboardTrafficDomains(
@@ -192,17 +194,21 @@ export function DomainTrafficCard({
       nodeStatusFilter,
       selectedNodeId,
       selectedUserId,
-      search.trim()
+      debouncedSearch
     ),
-    queryFn: () =>
-      api.dashboardTrafficDomains({
-        ...rangeParams,
-        nodeFilter: nodeStatusFilter,
-        nodeId: selectedNodeId,
-        userId: selectedUserId,
-        search: search.trim(),
-        limit: 200,
-      }),
+    queryFn: ({ signal }) =>
+      api.dashboardTrafficDomains(
+        {
+          ...rangeParams,
+          nodeFilter: nodeStatusFilter,
+          nodeId: selectedNodeId,
+          userId: selectedUserId,
+          search: debouncedSearch,
+          limit: 200,
+        },
+        signal
+      ),
+    placeholderData: keepPreviousData,
     refetchInterval: 30_000,
   })
 

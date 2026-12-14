@@ -214,7 +214,7 @@ export function UserFormDialog({
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.users })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(isEdit ? t("users.toastUpdated") : t("users.toastCreated"))
       onOpenChange(false)
     },

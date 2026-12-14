@@ -172,7 +172,7 @@ export function NodesPage() {
     mutationFn: (id: number) => api.deleteNode(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(t("nodes.toastDeleted"))
       setDeletingNode(null)
     },
@@ -186,8 +186,7 @@ export function NodesPage() {
       qc.setQueryData<Node[]>(queryKeys.nodes, (prev) =>
         prev?.map((item) => (item.id === updated.id ? updated : item))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(updated.enabled ? t("nodes.toastEnabled") : t("nodes.toastDisabled"))
     },
     onError: (err: Error) => toast.error(err.message),
@@ -225,7 +224,7 @@ export function NodesPage() {
   const reorderMutation = useMutation({
     mutationFn: (ids: number[]) => api.reorderNodes(ids),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
     },
     onError: () => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })

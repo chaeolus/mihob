@@ -168,11 +168,9 @@ export function HubTab() {
     },
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.settings, updated)
-      qc.invalidateQueries({ queryKey: queryKeys.settings })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       qc.invalidateQueries({ queryKey: ["dashboard", "traffic-domains"] })
       updateSiteMeta(updated.site_title || "", updated.site_description || "")
-      qc.invalidateQueries({ queryKey: queryKeys.publicTheme })
       toast.success(t("settings.toastSaved"))
     },
     onError: (err: Error) => toast.error(err.message),

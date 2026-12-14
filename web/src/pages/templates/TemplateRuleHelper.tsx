@@ -27,6 +27,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
+import { useDebouncedValue } from "@/lib/useDebouncedValue"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
 import { DEFAULT_GEOX_URLS } from "../settings/GeoDataTab"
@@ -100,9 +101,11 @@ export function TemplateRuleHelper({
     staleTime: 30_000,
   })
 
+  const debouncedSearch = useDebouncedValue(search.trim(), 250)
+
   const tagsQuery = useQuery({
-    queryKey: queryKeys.geodataTags(activeGeoKind, search),
-    queryFn: () => api.searchGeoDataTags(activeGeoKind, search, 80),
+    queryKey: queryKeys.geodataTags(activeGeoKind, debouncedSearch),
+    queryFn: ({ signal }) => api.searchGeoDataTags(activeGeoKind, debouncedSearch, 80, signal),
     enabled: open && (mode !== "ruleset" || rsSource === "metacubex"),
     staleTime: 30_000,
     placeholderData: (prev) => prev,

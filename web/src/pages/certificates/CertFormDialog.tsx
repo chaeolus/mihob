@@ -147,7 +147,7 @@ export function CertFormDialog({
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.certificates })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(t("certificates.toastCreated"))
       onOpenChange(false)
     },

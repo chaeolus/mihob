@@ -115,8 +115,7 @@ export function UsersPage() {
       qc.setQueryData<User[]>(queryKeys.users, (prev) =>
         prev?.map((item) => (item.id === updated.id ? updated : item))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.users })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(updated.enabled ? t("users.toastEnabled") : t("users.toastDisabled"))
     },
     onError: (err: Error) => toast.error(err.message),
@@ -126,7 +125,7 @@ export function UsersPage() {
     mutationFn: (id: number) => api.deleteUser(id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.users })
-      qc.invalidateQueries({ queryKey: queryKeys.dashboard })
+      qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(t("users.toastDeleted"))
       setDeleting(null)
     },

@@ -71,9 +71,10 @@ async function request<T>(
   options?: { public?: boolean }
 ): Promise<T> {
   const headers = new Headers(init?.headers)
-  if (!headers.has("Content-Type") && init?.body) {
+  if (!headers.has("Content-Type") && init?.body && !(init.body instanceof FormData)) {
     headers.set("Content-Type", "application/json")
   }
+  const hadToken = !options?.public && Boolean(getStoredToken())
   if (!options?.public) {
     const token = getStoredToken()
     if (token) {
@@ -84,14 +85,18 @@ async function request<T>(
   const res = await fetch(path, { ...init, headers })
   if (res.status === 401 && !options?.public) {
     setStoredToken(null)
-    window.dispatchEvent(new Event("mihob:unauthorized"))
+    if (hadToken) {
+      window.dispatchEvent(new Event("mihob:unauthorized"))
+    }
   }
   const text = await res.text()
   let data: unknown = null
+  let parseFailed = false
   if (text) {
     try {
       data = JSON.parse(text)
     } catch {
+      parseFailed = true
       data = text
     }
   }
@@ -102,14 +107,18 @@ async function request<T>(
         : i18n.t("common.requestFailed", { status: res.status })
     throw new ApiError(res.status, msg)
   }
+  if (parseFailed) {
+    throw new ApiError(res.status, i18n.t("common.requestFailed", { status: res.status }))
+  }
   return data as T
 }
 
 export const queryKeys = {
   me: ["auth", "me"] as const,
   dashboard: ["dashboard"] as const,
+  dashboardSummary: ["dashboard", "summary"] as const,
   dashboardRange: (range: DashboardRange, start = "", end = "") =>
-    ["dashboard", range, start, end] as const,
+    ["dashboard", "summary", range, start, end] as const,
   dashboardTrafficBreakdown: (
     range: DashboardRange,
     start = "",
@@ -173,10 +182,14 @@ export const queryKeys = {
 
 export const api = {
   login: (body: { username: string; password: string }) =>
-    request<{ token: string; admin: Admin }>("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify(body),
-    }),
+    request<{ token: string; admin: Admin }>(
+      "/api/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+      { public: true }
+    ),
   me: () => request<Admin>("/api/auth/me"),
   changePassword: (body: { old_password: string; new_password: string }) =>
     request<{ status: string; token?: string }>("/api/auth/password", {
@@ -184,17 +197,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  dashboard: (params: DashboardRangeParams | DashboardRange = "24h") => {
+  dashboard: (params: DashboardRangeParams | DashboardRange = "24h", signal?: AbortSignal) => {
     const p: DashboardRangeParams = typeof params === "string" ? { range: params } : params
     const qs = new URLSearchParams({ range: p.range })
     if (p.range === "custom" && p.start && p.end) {
       qs.set("start", p.start)
       qs.set("end", p.end)
     }
-    return request<DashboardData>(`/api/dashboard?${qs.toString()}`)
+    return request<DashboardData>(`/api/dashboard?${qs.toString()}`, { signal })
   },
   dashboardTrafficBreakdown: (
-    params: (DashboardRangeParams & { nodeFilter?: TrafficNodeFilter }) | DashboardRange = "24h"
+    params: (DashboardRangeParams & { nodeFilter?: TrafficNodeFilter }) | DashboardRange = "24h",
+    signal?: AbortSignal
   ) => {
     const p: DashboardRangeParams & { nodeFilter?: TrafficNodeFilter } =
       typeof params === "string" ? { range: params } : params
@@ -206,7 +220,9 @@ export const api = {
     if (p.nodeFilter && p.nodeFilter !== "all") {
       qs.set("node_filter", p.nodeFilter)
     }
-    return request<TrafficBreakdown>(`/api/dashboard/traffic-breakdown?${qs.toString()}`)
+    return request<TrafficBreakdown>(`/api/dashboard/traffic-breakdown?${qs.toString()}`, {
+      signal,
+    })
   },
   dashboardTrafficDomains: (
     params: DashboardRangeParams & {
@@ -215,7 +231,8 @@ export const api = {
       userId?: number
       search?: string
       limit?: number
-    }
+    },
+    signal?: AbortSignal
   ) => {
     const qs = new URLSearchParams({ range: params.range })
     if (params.range === "custom" && params.start && params.end) {
@@ -237,13 +254,15 @@ export const api = {
     if (params.limit && params.limit > 0) {
       qs.set("limit", String(params.limit))
     }
-    return request<DomainTrafficReport>(`/api/dashboard/traffic-domains?${qs.toString()}`)
+    return request<DomainTrafficReport>(`/api/dashboard/traffic-domains?${qs.toString()}`, {
+      signal,
+    })
   },
   dashboardTrafficSeries: (
     range: DashboardRange,
     dimension: DashboardTrafficDimension,
     ids: number[],
-    opts?: { userId?: number; nodeId?: number; start?: string; end?: string }
+    opts?: { userId?: number; nodeId?: number; start?: string; end?: string; signal?: AbortSignal }
   ) => {
     const params = new URLSearchParams({ range, dimension })
     if (range === "custom" && opts?.start && opts?.end) {
@@ -260,7 +279,8 @@ export const api = {
       params.set("node_id", String(opts.nodeId))
     }
     return request<DashboardTrafficSeriesResponse>(
-      `/api/dashboard/traffic-series?${params.toString()}`
+      `/api/dashboard/traffic-series?${params.toString()}`,
+      { signal: opts?.signal }
     )
   },
 
@@ -532,10 +552,10 @@ export const api = {
         body: JSON.stringify({ kinds: kinds ?? [] }),
       }
     ),
-  searchGeoDataTags: (kind: "geosite" | "geoip", q = "", limit = 80) => {
+  searchGeoDataTags: (kind: "geosite" | "geoip", q = "", limit = 80, signal?: AbortSignal) => {
     const params = new URLSearchParams({ kind, limit: String(limit) })
     if (q.trim()) params.set("q", q.trim())
-    return request<GeoDataTagsResponse>(`/api/geodata/tags?${params.toString()}`)
+    return request<GeoDataTagsResponse>(`/api/geodata/tags?${params.toString()}`, { signal })
   },
   listRuleSets: () => request<RuleSet[]>("/api/rulesets"),
   createRuleSet: (body: {
