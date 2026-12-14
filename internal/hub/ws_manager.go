@@ -51,26 +51,76 @@ type NodeRuntime struct {
 type AgentConn struct {
 	NodeID            int64
 	Conn              *websocket.Conn
-	writeMu           sync.Mutex
+	sendCh            chan *protocol.Envelope
+	done              chan struct{}
+	closeOnce         sync.Once
 	runtime           NodeRuntime
 	lastSeenPersisted time.Time
 	lastPersistedVer  string
 }
 
+func newAgentConn(nodeID int64, conn *websocket.Conn) *AgentConn {
+	ac := &AgentConn{
+		NodeID: nodeID,
+		Conn:   conn,
+		sendCh: make(chan *protocol.Envelope, 64),
+		done:   make(chan struct{}),
+		runtime: NodeRuntime{
+			Online:      true,
+			ConnectedAt: time.Now().UTC(),
+		},
+	}
+	go ac.writeLoop()
+	return ac
+}
+
+func (a *AgentConn) Close() {
+	a.closeOnce.Do(func() {
+		close(a.done)
+		_ = a.Conn.Close()
+	})
+}
+
+func (a *AgentConn) writeLoop() {
+	for {
+		select {
+		case <-a.done:
+			return
+		case env := <-a.sendCh:
+			_ = a.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+			if err := a.Conn.WriteJSON(env); err != nil {
+				a.Close()
+				return
+			}
+		}
+	}
+}
+
 func (a *AgentConn) Send(env *protocol.Envelope) error {
-	a.writeMu.Lock()
-	defer a.writeMu.Unlock()
-	_ = a.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return a.Conn.WriteJSON(env)
+	select {
+	case <-a.done:
+		return fmt.Errorf("agent connection closed")
+	default:
+	}
+	select {
+	case <-a.done:
+		return fmt.Errorf("agent connection closed")
+	case a.sendCh <- env:
+		return nil
+	default:
+		return fmt.Errorf("agent send queue full")
+	}
 }
 
 type WSManager struct {
-	store       *db.Store
-	notify      *notify.Service
-	relay       *relay.Service
-	mu          sync.RWMutex
-	conns       map[int64]*AgentConn
-	pendingWARP map[string]chan protocol.WARPRegisterAckPayload
+	store         *db.Store
+	notify        *notify.Service
+	relay         *relay.Service
+	mu            sync.RWMutex
+	conns         map[int64]*AgentConn
+	pendingWARP   map[string]chan protocol.WARPRegisterAckPayload
+	pushLocksMu   sync.Mutex
+	nodePushLocks map[int64]*sync.Mutex
 
 	upgrader websocket.Upgrader
 }
@@ -80,17 +130,29 @@ func NewWSManager(store *db.Store, notifySvc *notify.Service, relaySvc *relay.Se
 		relaySvc = relay.NewService(store)
 	}
 	return &WSManager{
-		store:       store,
-		notify:      notifySvc,
-		relay:       relaySvc,
-		conns:       make(map[int64]*AgentConn),
-		pendingWARP: make(map[string]chan protocol.WARPRegisterAckPayload),
+		store:         store,
+		notify:        notifySvc,
+		relay:         relaySvc,
+		conns:         make(map[int64]*AgentConn),
+		pendingWARP:   make(map[string]chan protocol.WARPRegisterAckPayload),
+		nodePushLocks: make(map[int64]*sync.Mutex),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 * 1024,
 			WriteBufferSize: 16 * 1024,
 			CheckOrigin:     func(r *http.Request) bool { return true },
 		},
 	}
+}
+
+func (m *WSManager) nodePushLock(nodeID int64) *sync.Mutex {
+	m.pushLocksMu.Lock()
+	defer m.pushLocksMu.Unlock()
+	lk, ok := m.nodePushLocks[nodeID]
+	if !ok {
+		lk = &sync.Mutex{}
+		m.nodePushLocks[nodeID] = lk
+	}
+	return lk
 }
 
 func (m *WSManager) GetRuntime(nodeID int64) NodeRuntime {
@@ -136,7 +198,10 @@ func (m *WSManager) EnrichNode(n *model.Node) {
 	}
 }
 
-const agentReadTimeout = 30 * time.Second
+const (
+	agentReadTimeout = 30 * time.Second
+	hubWSReadLimit   = 2 * 1024 * 1024 // 2 MiB max frame from agent
+)
 
 func (m *WSManager) DisconnectNode(nodeID int64) {
 	m.mu.Lock()
@@ -146,7 +211,7 @@ func (m *WSManager) DisconnectNode(nodeID int64) {
 	}
 	m.mu.Unlock()
 	if ok && ac != nil {
-		_ = ac.Conn.Close()
+		ac.Close()
 	}
 }
 
@@ -159,7 +224,7 @@ func (m *WSManager) CloseAll() {
 	}
 	m.mu.Unlock()
 	for _, ac := range conns {
-		_ = ac.Conn.Close()
+		ac.Close()
 	}
 }
 
@@ -186,18 +251,12 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ac := &AgentConn{
-		NodeID: node.ID,
-		Conn:   conn,
-		runtime: NodeRuntime{
-			Online:      true,
-			ConnectedAt: time.Now().UTC(),
-		},
-	}
+	conn.SetReadLimit(hubWSReadLimit)
+	ac := newAgentConn(node.ID, conn)
 
 	m.mu.Lock()
 	if old, exists := m.conns[node.ID]; exists {
-		_ = old.Conn.Close()
+		old.Close()
 	}
 	m.conns[node.ID] = ac
 	m.mu.Unlock()
@@ -231,7 +290,7 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		}
 		lastVer = ac.runtime.MihomoVersion
 		m.mu.Unlock()
-		_ = conn.Close()
+		ac.Close()
 		_ = m.store.TouchNodeSeen(node.ID, lastVer)
 		log.Printf("[ws] node #%d (%s) disconnected", node.ID, node.Name)
 		if wasActive && m.notify != nil {
@@ -563,7 +622,7 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 	if err != nil {
 		return nil, nil, err
 	}
-	allProviders, err := m.store.ListRelayProviders()
+	allProviders, err := m.store.ListRelayProvidersRaw()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -622,7 +681,68 @@ func resolveServerTemplateYAML(store *db.Store, templateID *int64) string {
 	return db.DefaultServerMihomoTemplate
 }
 
-func (m *WSManager) PushConfigToNode(nodeID int64) error {
+type pushBatchSnapshot struct {
+	opts               *mihomogen.ServerGenOptions
+	graph              *mihomogen.ClusterRelayGraph
+	certsMap           map[int64]*model.Certificate
+	tmplByID           map[int64]string
+	defaultServerYAML  string
+	domainStatsEnabled bool
+}
+
+func (m *WSManager) buildPushSnapshot() (*pushBatchSnapshot, error) {
+	opts, graph, err := m.BuildServerGenOptions()
+	if err != nil {
+		return nil, err
+	}
+	certsList, err := m.store.ListCertificates()
+	if err != nil {
+		return nil, err
+	}
+	certsMap := make(map[int64]*model.Certificate, len(certsList))
+	for i := range certsList {
+		certsMap[certsList[i].ID] = &certsList[i]
+	}
+	serverTemplates, _ := m.store.ListTemplatesByKind(model.TemplateKindServer)
+	tmplByID := make(map[int64]string, len(serverTemplates))
+	defaultServerYAML := db.DefaultServerMihomoTemplate
+	for i := range serverTemplates {
+		tmplByID[serverTemplates[i].ID] = serverTemplates[i].Content
+		if serverTemplates[i].IsDefault {
+			defaultServerYAML = serverTemplates[i].Content
+		}
+	}
+	if len(serverTemplates) > 0 && defaultServerYAML == db.DefaultServerMihomoTemplate {
+		defaultServerYAML = serverTemplates[0].Content
+	}
+	domainStatsEnabled := false
+	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
+		domainStatsEnabled = st.DomainStatsEnabled
+	}
+	return &pushBatchSnapshot{
+		opts:               opts,
+		graph:              graph,
+		certsMap:           certsMap,
+		tmplByID:           tmplByID,
+		defaultServerYAML:  defaultServerYAML,
+		domainStatsEnabled: domainStatsEnabled,
+	}, nil
+}
+
+func (s *pushBatchSnapshot) templateFor(templateID *int64) string {
+	if templateID != nil {
+		if c, ok := s.tmplByID[*templateID]; ok {
+			return c
+		}
+	}
+	return s.defaultServerYAML
+}
+
+func (m *WSManager) pushConfigToNodeWithSnapshot(nodeID int64, snap *pushBatchSnapshot) error {
+	lk := m.nodePushLock(nodeID)
+	lk.Lock()
+	defer lk.Unlock()
+
 	node, err := m.store.GetNode(nodeID)
 	if err != nil {
 		return err
@@ -635,21 +755,9 @@ func (m *WSManager) PushConfigToNode(nodeID int64) error {
 	if err != nil {
 		return err
 	}
-	certsList, err := m.store.ListCertificates()
-	if err != nil {
-		return err
-	}
-	certsMap := make(map[int64]*model.Certificate, len(certsList))
-	for i := range certsList {
-		certsMap[certsList[i].ID] = &certsList[i]
-	}
 
-	opts, _, err := m.BuildServerGenOptions()
-	if err != nil {
-		return err
-	}
-	serverTemplateYAML := resolveServerTemplateYAML(m.store, node.ServerTemplateID)
-	bundle, err := mihomogen.GenerateServerConfig(node, inbounds, users, certsMap, serverTemplateYAML, opts, time.Now().UTC())
+	serverTemplateYAML := snap.templateFor(node.ServerTemplateID)
+	bundle, err := mihomogen.GenerateServerConfig(node, inbounds, users, snap.certsMap, serverTemplateYAML, snap.opts, time.Now().UTC())
 	if err != nil {
 		_ = m.store.UpdateNodeConfigStatus(nodeID, "", "error", err.Error())
 		return err
@@ -663,16 +771,12 @@ func (m *WSManager) PushConfigToNode(nodeID int64) error {
 		return nil
 	}
 
-	domainStatsEnabled := false
-	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
-		domainStatsEnabled = st.DomainStatsEnabled
-	}
 	env, err := protocol.NewEnvelope(protocol.MsgPushConfig, crypto.RandomHex(6), protocol.PushConfigPayload{
 		ConfigYAML:         bundle.ConfigYAML,
 		ConfigHash:         bundle.ConfigHash,
 		Certs:              bundle.Certs,
 		TrafficInterface:   node.TrafficInterface,
-		DomainStatsEnabled: domainStatsEnabled,
+		DomainStatsEnabled: snap.domainStatsEnabled,
 	})
 	if err != nil {
 		return err
@@ -683,16 +787,29 @@ func (m *WSManager) PushConfigToNode(nodeID int64) error {
 	return nil
 }
 
+func (m *WSManager) PushConfigToNode(nodeID int64) error {
+	snap, err := m.buildPushSnapshot()
+	if err != nil {
+		return err
+	}
+	return m.pushConfigToNodeWithSnapshot(nodeID, snap)
+}
+
 func (m *WSManager) PushConfigToNodes(nodeIDs []int64) {
 	if len(nodeIDs) == 0 {
 		return
 	}
+	snap, err := m.buildPushSnapshot()
+	if err != nil {
+		log.Printf("[ws] build push snapshot failed: %v", err)
+		return
+	}
 	expanded := make([]int64, 0, len(nodeIDs)*2)
 	expanded = append(expanded, nodeIDs...)
-	if _, graph, err := m.BuildServerGenOptions(); err == nil && graph != nil {
+	if snap.graph != nil {
 		for _, nid := range nodeIDs {
-			expanded = append(expanded, graph.ReferrersByNode[nid]...)
-			expanded = append(expanded, graph.TargetsByNode[nid]...)
+			expanded = append(expanded, snap.graph.ReferrersByNode[nid]...)
+			expanded = append(expanded, snap.graph.TargetsByNode[nid]...)
 		}
 	}
 
@@ -703,7 +820,7 @@ func (m *WSManager) PushConfigToNodes(nodeIDs []int64) {
 		}
 		seen[nid] = struct{}{}
 		go func(id int64) {
-			if err := m.PushConfigToNode(id); err != nil {
+			if err := m.pushConfigToNodeWithSnapshot(id, snap); err != nil {
 				log.Printf("[ws] push config to node %d failed: %v", id, err)
 			}
 		}(nid)

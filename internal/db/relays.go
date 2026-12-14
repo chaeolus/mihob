@@ -48,7 +48,7 @@ func summarizeProviderProxies(proxiesJSON string) []model.RelayProxySummary {
 	return out
 }
 
-func scanRelayProvider(row interface{ Scan(...any) error }) (*model.RelayProvider, error) {
+func scanRelayProvider(row interface{ Scan(...any) error }, parseSummaries bool) (*model.RelayProvider, error) {
 	var p model.RelayProvider
 	var enabled int
 	var expireAt, lastSyncAt sql.NullTime
@@ -70,7 +70,11 @@ func scanRelayProvider(row interface{ Scan(...any) error }) (*model.RelayProvide
 		t := lastSyncAt.Time
 		p.LastSyncAt = &t
 	}
-	p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	if parseSummaries {
+		p.Proxies = summarizeProviderProxies(p.ProxiesJSON)
+	} else {
+		p.Proxies = []model.RelayProxySummary{}
+	}
 	return &p, nil
 }
 
@@ -96,7 +100,26 @@ func (s *Store) ListRelayProviders() ([]model.RelayProvider, error) {
 	defer rows.Close()
 	out := []model.RelayProvider{}
 	for rows.Next() {
-		p, err := scanRelayProvider(rows)
+		p, err := scanRelayProvider(rows, true)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+// ListRelayProvidersRaw loads relay providers for config generation without unmarshaling
+// UI proxy summary arrays on every scan.
+func (s *Store) ListRelayProvidersRaw() ([]model.RelayProvider, error) {
+	rows, err := s.rdb().Query(`SELECT ` + relayProviderSelectCols + ` FROM relay_providers ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []model.RelayProvider{}
+	for rows.Next() {
+		p, err := scanRelayProvider(rows, false)
 		if err != nil {
 			return nil, err
 		}
@@ -106,7 +129,7 @@ func (s *Store) ListRelayProviders() ([]model.RelayProvider, error) {
 }
 
 func (s *Store) GetRelayProvider(id int64) (*model.RelayProvider, error) {
-	return scanRelayProvider(s.db.QueryRow(`SELECT `+relayProviderSelectCols+` FROM relay_providers WHERE id = ?`, id))
+	return scanRelayProvider(s.db.QueryRow(`SELECT `+relayProviderSelectCols+` FROM relay_providers WHERE id = ?`, id), true)
 }
 
 func (s *Store) CreateRelayProvider(p *model.RelayProvider) error {
