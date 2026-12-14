@@ -94,7 +94,7 @@ function buildDockerCompose(
   }
 
   if (opts.watchtowerService) {
-    out += `\n\n  watchtower:\n    image: containrrr/watchtower:latest\n    container_name: mihob-watchtower\n    restart: unless-stopped\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    command: --cleanup --label-enable --interval 3600`
+    out += `\n\n  watchtower:\n    image: nickfedor/watchtower:latest\n    container_name: mihob-watchtower\n    restart: unless-stopped\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    command: --cleanup --label-enable --interval 3600`
   }
 
   return `${out}\n`
