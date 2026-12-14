@@ -2,6 +2,7 @@ package hub
 
 import (
 	"encoding/binary"
+	"math"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,6 +73,44 @@ func TestParseGeoDatTags(t *testing.T) {
 	}
 	if len(ipTags) != 2 || ipTags[0].Tag != "CN" || ipTags[1].Tag != "OPENAI" {
 		t.Fatalf("unexpected geoip tags: %+v", ipTags)
+	}
+}
+
+func TestParseGeoDatTags_MalformedOverflow(t *testing.T) {
+	// Outer entry length = MaxInt (signed addition overflow)
+	var outerMaxInt []byte
+	outerMaxInt = binary.AppendUvarint(outerMaxInt, (1<<3)|2)
+	outerMaxInt = binary.AppendUvarint(outerMaxInt, uint64(math.MaxInt))
+	if _, err := ParseGeoDatTags(outerMaxInt, true); err == nil {
+		t.Fatal("expected error for outer MaxInt length")
+	}
+
+	// Inner field 1 (string) with high-bit varint (negative when cast to int)
+	var badStrEntry []byte
+	badStrEntry = binary.AppendUvarint(badStrEntry, (1<<3)|2)
+	badStrEntry = binary.AppendUvarint(badStrEntry, math.MaxUint64-2)
+	var listBadStr []byte
+	listBadStr = appendProtoBytes(listBadStr, 1, badStrEntry)
+	if _, err := ParseGeoDatTags(listBadStr, true); err == nil {
+		t.Fatal("expected error for negative string length in entry")
+	}
+
+	// Inner field 2 (item) with negative offset that could loop infinitely
+	var badItemEntry []byte
+	badItemEntry = binary.AppendUvarint(badItemEntry, (2<<3)|2)
+	badItemEntry = binary.AppendUvarint(badItemEntry, ^uint64(10)) // -11 in int64
+	var listBadItem []byte
+	listBadItem = appendProtoBytes(listBadItem, 1, badItemEntry)
+	if _, err := ParseGeoDatTags(listBadItem, true); err == nil {
+		t.Fatal("expected error for negative item length in entry")
+	}
+
+	// Unknown field (wireType 2) skipProtobufField negative offset
+	var badSkip []byte
+	badSkip = binary.AppendUvarint(badSkip, (9<<3)|2)
+	badSkip = binary.AppendUvarint(badSkip, ^uint64(10))
+	if _, err := ParseGeoDatTags(badSkip, true); err == nil {
+		t.Fatal("expected error for negative skip length")
 	}
 }
 

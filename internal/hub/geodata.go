@@ -260,7 +260,7 @@ func (m *GeoDataManager) Download(ctx context.Context, kinds []string) ([]model.
 			continue
 		}
 		fetchURL := applyGitHubProxyToURL(rawURL, ghProxy)
-		if err := m.downloadFile(ctx, fetchURL, p, ghToken, ghProxy == ""); err != nil {
+		if err := m.downloadFile(ctx, kind, fetchURL, p, ghToken, ghProxy == ""); err != nil {
 			errs[kind] = err.Error()
 			continue
 		}
@@ -282,7 +282,7 @@ func (m *GeoDataManager) Download(ctx context.Context, kinds []string) ([]model.
 	return m.Status(), errs, nil
 }
 
-func (m *GeoDataManager) downloadFile(ctx context.Context, targetURL, dstPath, ghToken string, directOnly bool) error {
+func (m *GeoDataManager) downloadFile(ctx context.Context, kind, targetURL, dstPath, ghToken string, directOnly bool) error {
 	parsed, err := validateThemeFetchURL(targetURL)
 	if err != nil {
 		return err
@@ -330,6 +330,17 @@ func (m *GeoDataManager) downloadFile(ctx context.Context, targetURL, dstPath, g
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("file exceeds %d MB limit", maxGeoDataBytes/(1024*1024))
 	}
+	if kind == "geosite" || kind == "geoip" {
+		raw, err := os.ReadFile(tmpPath)
+		if err != nil {
+			_ = os.Remove(tmpPath)
+			return err
+		}
+		if _, err := ParseGeoDatTags(raw, kind == "geosite"); err != nil {
+			_ = os.Remove(tmpPath)
+			return fmt.Errorf("invalid %s protobuf payload: %w", kind, err)
+		}
+	}
 	if err := os.Rename(tmpPath, dstPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
@@ -367,10 +378,13 @@ func ParseGeoDatTags(data []byte, lowercase bool) ([]model.GeoTagItem, error) {
 		wireType := tagVal & 0x7
 		if fieldNum == 1 && wireType == 2 {
 			msgLen, ln := binary.Uvarint(data[pos:])
-			if ln <= 0 || int(msgLen) < 0 || pos+ln+int(msgLen) > len(data) {
+			if ln <= 0 {
 				return nil, errors.New("invalid protobuf length in geodata entry")
 			}
 			pos += ln
+			if msgLen > uint64(len(data)-pos) {
+				return nil, errors.New("invalid protobuf length in geodata entry")
+			}
 			entryBytes := data[pos : pos+int(msgLen)]
 			pos += int(msgLen)
 			code, cnt, err := parseGeoDatEntry(entryBytes)
@@ -417,20 +431,27 @@ func parseGeoDatEntry(buf []byte) (code string, count int, err error) {
 		wireType := tagVal & 0x7
 		if fieldNum == 1 && wireType == 2 {
 			strLen, ln := binary.Uvarint(buf[pos:])
-			if ln <= 0 || pos+ln+int(strLen) > len(buf) {
+			if ln <= 0 {
 				return "", 0, errors.New("invalid string length in entry")
 			}
 			pos += ln
+			if strLen > uint64(len(buf)-pos) {
+				return "", 0, errors.New("invalid string length in entry")
+			}
 			code = string(buf[pos : pos+int(strLen)])
 			pos += int(strLen)
 			continue
 		}
 		if fieldNum == 2 && wireType == 2 {
 			itemLen, ln := binary.Uvarint(buf[pos:])
-			if ln <= 0 || pos+ln+int(itemLen) > len(buf) {
+			if ln <= 0 {
 				return "", 0, errors.New("invalid item length in entry")
 			}
-			pos += ln + int(itemLen)
+			pos += ln
+			if itemLen > uint64(len(buf)-pos) {
+				return "", 0, errors.New("invalid item length in entry")
+			}
+			pos += int(itemLen)
 			count++
 			continue
 		}
@@ -458,10 +479,14 @@ func skipProtobufField(buf []byte, pos int, wireType uint64) (int, error) {
 		return pos + 8, nil
 	case 2: // length-delimited
 		l, n := binary.Uvarint(buf[pos:])
-		if n <= 0 || pos+n+int(l) > len(buf) {
+		if n <= 0 {
 			return 0, errors.New("truncated bytes field")
 		}
-		return pos + n + int(l), nil
+		pos += n
+		if l > uint64(len(buf)-pos) {
+			return 0, errors.New("truncated bytes field")
+		}
+		return pos + int(l), nil
 	case 5: // 32-bit
 		if pos+4 > len(buf) {
 			return 0, errors.New("truncated 32-bit field")
