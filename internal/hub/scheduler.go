@@ -7,11 +7,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/mihob/mihob/internal/acme"
 	"github.com/mihob/mihob/internal/db"
+	"github.com/mihob/mihob/internal/model"
 	"github.com/mihob/mihob/internal/notify"
 	"github.com/mihob/mihob/internal/relay"
 )
@@ -30,6 +32,9 @@ type Scheduler struct {
 	knownActive     map[int64]bool
 	knownNodeActive map[int64]bool
 	providerSyncing atomic.Bool
+	acmeRenewing    atomic.Bool
+	pruning         atomic.Bool
+	wg              sync.WaitGroup
 }
 
 func NewScheduler(store *db.Store, ws *WSManager, acmeMgr *acme.Manager, notifySvc *notify.Service, relaySvc *relay.Service) *Scheduler {
@@ -61,22 +66,47 @@ func (s *Scheduler) Start(ctx context.Context) {
 	defer ticker.Stop()
 	defer acmeTicker.Stop()
 	defer pruneTicker.Stop()
+	defer s.wg.Wait()
 
-	s.tickExpirationAndResets()
-	s.tickTrafficPrune()
+	s.tickExpirationAndResetsWithContext(ctx)
+	s.runTrafficPruneAsync()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.tickExpirationAndResets()
+			s.tickExpirationAndResetsWithContext(ctx)
 		case <-acmeTicker.C:
-			s.tickACMERenew()
+			s.runACMERenewAsync()
 		case <-pruneTicker.C:
-			s.tickTrafficPrune()
+			s.runTrafficPruneAsync()
 		}
 	}
+}
+
+func (s *Scheduler) runACMERenewAsync() {
+	if !s.acmeRenewing.CompareAndSwap(false, true) {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.acmeRenewing.Store(false)
+		s.tickACMERenew()
+	}()
+}
+
+func (s *Scheduler) runTrafficPruneAsync() {
+	if !s.pruning.CompareAndSwap(false, true) {
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.pruning.Store(false)
+		s.tickTrafficPrune()
+	}()
 }
 
 func trafficRetentionDays() int {
@@ -112,6 +142,13 @@ func (s *Scheduler) tickTrafficPrune() {
 }
 
 func (s *Scheduler) tickExpirationAndResets() {
+	s.tickExpirationAndResetsWithContext(context.Background())
+}
+
+func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context) {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	now := time.Now().UTC()
 	_, loc := s.store.GetEffectiveLocation()
 
@@ -120,8 +157,10 @@ func (s *Scheduler) tickExpirationAndResets() {
 	if err == nil {
 		nodesToSync := map[int64][]string{}
 		nodesToRestore := map[int64]struct{}{}
+		liveUserIDs := make(map[int64]bool, len(users))
 		for i := range users {
 			u := users[i]
+			liveUserIDs[u.ID] = true
 			if u.Enabled && (u.ExpireAt == nil || !now.After(*u.ExpireAt)) && u.ShouldResetTraffic(now, loc) {
 				wasExhausted := u.IsQuotaExceeded()
 				if resetErr := s.store.ResetUserTraffic(u.ID); resetErr == nil {
@@ -147,6 +186,11 @@ func (s *Scheduler) tickExpirationAndResets() {
 				}
 			}
 			s.knownActive[u.ID] = active
+		}
+		for id := range s.knownActive {
+			if !liveUserIDs[id] {
+				delete(s.knownActive, id)
+			}
 		}
 		for nid, idents := range nodesToSync {
 			delete(nodesToRestore, nid)
@@ -181,7 +225,7 @@ func (s *Scheduler) tickExpirationAndResets() {
 				if err := s.store.UpdateNodeExpireAt(n.ID, nextExp); err == nil {
 					log.Printf("[scheduler] auto-renewed node #%d (%s) expire_at -> %s", n.ID, n.Name, nextExp.Format(time.RFC3339))
 					n.ExpireAt = &nextExp
-					if prev, exists := s.knownNodeActive[n.ID]; exists && !prev && n.IsActive(now) {
+					if prev, exists := s.knownNodeActive[n.ID]; exists && !prev && n.IsActive(now) && s.ws != nil {
 						s.ws.PushConfigToNodes([]int64{n.ID})
 					}
 				}
@@ -253,16 +297,18 @@ func (s *Scheduler) tickExpirationAndResets() {
 
 	// 2b. Check monthly reset and expiration for relay pools, and async provider subscription sync
 	if s.relay != nil {
-		for _, nid := range s.relay.Tick(now, loc) {
-			_ = s.ws.PushConfigToNode(nid)
+		if nids := s.relay.Tick(now, loc); len(nids) > 0 && s.ws != nil {
+			s.ws.PushConfigToNodes(nids)
 		}
 		if s.providerSyncing.CompareAndSwap(false, true) {
+			s.wg.Add(1)
 			go func(tickTime time.Time) {
+				defer s.wg.Done()
 				defer s.providerSyncing.Store(false)
-				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+				ctx, cancel := context.WithTimeout(parentCtx, 60*time.Second)
 				defer cancel()
-				for _, nid := range s.relay.TickProviders(ctx, tickTime) {
-					_ = s.ws.PushConfigToNode(nid)
+				if nids := s.relay.TickProviders(ctx, tickTime); len(nids) > 0 && s.ws != nil {
+					s.ws.PushConfigToNodes(nids)
 				}
 			}(now)
 		}
@@ -281,11 +327,18 @@ func (s *Scheduler) tickExpirationAndResets() {
 			}
 		}
 		// 4. Scheduled notification reports
-		s.notify.TickSchedules(now, s.ws.EnrichNode)
+		var enrichFn func(*model.Node)
+		if s.ws != nil {
+			enrichFn = s.ws.EnrichNode
+		}
+		s.notify.TickSchedules(now, enrichFn)
 	}
 }
 
 func (s *Scheduler) tickACMERenew() {
+	if s.acme == nil {
+		return
+	}
 	renewBefore := time.Now().UTC().Add(30 * 24 * time.Hour)
 	certs, err := s.store.ListAutoRenewCerts(renewBefore)
 	if err != nil {
@@ -321,8 +374,10 @@ func (s *Scheduler) tickACMERenew() {
 		if s.notify != nil {
 			s.notify.NotifyCertRenew(&c, true, "")
 		}
-		if nids, err := s.store.ListNodeIDsByCert(c.ID); err == nil {
-			s.ws.PushConfigToNodes(nids)
+		if s.ws != nil {
+			if nids, err := s.store.ListNodeIDsByCert(c.ID); err == nil {
+				s.ws.PushConfigToNodes(nids)
+			}
 		}
 	}
 }
