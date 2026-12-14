@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import { BellRing, CalendarClock, History, SlidersHorizontal } from "lucide-react"
@@ -18,24 +17,16 @@ export function NotificationsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const tabParam = searchParams.get("tab") as NotificationTab | null
-  const [activeTab, setActiveTab] = useState<NotificationTab>(() =>
-    tabParam && VALID_TABS.has(tabParam) ? tabParam : "channels"
-  )
-
-  useEffect(() => {
-    if (tabParam && VALID_TABS.has(tabParam) && tabParam !== activeTab) {
-      setActiveTab(tabParam)
-    }
-  }, [tabParam, activeTab])
+  const activeTab: NotificationTab = tabParam && VALID_TABS.has(tabParam) ? tabParam : "channels"
 
   const handleTabChange = (next: NotificationTab) => {
-    setActiveTab(next)
+    const nextParams = new URLSearchParams(searchParams)
     if (next === "channels") {
-      searchParams.delete("tab")
+      nextParams.delete("tab")
     } else {
-      searchParams.set("tab", next)
+      nextParams.set("tab", next)
     }
-    setSearchParams(searchParams, { replace: true })
+    setSearchParams(nextParams, { replace: true })
   }
 
   return (

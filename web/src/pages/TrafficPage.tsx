@@ -13,22 +13,21 @@ type TrafficTabKey = "breakdown" | "domains"
 export function TrafficPage() {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialTab: TrafficTabKey = searchParams.get("tab") === "domains" ? "domains" : "breakdown"
+  const activeTab: TrafficTabKey = searchParams.get("tab") === "domains" ? "domains" : "breakdown"
 
-  const [activeTab, setActiveTab] = useState<TrafficTabKey>(initialTab)
   const [range, setRange] = useState<DashboardRange>("7d")
   const [customRange, setCustomRange] = useState<DateRangeValue | null>(null)
   const [nodeStatusFilter, setNodeStatusFilter] = useState<TrafficNodeFilter>("all")
 
   const handleTabChange = (next: string) => {
     const val: TrafficTabKey = next === "domains" ? "domains" : "breakdown"
-    setActiveTab(val)
+    const nextParams = new URLSearchParams(searchParams)
     if (val === "breakdown") {
-      searchParams.delete("tab")
+      nextParams.delete("tab")
     } else {
-      searchParams.set("tab", val)
+      nextParams.set("tab", val)
     }
-    setSearchParams(searchParams, { replace: true })
+    setSearchParams(nextParams, { replace: true })
   }
 
   const rangeParams: DashboardRangeParams =

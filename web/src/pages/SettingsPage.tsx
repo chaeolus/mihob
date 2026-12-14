@@ -1,4 +1,4 @@
-import { useEffect, useState, type ComponentType } from "react"
+import type { ComponentType } from "react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import {
@@ -71,25 +71,17 @@ export function SettingsPage() {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get("tab")
-
-  const [active, setActive] = useState<SettingsSectionId>(() =>
+  const active: SettingsSectionId =
     tabParam && VALID_SECTIONS.has(tabParam) ? (tabParam as SettingsSectionId) : "hub"
-  )
-
-  useEffect(() => {
-    if (tabParam && VALID_SECTIONS.has(tabParam) && tabParam !== active) {
-      setActive(tabParam as SettingsSectionId)
-    }
-  }, [tabParam, active])
 
   const handleSelect = (next: SettingsSectionId) => {
-    setActive(next)
+    const nextParams = new URLSearchParams(searchParams)
     if (next === "hub") {
-      searchParams.delete("tab")
+      nextParams.delete("tab")
     } else {
-      searchParams.set("tab", next)
+      nextParams.set("tab", next)
     }
-    setSearchParams(searchParams, { replace: true })
+    setSearchParams(nextParams, { replace: true })
   }
 
   const ActiveComponent = ALL_ITEMS.find((i) => i.id === active)?.component ?? HubTab

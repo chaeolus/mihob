@@ -12,7 +12,7 @@ const VENDOR_CHUNKS: Record<string, RegExp> = {
   "vendor-charts":
     /[\\/]node_modules[\\/](recharts|decimal\.js-light|eventemitter3|@reduxjs[\\/]toolkit|react-redux|redux|immer|reselect|es-toolkit|tiny-invariant|use-sync-external-store)[\\/]/,
   "vendor-ui":
-    /[\\/]node_modules[\\/](@base-ui[\\/][^\\/]+|@floating-ui[\\/][^\\/]+|lucide-react|sonner|cmdk|react-remove-scroll[^\\/]*|aria-hidden)[\\/]/,
+    /[\\/]node_modules[\\/](@base-ui[\\/][^\\/]+|@floating-ui[\\/][^\\/]+|lucide-react|sonner)[\\/]/,
   "vendor-data":
     /[\\/]node_modules[\\/](@tanstack[\\/][^\\/]+|i18next[^\\/]*|react-i18next|zod|react-hook-form|@hookform[\\/][^\\/]+)[\\/]/,
 }
