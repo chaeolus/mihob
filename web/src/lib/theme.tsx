@@ -11,7 +11,6 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { api, queryKeys } from "./api"
 import { applyThemeToDOM } from "./theme-engine"
-import { BUILTIN_THEME_PRESETS, getBuiltinThemeById } from "./theme-presets"
 import type { CustomTheme, PublicThemeResponse } from "./types"
 
 export type Theme = "light" | "dark" | "system"
@@ -29,7 +28,12 @@ interface ThemeContextValue {
   updateSiteMeta: (title: string, description: string) => void
 }
 
-const DEFAULT_THEME = BUILTIN_THEME_PRESETS[0]
+const DEFAULT_THEME: CustomTheme = {
+  id: "default",
+  name: "Default (Neutral)",
+  light: {},
+  dark: {},
+}
 const SITE_META_CACHE_KEY = "mihob_site_meta_cache"
 
 function readCachedSiteMeta(): { title: string; description: string } {
@@ -89,6 +93,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const [cachedMeta, setCachedMeta] = useState<{ title: string; description: string }>(() =>
     readCachedSiteMeta()
   )
+  const [loadedBuiltinTheme, setLoadedBuiltinTheme] = useState<CustomTheme | null>(null)
 
   const publicThemeQuery = useQuery({
     queryKey: queryKeys.publicTheme,
@@ -108,8 +113,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       : cachedMeta.description
 
   const activeTheme = useMemo<CustomTheme>(() => {
-    const builtin = getBuiltinThemeById(activeThemeId)
-    if (builtin) return builtin
+    if (activeThemeId === "default") return DEFAULT_THEME
+    if (loadedBuiltinTheme && loadedBuiltinTheme.id === activeThemeId) {
+      return loadedBuiltinTheme
+    }
     if (
       publicThemeQuery.data?.active_custom_theme &&
       publicThemeQuery.data.active_custom_theme.id === activeThemeId
@@ -117,7 +124,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       return publicThemeQuery.data.active_custom_theme
     }
     return DEFAULT_THEME
-  }, [activeThemeId, publicThemeQuery.data?.active_custom_theme])
+  }, [activeThemeId, loadedBuiltinTheme, publicThemeQuery.data?.active_custom_theme])
 
   useEffect(() => {
     const root = document.documentElement
@@ -140,20 +147,36 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!publicThemeQuery.data) return
+    let cancelled = false
     const nextTitle = (publicThemeQuery.data.site_title || "").trim()
     const nextDesc = (publicThemeQuery.data.site_description || "").trim()
     writeCachedSiteMeta(nextTitle, nextDesc)
     setCachedMeta({ title: nextTitle, description: nextDesc })
 
-    const builtin = getBuiltinThemeById(activeThemeId)
-    if (builtin?.isDefault) {
+    if (activeThemeId === "default") {
+      setLoadedBuiltinTheme(null)
       applyThemeToDOM(null)
-    } else if (builtin) {
-      applyThemeToDOM(builtin)
-    } else if (publicThemeQuery.data.active_custom_theme) {
+    } else if (
+      publicThemeQuery.data.active_custom_theme &&
+      publicThemeQuery.data.active_custom_theme.id === activeThemeId
+    ) {
+      setLoadedBuiltinTheme(null)
       applyThemeToDOM(publicThemeQuery.data.active_custom_theme)
     } else {
-      applyThemeToDOM(null)
+      void import("./theme-presets").then((m) => {
+        if (cancelled) return
+        const builtin = m.getBuiltinThemeById(activeThemeId)
+        if (builtin && !builtin.isDefault) {
+          setLoadedBuiltinTheme(builtin)
+          applyThemeToDOM(builtin)
+        } else {
+          setLoadedBuiltinTheme(null)
+          applyThemeToDOM(null)
+        }
+      })
+    }
+    return () => {
+      cancelled = true
     }
   }, [activeThemeId, publicThemeQuery.data])
 
@@ -185,15 +208,23 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         site_title: prev?.site_title ?? cachedMeta.title,
         site_description: prev?.site_description ?? cachedMeta.description,
       }))
-      const builtin = getBuiltinThemeById(themeId)
-      if (builtin?.isDefault) {
+      if (themeId === "default") {
+        setLoadedBuiltinTheme(null)
         applyThemeToDOM(null)
-      } else if (builtin) {
-        applyThemeToDOM(builtin)
       } else if (customTheme) {
+        setLoadedBuiltinTheme(null)
         applyThemeToDOM(customTheme)
       } else {
-        applyThemeToDOM(null)
+        void import("./theme-presets").then((m) => {
+          const builtin = m.getBuiltinThemeById(themeId)
+          if (builtin && !builtin.isDefault) {
+            setLoadedBuiltinTheme(builtin)
+            applyThemeToDOM(builtin)
+          } else {
+            setLoadedBuiltinTheme(null)
+            applyThemeToDOM(null)
+          }
+        })
       }
     },
     [qc, cachedMeta.title, cachedMeta.description]
