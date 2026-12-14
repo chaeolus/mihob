@@ -77,6 +77,10 @@ func Open(dbPath string) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) Ping() error {
+	return s.db.Ping()
+}
+
 func (s *Store) Close() error {
 	var err error
 	if s.readDB != nil && s.readDB != s.db {

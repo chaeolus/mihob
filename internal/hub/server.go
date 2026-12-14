@@ -13,6 +13,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -39,6 +40,7 @@ type Server struct {
 	loginLimiter *loginRateLimiter
 	jwtMu        sync.RWMutex
 	jwtSecret    string
+	bgWg         sync.WaitGroup
 	webFS        fs.FS
 	version      string
 	dataDir      string
@@ -153,14 +155,30 @@ func (s *Server) rotateJWTSecret() (string, error) {
 }
 
 func (s *Server) StartBackground(ctx context.Context) {
-	go s.notify.Start(ctx)
-	go s.scheduler.Start(ctx)
+	s.bgWg.Add(2)
+	go func() {
+		defer s.bgWg.Done()
+		s.notify.Start(ctx)
+	}()
+	go func() {
+		defer s.bgWg.Done()
+		s.scheduler.Start(ctx)
+	}()
 	s.notify.NotifyHubStarted(s.version)
 }
 
 func (s *Server) Shutdown() {
 	if s.ws != nil {
 		s.ws.CloseAll()
+	}
+	done := make(chan struct{})
+	go func() {
+		s.bgWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
 	}
 }
 
@@ -176,7 +194,13 @@ func (s *Server) Router() http.Handler {
 
 	// Public health, Agent WS, Install script
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.version})
+		if s.store != nil {
+			if err := s.store.Ping(); err != nil {
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "error"})
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	r.Get("/ws/agent", s.ws.HandleAgentWS)
 	r.Get("/install/agent.sh", s.handleInstallAgentScript)

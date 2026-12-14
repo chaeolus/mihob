@@ -132,7 +132,11 @@ func runHub(args []string) {
 		log.Fatalf("[hub] ensure admin: %v", err)
 	}
 	if created {
-		log.Printf("[hub] initialized default admin account -> username: %s | password: %s", *adminUser, initPass)
+		if *adminPass == "" {
+			log.Printf("[hub] initialized default admin account -> username: %s | generated password: %s", *adminUser, initPass)
+		} else {
+			log.Printf("[hub] initialized default admin account -> username: %s (password provided via flag/env)", *adminUser)
+		}
 	}
 
 	webFS, err := web.FS()
@@ -160,6 +164,8 @@ func runHub(args []string) {
 		Addr:              listenAddr,
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 15 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	go func() {
@@ -171,10 +177,10 @@ func runHub(args []string) {
 
 	<-ctx.Done()
 	log.Printf("[hub] shutting down...")
-	srv.Shutdown()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutCtx)
+	srv.Shutdown()
 }
 
 func runAgent(args []string) {
