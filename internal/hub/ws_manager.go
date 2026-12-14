@@ -49,10 +49,12 @@ type NodeRuntime struct {
 }
 
 type AgentConn struct {
-	NodeID  int64
-	Conn    *websocket.Conn
-	writeMu sync.Mutex
-	runtime NodeRuntime
+	NodeID            int64
+	Conn              *websocket.Conn
+	writeMu           sync.Mutex
+	runtime           NodeRuntime
+	lastSeenPersisted time.Time
+	lastPersistedVer  string
 }
 
 func (a *AgentConn) Send(env *protocol.Envelope) error {
@@ -201,7 +203,13 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	m.mu.Unlock()
 
 	log.Printf("[ws] node #%d (%s) connected from %s", node.ID, node.Name, r.RemoteAddr)
-	_ = m.store.TouchNodeSeen(node.ID, "")
+	if err := m.store.TouchNodeSeen(node.ID, ""); err != nil {
+		log.Printf("[ws] touch node #%d seen on connect failed: %v", node.ID, err)
+	} else {
+		m.mu.Lock()
+		ac.lastSeenPersisted = time.Now()
+		m.mu.Unlock()
+	}
 	if m.notify != nil {
 		m.notify.OnNodeConnected(node)
 	}
@@ -215,13 +223,16 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 
 	defer func() {
 		wasActive := false
+		var lastVer string
 		m.mu.Lock()
 		if cur, ok := m.conns[node.ID]; ok && cur == ac {
 			delete(m.conns, node.ID)
 			wasActive = true
 		}
+		lastVer = ac.runtime.MihomoVersion
 		m.mu.Unlock()
 		_ = conn.Close()
+		_ = m.store.TouchNodeSeen(node.ID, lastVer)
 		log.Printf("[ws] node #%d (%s) disconnected", node.ID, node.Name)
 		if wasActive && m.notify != nil {
 			m.notify.OnNodeDisconnected(node)
@@ -283,8 +294,20 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 				ac.runtime.UpgradeError = ""
 				ac.runtime.UpgradeRequestID = ""
 			}
+			shouldPersist := time.Since(ac.lastSeenPersisted) >= 60*time.Second ||
+				(p.MihomoVersion != "" && p.MihomoVersion != ac.lastPersistedVer)
+			if shouldPersist {
+				ac.lastSeenPersisted = time.Now()
+				if p.MihomoVersion != "" {
+					ac.lastPersistedVer = p.MihomoVersion
+				}
+			}
 			m.mu.Unlock()
-			_ = m.store.TouchNodeSeen(ac.NodeID, p.MihomoVersion)
+			if shouldPersist {
+				if err := m.store.TouchNodeSeen(ac.NodeID, p.MihomoVersion); err != nil {
+					log.Printf("[ws] touch node #%d seen failed: %v", ac.NodeID, err)
+				}
+			}
 		}
 
 	case protocol.MsgConfigAck:
@@ -363,9 +386,13 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 	wasNodeExceeded := node.IsQuotaExceeded()
 
 	nodeUp, nodeDown, nodeUsedDelta := computeNodeTrafficDelta(node, report)
-	if nodeUp > 0 || nodeDown > 0 || nodeUsedDelta > 0 {
-		_ = m.store.AddNodeTrafficDetailed(nodeID, nodeUp, nodeDown, nodeUsedDelta)
-		_ = m.store.RecordTrafficHourly(nodeID, nodeUp, nodeDown)
+	now := time.Now().UTC()
+	batch := db.TrafficReportBatch{
+		NodeID:        nodeID,
+		NodeUpload:    nodeUp,
+		NodeDownload:  nodeDown,
+		NodeUsedDelta: nodeUsedDelta,
+		Now:           now,
 	}
 
 	mult := node.TrafficMultiplier
@@ -383,7 +410,6 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		}
 	}
 
-	now := time.Now().UTC()
 	var inboundMultiplierOverride map[string]float64
 	if m.relay != nil {
 		var relayNodesToSync []int64
@@ -393,6 +419,7 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		}
 	}
 
+	var exhaustedUsers []*model.User
 	for _, uDelta := range report.Users {
 		if uDelta.InboundUser == "" || (uDelta.Upload <= 0 && uDelta.Download <= 0) {
 			continue
@@ -401,7 +428,11 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 			continue
 		}
 		if inb := inboundByName[uDelta.InboundName]; inb != nil && inb.Protocol != "" {
-			_ = m.store.RecordProtocolTrafficHourly(inb.Protocol, uDelta.Upload, uDelta.Download)
+			batch.Protocols = append(batch.Protocols, db.ProtocolTrafficDelta{
+				Protocol: inb.Protocol,
+				Upload:   uDelta.Upload,
+				Download: uDelta.Download,
+			})
 		}
 		user, err := m.store.GetUserByIdentifier(uDelta.InboundUser)
 		if err != nil {
@@ -414,16 +445,18 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		wasActive := user.IsActive(now)
 		scaledUp := int64(math.Round(float64(uDelta.Upload) * effectiveMult))
 		scaledDown := int64(math.Round(float64(uDelta.Download) * effectiveMult))
-		_ = m.store.AddUserTraffic(user.ID, scaledUp, scaledDown)
-		_ = m.store.RecordUserTrafficHourly(user.ID, scaledUp, scaledDown)
-		_ = m.store.RecordUserNodeTrafficHourly(user.ID, nodeID, scaledUp, scaledDown)
+		batch.Users = append(batch.Users, db.UserTrafficDelta{
+			UserID:   user.ID,
+			Upload:   scaledUp,
+			Download: scaledDown,
+		})
 
 		// Re-check quota immediately
 		user.TrafficUsed += scaledUp + scaledDown
 		if wasActive && !user.IsActive(now) {
 			kickIdentifiers = append(kickIdentifiers, user.Username, user.UUID)
-			if m.notify != nil && user.TrafficLimit > 0 && user.TrafficUsed >= user.TrafficLimit {
-				m.notify.NotifyUserExhausted(user)
+			if user.TrafficLimit > 0 && user.TrafficUsed >= user.TrafficLimit {
+				exhaustedUsers = append(exhaustedUsers, user)
 			}
 			fullUser, err := m.store.GetUser(user.ID)
 			if err == nil {
@@ -479,8 +512,18 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 						Download: v[1],
 					})
 				}
-				_ = m.store.RecordDomainTrafficBatch(nodeID, entries, now)
+				batch.Domains = entries
 			}
+		}
+	}
+
+	if err := m.store.ApplyTrafficReportBatch(&batch); err != nil {
+		log.Printf("[ws] apply traffic batch for node #%d failed: %v", nodeID, err)
+	}
+
+	if m.notify != nil {
+		for _, u := range exhaustedUsers {
+			m.notify.NotifyUserExhausted(u)
 		}
 	}
 

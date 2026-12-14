@@ -20,9 +20,17 @@ import (
 
 type Store struct {
 	db            *sql.DB
+	readDB        *sql.DB
 	path          string
 	settingsMu    sync.RWMutex
 	settingsCache *model.SystemSettings
+}
+
+func (s *Store) rdb() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 func (s *Store) invalidateSettingsCache() {
@@ -35,7 +43,7 @@ func Open(dbPath string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 		return nil, fmt.Errorf("create db dir: %w", err)
 	}
-	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", dbPath)
+	dsn := fmt.Sprintf("file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)", dbPath)
 	sqlDB, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -45,16 +53,39 @@ func Open(dbPath string) (*Store, error) {
 		_ = sqlDB.Close()
 		return nil, err
 	}
-	s := &Store{db: sqlDB, path: dbPath}
+
+	s := &Store{db: sqlDB, readDB: sqlDB, path: dbPath}
 	if err := s.migrate(); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
+	}
+
+	// Open a separate read-only connection pool for file-backed WAL databases so heavy
+	// read queries run concurrently without blocking writes.
+	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file::memory:") {
+		readDSN := fmt.Sprintf("file:%s?_pragma=query_only(ON)&_pragma=busy_timeout(5000)", dbPath)
+		if rDB, rErr := sql.Open("sqlite", readDSN); rErr == nil {
+			rDB.SetMaxOpenConns(4)
+			rDB.SetMaxIdleConns(4)
+			if rDB.Ping() == nil {
+				s.readDB = rDB
+			} else {
+				_ = rDB.Close()
+			}
+		}
 	}
 	return s, nil
 }
 
 func (s *Store) Close() error {
-	return s.db.Close()
+	var err error
+	if s.readDB != nil && s.readDB != s.db {
+		err = s.readDB.Close()
+	}
+	if cErr := s.db.Close(); cErr != nil && err == nil {
+		err = cErr
+	}
+	return err
 }
 
 // BackupTo writes a consistent single-file SQLite snapshot (WAL-safe) to dstPath.
