@@ -105,18 +105,17 @@ export function RelaysPage() {
   const qc = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
   const tabParam = searchParams.get("tab")
-  const [activeTab, setActiveTab] = useState<PageTab>(() =>
+  const activeTab: PageTab =
     tabParam === "pools" ? "pools" : tabParam === "providers" ? "providers" : "routes"
-  )
 
   const handleTabChange = (next: PageTab) => {
-    setActiveTab(next)
+    const nextParams = new URLSearchParams(searchParams)
     if (next === "routes") {
-      searchParams.delete("tab")
+      nextParams.delete("tab")
     } else {
-      searchParams.set("tab", next)
+      nextParams.set("tab", next)
     }
-    setSearchParams(searchParams, { replace: true })
+    setSearchParams(nextParams, { replace: true })
   }
 
   const [trafficMode, setTrafficMode] = useNodeTrafficDisplayMode()
@@ -147,22 +146,21 @@ export function RelaysPage() {
   const routesQuery = useQuery({
     queryKey: queryKeys.relayRoutes,
     queryFn: api.listRelayRoutes,
-    refetchInterval: 10_000,
+    refetchInterval: activeTab === "routes" ? 15_000 : false,
   })
   const poolsQuery = useQuery({
     queryKey: queryKeys.relayPools,
     queryFn: api.listRelayPools,
-    refetchInterval: 10_000,
+    refetchInterval: activeTab === "pools" ? 10_000 : false,
   })
   const providersQuery = useQuery({
     queryKey: queryKeys.relayProviders,
     queryFn: api.listRelayProviders,
-    refetchInterval: 10_000,
   })
   const nodesQuery = useQuery({
     queryKey: queryKeys.nodes,
     queryFn: api.listNodes,
-    refetchInterval: 10_000,
+    refetchInterval: activeTab === "routes" ? 15_000 : false,
   })
   const inboundsQuery = useQuery({
     queryKey: queryKeys.allInbounds,
@@ -176,7 +174,6 @@ export function RelaysPage() {
       qc.setQueryData<RelayRoute[]>(queryKeys.relayRoutes, (prev) =>
         prev?.map((r) => (r.id === updated.id ? updated : r))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(
         updated.enabled ? t("relays.routes.toastEnabled") : t("relays.routes.toastDisabled")
@@ -211,7 +208,6 @@ export function RelaysPage() {
       qc.setQueryData<RelayPool[]>(queryKeys.relayPools, (prev) =>
         prev?.map((p) => (p.id === updated.id ? updated : p))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(
         updated.enabled ? t("relays.pools.toastEnabled") : t("relays.pools.toastDisabled")
@@ -226,7 +222,6 @@ export function RelaysPage() {
       qc.setQueryData<RelayPool[]>(queryKeys.relayPools, (prev) =>
         prev?.map((p) => (p.id === updated.id ? updated : p))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relayPools })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(t("relays.pools.toastTrafficReset"))
       setResettingPool(null)
@@ -261,7 +256,6 @@ export function RelaysPage() {
       qc.setQueryData<RelayProvider[]>(queryKeys.relayProviders, (prev) =>
         prev?.map((p) => (p.id === updated.id ? updated : p))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relayProviders })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(
         updated.enabled ? t("relays.providers.toastEnabled") : t("relays.providers.toastDisabled")
@@ -279,7 +273,6 @@ export function RelaysPage() {
       qc.setQueryData<RelayProvider[]>(queryKeys.relayProviders, (prev) =>
         prev?.map((p) => (p.id === updated.id ? updated : p))
       )
-      qc.invalidateQueries({ queryKey: queryKeys.relayProviders })
       qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       toast.success(t("relays.providers.toastSynced", { count: updated.proxy_count }))
