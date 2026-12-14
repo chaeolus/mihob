@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { GripVertical, Pencil, Plus, Radio, Send, Trash2, Waypoints } from "lucide-react"
@@ -20,8 +20,11 @@ import { formatBytes } from "@/lib/format"
 import { PROTOCOL_LABELS, type Inbound, type Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
-import { RelayRouteDialog } from "../relays/RelayRouteDialog"
 import { InboundFormView } from "./InboundFormDialog"
+
+const RelayRouteDialog = lazy(() =>
+  import("../relays/RelayRouteDialog").then((m) => ({ default: m.RelayRouteDialog }))
+)
 
 export function InboundManagerSheet({
   node,
@@ -457,12 +460,16 @@ export function InboundManagerSheet({
         onConfirm={() => pushMutation.mutate()}
       />
 
-      <RelayRouteDialog
-        open={Boolean(relayTarget)}
-        onOpenChange={(o) => !o && setRelayTarget(null)}
-        route={null}
-        presetTarget={relayTarget}
-      />
+      {relayTarget && (
+        <Suspense fallback={null}>
+          <RelayRouteDialog
+            open={Boolean(relayTarget)}
+            onOpenChange={(o) => !o && setRelayTarget(null)}
+            route={null}
+            presetTarget={relayTarget}
+          />
+        </Suspense>
+      )}
     </>
   )
 }

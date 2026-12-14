@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
@@ -75,9 +75,15 @@ import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import type { Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
-import { InboundManagerSheet } from "./nodes/InboundManagerSheet"
-import { InstallCommandDialog } from "./nodes/InstallCommandDialog"
-import { NodeFormDialog } from "./nodes/NodeFormDialog"
+const InboundManagerSheet = lazy(() =>
+  import("./nodes/InboundManagerSheet").then((m) => ({ default: m.InboundManagerSheet }))
+)
+const InstallCommandDialog = lazy(() =>
+  import("./nodes/InstallCommandDialog").then((m) => ({ default: m.InstallCommandDialog }))
+)
+const NodeFormDialog = lazy(() =>
+  import("./nodes/NodeFormDialog").then((m) => ({ default: m.NodeFormDialog }))
+)
 
 export function NodesPage() {
   const { t } = useTranslation()
@@ -649,17 +655,29 @@ export function NodesPage() {
         </div>
       )}
 
-      <NodeFormDialog open={formOpen} onOpenChange={setFormOpen} node={editingNode} />
-      <InstallCommandDialog
-        node={installNode}
-        open={Boolean(installNode)}
-        onOpenChange={(o) => !o && setInstallNodeId(null)}
-      />
-      <InboundManagerSheet
-        node={inboundNode}
-        open={Boolean(inboundNode)}
-        onOpenChange={(o) => !o && setInboundNodeId(null)}
-      />
+      {formOpen && (
+        <Suspense fallback={null}>
+          <NodeFormDialog open={formOpen} onOpenChange={setFormOpen} node={editingNode} />
+        </Suspense>
+      )}
+      {installNode && (
+        <Suspense fallback={null}>
+          <InstallCommandDialog
+            node={installNode}
+            open={Boolean(installNode)}
+            onOpenChange={(o) => !o && setInstallNodeId(null)}
+          />
+        </Suspense>
+      )}
+      {inboundNode && (
+        <Suspense fallback={null}>
+          <InboundManagerSheet
+            node={inboundNode}
+            open={Boolean(inboundNode)}
+            onOpenChange={(o) => !o && setInboundNodeId(null)}
+          />
+        </Suspense>
+      )}
       <ConfirmDeleteDialog
         open={Boolean(deletingNode)}
         onOpenChange={(o) => !o && setDeletingNode(null)}

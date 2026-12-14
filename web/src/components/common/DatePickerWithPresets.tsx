@@ -1,10 +1,7 @@
-import { useState } from "react"
+import { lazy, Suspense, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { addDays, format, isValid, parse } from "date-fns"
-import { enUS, zhCN } from "date-fns/locale"
 import { CalendarIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   Select,
@@ -13,13 +10,33 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
 import { normalizeLanguage } from "@/lib/i18n"
 import { cn } from "@/lib/utils"
 
+const LazyDatePickerCalendar = lazy(() =>
+  import("./DatePickerCalendar").then((m) => ({ default: m.DatePickerCalendar }))
+)
+
 function parseDateValue(value?: string): Date | undefined {
   if (!value) return undefined
-  const parsed = parse(value, "yyyy-MM-dd", new Date())
-  return isValid(parsed) ? parsed : undefined
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value.trim())
+  if (!m) return undefined
+  const year = Number(m[1])
+  const month = Number(m[2]) - 1
+  const day = Number(m[3])
+  const d = new Date(year, month, day)
+  if (d.getFullYear() !== year || d.getMonth() !== month || d.getDate() !== day) {
+    return undefined
+  }
+  return d
+}
+
+function formatDateValue(d: Date): string {
+  const yyyy = d.getFullYear()
+  const mm = String(d.getMonth() + 1).padStart(2, "0")
+  const dd = String(d.getDate()).padStart(2, "0")
+  return `${yyyy}-${mm}-${dd}`
 }
 
 export function DatePickerWithPresets({
@@ -38,8 +55,7 @@ export function DatePickerWithPresets({
   const [presetKey, setPresetKey] = useState<string>("")
   const selectedDate = parseDateValue(value)
   const isPermanent = !selectedDate
-  const calendarLocale =
-    normalizeLanguage(i18n.resolvedLanguage || i18n.language) === "zh-CN" ? zhCN : enUS
+  const normalizedLang = normalizeLanguage(i18n.resolvedLanguage || i18n.language)
   const currentYear = new Date().getFullYear()
 
   const handlePreset = (val: string | null) => {
@@ -52,7 +68,9 @@ export function DatePickerWithPresets({
     }
     const days = Number(val)
     if (!Number.isNaN(days) && days > 0) {
-      onChange(format(addDays(new Date(), days), "yyyy-MM-dd"))
+      const target = new Date()
+      target.setDate(target.getDate() + days)
+      onChange(formatDateValue(target))
       setOpen(false)
     }
   }
@@ -82,7 +100,7 @@ export function DatePickerWithPresets({
         <CalendarIcon className="mr-2 size-4 shrink-0 text-muted-foreground" />
         <span className="truncate">
           {selectedDate
-            ? format(selectedDate, "yyyy-MM-dd")
+            ? formatDateValue(selectedDate)
             : (placeholder ?? t("common.datePresets.permanentPlaceholder"))}
         </span>
       </PopoverTrigger>
@@ -101,19 +119,19 @@ export function DatePickerWithPresets({
           </SelectContent>
         </Select>
         <div className="rounded-md border border-border">
-          <Calendar
-            mode="single"
-            locale={calendarLocale}
-            captionLayout="dropdown"
-            selected={selectedDate}
-            defaultMonth={selectedDate ?? new Date()}
-            startMonth={new Date(currentYear - 1, 0)}
-            endMonth={new Date(currentYear + 20, 11)}
-            onSelect={(date) => {
-              onChange(date ? format(date, "yyyy-MM-dd") : "")
-              setOpen(false)
-            }}
-          />
+          {open && (
+            <Suspense fallback={<Skeleton className="h-68 w-62" />}>
+              <LazyDatePickerCalendar
+                lang={normalizedLang}
+                selectedDate={selectedDate}
+                currentYear={currentYear}
+                onSelect={(date) => {
+                  onChange(date ? formatDateValue(date) : "")
+                  setOpen(false)
+                }}
+              />
+            </Suspense>
+          )}
         </div>
       </PopoverContent>
     </Popover>
