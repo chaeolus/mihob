@@ -87,6 +87,7 @@ func TestMihomoReleaseManagerAndGitHubToken(t *testing.T) {
 
 	mgr := NewMihomoReleaseManager(store, tmpDir)
 	mgr.apiBaseURL = ghSrv.URL + "/releases"
+	mgr.allowLoopbackForTest = true
 
 	info, err := mgr.GetLatestRelease(context.Background(), true)
 	if err != nil {

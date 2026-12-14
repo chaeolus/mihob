@@ -930,6 +930,18 @@ proxies:
 	}))
 	defer mockSubSrv.Close()
 
+	// By default loopback subscription URLs are blocked against SSRF.
+	respBlocked, _ := doJSON(http.MethodPost, "/api/relay-providers", tok, map[string]any{
+		"name":            "Blocked-Local",
+		"source_type":     "subscription",
+		"sub_url":         mockSubSrv.URL + "/sub",
+		"update_interval": 12,
+	})
+	if respBlocked.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for loopback subscription URL by default, got %d", respBlocked.StatusCode)
+	}
+	t.Setenv("MIHOB_ALLOW_PRIVATE_SUBSCRIPTION", "true")
+
 	resp, raw = doJSON(http.MethodPost, "/api/relay-providers", tok, map[string]any{
 		"name":            "Mock-Upstream",
 		"source_type":     "subscription",

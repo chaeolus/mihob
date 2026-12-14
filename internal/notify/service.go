@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"net"
-	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/mihob/mihob/internal/db"
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 type SendFunc func(ctx context.Context, rawURL, title, message string) error
@@ -71,11 +71,25 @@ func NewService(store *db.Store) *Service {
 }
 
 func defaultShoutrrrSend(ctx context.Context, rawURL, title, message string) error {
+	if err := validateWebhookHost(rawURL); err != nil {
+		return err
+	}
 	params := types.Params{}
 	if strings.TrimSpace(title) != "" {
 		params.SetTitle(title)
 	}
-	return shoutrrr.SendContext(ctx, rawURL, message, &params)
+	opts := types.SenderOptions{}
+	if !allowPrivateWebhook() {
+		opts.HTTPClient = safenet.NewHTTPClient(15*time.Second, 5)
+		opts.DialContext = safenet.NewDialContext(false)
+	}
+	router, err := shoutrrr.CreateSenderWithOptions(opts, rawURL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = router.Close() }()
+	errs := router.SendContext(ctx, message, &params)
+	return errors.Join(errs...)
 }
 
 func (s *Service) Start(ctx context.Context) {
@@ -130,24 +144,6 @@ func (s *Service) executeTask(parentCtx context.Context, task dispatchTask) {
 	}
 }
 
-var disallowedWebhookPrefixes = func() []netip.Prefix {
-	cidrs := []string{
-		"0.0.0.0/8",
-		"100.64.0.0/10",
-		"192.0.0.0/24",
-		"198.18.0.0/15",
-		"240.0.0.0/4",
-		"64:ff9b::/96",
-	}
-	out := make([]netip.Prefix, 0, len(cidrs))
-	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out
-}()
-
 var defaultAllowPrivateWebhook atomic.Bool
 
 // SetDefaultAllowPrivateWebhook configures the fallback SSRF private-webhook policy loaded from config.yaml.
@@ -164,29 +160,7 @@ func allowPrivateWebhook() bool {
 }
 
 func isDisallowedWebhookIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if !addr.IsValid() ||
-		addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() {
-		return true
-	}
-	for _, p := range disallowedWebhookPrefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return safenet.IsDisallowedIP(ip)
 }
 
 // validateWebhookHost guards network-host Shoutrrr URLs against SSRF to loopback,
@@ -197,7 +171,7 @@ func validateWebhookHost(rawURL string) error {
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return nil
+		return fmt.Errorf("invalid notification URL: %w", err)
 	}
 	scheme := strings.ToLower(u.Scheme)
 	// Skip schemes whose host segment is a virtual token/identifier rather than a network host

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 const (
@@ -21,53 +23,8 @@ const (
 	maxAPIRequestBodyBytes     = 2 << 20 // 2 MiB
 )
 
-var extraDisallowedPrefixes = func() []netip.Prefix {
-	cidrs := []string{
-		"0.0.0.0/8",       // "This host on this network"
-		"100.64.0.0/10",   // CGNAT / Tailscale / Alibaba Cloud metadata (100.100.100.200)
-		"192.0.0.0/24",    // IETF Protocol Assignments
-		"192.0.2.0/24",    // TEST-NET-1
-		"198.18.0.0/15",   // Benchmarking
-		"198.51.100.0/24", // TEST-NET-2
-		"203.0.113.0/24",  // TEST-NET-3
-		"240.0.0.0/4",     // Reserved / Broadcast
-		"64:ff9b::/96",    // IPv4/IPv6 NAT64 translation
-		"2001:db8::/32",   // Documentation IPv6
-	}
-	out := make([]netip.Prefix, 0, len(cidrs))
-	for _, c := range cidrs {
-		if p, err := netip.ParsePrefix(c); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out
-}()
-
 func isDisallowedRemoteIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	addr, ok := netip.AddrFromSlice(ip)
-	if !ok {
-		return true
-	}
-	addr = addr.Unmap()
-	if !addr.IsValid() ||
-		addr.IsLoopback() ||
-		addr.IsPrivate() ||
-		addr.IsLinkLocalUnicast() ||
-		addr.IsLinkLocalMulticast() ||
-		addr.IsMulticast() ||
-		addr.IsUnspecified() ||
-		addr.IsInterfaceLocalMulticast() {
-		return true
-	}
-	for _, p := range extraDisallowedPrefixes {
-		if p.Contains(addr) {
-			return true
-		}
-	}
-	return false
+	return safenet.IsDisallowedIP(ip)
 }
 
 // isTrustedProxyIP reports whether a direct TCP peer is a local/private reverse proxy

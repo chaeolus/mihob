@@ -1,12 +1,9 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 const (
@@ -303,62 +301,11 @@ func looksLikeThemePayload(body []byte) bool {
 }
 
 func validateThemeFetchURL(rawURL string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return nil, errors.New("invalid URL")
-	}
-	if u.Scheme != "https" && u.Scheme != "http" {
-		return nil, errors.New("only http and https URLs are allowed")
-	}
-	host := strings.ToLower(u.Hostname())
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return nil, errors.New("local or internal hostnames are not allowed")
-	}
-	if ip := net.ParseIP(host); ip != nil && isDisallowedRemoteIP(ip) {
-		return nil, errors.New("private or loopback IP addresses are not allowed")
-	}
-	return u, nil
+	return safenet.ValidateHTTPURL(rawURL, false)
 }
 
 func newSafeThemeHTTPClient() *http.Client {
-	dialer := &net.Dialer{
-		Timeout:   8 * time.Second,
-		KeepAlive: 15 * time.Second,
-	}
-	transport := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, err
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, err
-			}
-			if len(ips) == 0 {
-				return nil, errors.New("failed to resolve host")
-			}
-			for _, ipAddr := range ips {
-				if isDisallowedRemoteIP(ipAddr.IP) {
-					return nil, errors.New("resolved IP address is not allowed")
-				}
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-	}
-	return &http.Client{
-		Timeout:   10 * time.Second,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if _, err := validateThemeFetchURL(req.URL.String()); err != nil {
-				return err
-			}
-			return nil
-		},
-	}
+	return safenet.NewHTTPClient(10*time.Second, 5)
 }
 
 func (s *Server) handleFetchThemeURL(w http.ResponseWriter, r *http.Request) {

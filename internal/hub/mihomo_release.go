@@ -63,10 +63,11 @@ type CachedMihomoBinary struct {
 }
 
 type MihomoReleaseManager struct {
-	store      *db.Store
-	cacheDir   string
-	apiBaseURL string
-	httpClient *http.Client
+	store                *db.Store
+	cacheDir             string
+	apiBaseURL           string
+	httpClient           *http.Client
+	allowLoopbackForTest bool
 
 	metaMu     sync.RWMutex
 	latestInfo *model.MihomoReleaseInfo
@@ -78,24 +79,25 @@ type MihomoReleaseManager struct {
 }
 
 func NewMihomoReleaseManager(store *db.Store, dataDir string) *MihomoReleaseManager {
-	return &MihomoReleaseManager{
+	m := &MihomoReleaseManager{
 		store:      store,
 		cacheDir:   filepath.Join(dataDir, "mihomo-cache"),
 		apiBaseURL: mihomoGitHubAPIBase,
-		httpClient: &http.Client{
-			Timeout: 90 * time.Second,
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				if len(via) >= 5 {
-					return errors.New("too many redirects")
-				}
-				if !isAllowedMihomoDownloadURL(req.URL) {
-					return fmt.Errorf("redirect to untrusted host %q blocked", req.URL.Hostname())
-				}
-				return nil
-			},
-		},
-		dlLocks: make(map[string]*sync.Mutex),
+		dlLocks:    make(map[string]*sync.Mutex),
 	}
+	m.httpClient = &http.Client{
+		Timeout: 90 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("too many redirects")
+			}
+			if !m.isAllowedDownloadURL(req.URL) {
+				return fmt.Errorf("redirect to untrusted host %q blocked", req.URL.Hostname())
+			}
+			return nil
+		},
+	}
+	return m
 }
 
 func isValidMihomoVersion(v string) bool {
@@ -132,15 +134,24 @@ func isAllowedMihomoDownloadURL(u *url.URL) bool {
 	if u == nil {
 		return false
 	}
-	host := strings.ToLower(u.Hostname())
-	// Allow loopback only when tests override apiBaseURL to httptest.Server
-	if host == "127.0.0.1" || host == "localhost" {
-		return true
-	}
 	if u.Scheme != "https" {
 		return false
 	}
+	host := strings.ToLower(u.Hostname())
 	return allowedMihomoHosts[host]
+}
+
+func (m *MihomoReleaseManager) isAllowedDownloadURL(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	if m != nil && m.allowLoopbackForTest {
+		host := strings.ToLower(u.Hostname())
+		if host == "127.0.0.1" || host == "localhost" {
+			return u.Scheme == "http" || u.Scheme == "https"
+		}
+	}
+	return isAllowedMihomoDownloadURL(u)
 }
 
 func (m *MihomoReleaseManager) githubToken() string {
@@ -314,7 +325,7 @@ func (m *MihomoReleaseManager) EnsureBinaryCached(ctx context.Context, version, 
 		return nil, fmt.Errorf("asset %s not found in release %s", expectedAsset, version)
 	}
 	parsedURL, err := url.Parse(downloadURL)
-	if err != nil || !isAllowedMihomoDownloadURL(parsedURL) {
+	if err != nil || !m.isAllowedDownloadURL(parsedURL) {
 		return nil, fmt.Errorf("untrusted asset download URL %q", downloadURL)
 	}
 

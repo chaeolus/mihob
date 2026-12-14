@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/mihob/mihob/internal/model"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 const (
@@ -170,24 +172,20 @@ func parseUserinfoInt64(raw string) (int64, error) {
 	return int64(f), nil
 }
 
-// ValidateSubscriptionURL checks that rawURL is a valid http/https URL with a host.
+func allowPrivateSubscription() bool {
+	v := strings.TrimSpace(os.Getenv("MIHOB_ALLOW_PRIVATE_SUBSCRIPTION"))
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
+// ValidateSubscriptionURL checks that rawURL is a valid http/https URL with a safe host.
 func ValidateSubscriptionURL(rawURL string) (*url.URL, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil {
-		return nil, fmt.Errorf("invalid subscription URL")
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, fmt.Errorf("subscription URL must use http or https")
-	}
-	if strings.TrimSpace(u.Hostname()) == "" {
-		return nil, fmt.Errorf("subscription URL host is required")
-	}
-	return u, nil
+	return safenet.ValidateHTTPURL(rawURL, allowPrivateSubscription())
 }
 
 // FetchMihomoSubscription downloads a Mihomo YAML subscription and returns the body and Subscription-Userinfo header.
 func FetchMihomoSubscription(ctx context.Context, rawURL, userAgent string) (body string, userinfo string, err error) {
-	u, err := ValidateSubscriptionURL(rawURL)
+	allowPrivate := allowPrivateSubscription()
+	u, err := safenet.ValidateHTTPURL(rawURL, allowPrivate)
 	if err != nil {
 		return "", "", err
 	}
@@ -196,17 +194,22 @@ func FetchMihomoSubscription(ctx context.Context, rawURL, userAgent string) (bod
 		ua = defaultProviderUA
 	}
 
-	client := &http.Client{
-		Timeout: subscriptionHTTPTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("too many redirects")
-			}
-			if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
-				return errors.New("unsupported redirect scheme")
-			}
-			return nil
-		},
+	var client *http.Client
+	if allowPrivate {
+		client = &http.Client{
+			Timeout: subscriptionHTTPTimeout,
+			CheckRedirect: func(req *http.Request, via []*http.Request) error {
+				if len(via) >= 5 {
+					return errors.New("too many redirects")
+				}
+				if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+					return errors.New("unsupported redirect scheme")
+				}
+				return nil
+			},
+		}
+	} else {
+		client = safenet.NewHTTPClient(subscriptionHTTPTimeout, 5)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
