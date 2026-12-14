@@ -1,0 +1,16 @@
+.git
+.github
+bin/
+dist/
+hub-data/
+agent-data/
+data/
+web/node_modules
+web/dist
+*.db
+*.db-wal
+*.db-shm
+*.log
+.env
+.env.*
+pref.md

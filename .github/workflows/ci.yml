@@ -129,8 +129,13 @@ jobs:
         include:
           - target: hub
             dockerfile: deploy/Dockerfile.hub
+            stage: ""
           - target: agent
             dockerfile: deploy/Dockerfile.agent
+            stage: standard
+          - target: agent-cf
+            dockerfile: deploy/Dockerfile.agent
+            stage: cf
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -143,6 +148,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.dockerfile }}
+          target: ${{ matrix.stage }}
           push: false
           load: false
           build-args: |

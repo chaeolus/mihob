@@ -24,8 +24,7 @@ on:
           - all
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   plan:
@@ -92,6 +91,8 @@ jobs:
     name: Build & Publish Release Binaries
     runs-on: ubuntu-latest
     needs: plan
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -118,6 +119,7 @@ jobs:
         working-directory: web
         run: |
           pnpm install --frozen-lockfile
+          pnpm check
           pnpm build
 
       - name: Setup Go
@@ -135,13 +137,21 @@ jobs:
             exit 1
           fi
 
+      - name: Run go vet (Hub)
+        if: needs.plan.outputs.build_hub == 'true'
+        run: go vet ./...
+
+      - name: Run go vet (Agent only)
+        if: needs.plan.outputs.build_hub != 'true' && needs.plan.outputs.build_agent == 'true'
+        run: go vet ./internal/agent/... ./internal/crypto/... ./internal/protocol/... ./internal/warp/... ./cmd/mihob-agent/...
+
       - name: Run Go tests (Hub)
         if: needs.plan.outputs.build_hub == 'true'
-        run: go test -v ./...
+        run: go test -race -v ./...
 
       - name: Run Go tests (Agent only)
         if: needs.plan.outputs.build_hub != 'true' && needs.plan.outputs.build_agent == 'true'
-        run: go test -v ./internal/agent/... ./internal/protocol/... ./cmd/mihob-agent/...
+        run: go test -race -v ./internal/agent/... ./internal/crypto/... ./internal/protocol/... ./internal/warp/... ./cmd/mihob-agent/...
 
       - name: Cross-compile release archives
         env:
@@ -314,6 +324,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [plan, release-binaries]
     if: needs.plan.outputs.build_hub == 'true'
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -364,6 +377,9 @@ jobs:
     runs-on: ubuntu-latest
     needs: [plan, release-binaries]
     if: needs.plan.outputs.build_agent == 'true'
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

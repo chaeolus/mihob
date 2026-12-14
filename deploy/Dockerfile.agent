@@ -5,7 +5,7 @@ FROM metacubex/mihomo:latest AS mihomo-src
 FROM cloudflare/cloudflared:latest AS cloudflared-src
 
 # Stage 3: Cross-compile lightweight Go agent binary (no web UI / SQLite / ACME)
-FROM --platform=$BUILDPLATFORM golang:alpine AS go-builder
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
