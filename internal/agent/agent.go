@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -53,6 +54,13 @@ func (a *Agent) Run(ctx context.Context) error {
 	if err := a.sup.Start(ctx); err != nil {
 		return fmt.Errorf("start mihomo supervisor: %w", err)
 	}
+	pendingTrafficPath := filepath.Join(a.cfg.DataDir, "pending-traffic.json")
+	a.collector.LoadPending(pendingTrafficPath)
+	defer func() {
+		if err := a.collector.SavePending(pendingTrafficPath); err != nil {
+			log.Printf("[agent] failed to persist pending traffic on exit: %v", err)
+		}
+	}()
 	a.cfSup.Start(ctx)
 	a.collector.Start(ctx)
 	a.nic.Start(ctx)

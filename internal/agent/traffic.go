@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"net"
 	"net/netip"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -18,6 +20,8 @@ import (
 
 const (
 	maxDomainDeltasPerReport = 300
+	maxPendingDomains        = 1500
+	maxPendingTrafficFileB   = 4 * 1024 * 1024
 	relayListenerPrefix      = "_mihob_relay_"
 	relayInternalUsername    = "_mihob_relay"
 )
@@ -165,6 +169,12 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			var snap connSnapshot
 			if err := conn.ReadJSON(&snap); err != nil {
 				_ = conn.Close()
+				t.mu.Lock()
+				t.activeConnections = 0
+				t.upRate = 0
+				t.downRate = 0
+				t.memUsed = 0
+				t.mu.Unlock()
 				if ctx.Err() != nil {
 					return
 				}
@@ -287,10 +297,7 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			}
 			if collectDomains && t.domainStatsEnabled.Load() {
 				for dk, v := range domainDeltas {
-					cur := t.pendingDomains[dk]
-					cur[0] += v[0]
-					cur[1] += v[1]
-					t.pendingDomains[dk] = cur
+					t.addPendingDomainLocked(dk, v[0], v[1])
 				}
 			}
 			t.activeConnections = len(snap.Connections)
@@ -412,10 +419,54 @@ func (t *TrafficCollector) RestoreReport(rep *protocol.TrafficReportPayload) {
 				continue
 			}
 			dk := domainKey{inboundName: d.InboundName, inboundUser: d.InboundUser, domain: d.Domain}
-			cur := t.pendingDomains[dk]
-			cur[0] += d.Upload
-			cur[1] += d.Download
-			t.pendingDomains[dk] = cur
+			t.addPendingDomainLocked(dk, d.Upload, d.Download)
 		}
 	}
+}
+
+func (t *TrafficCollector) addPendingDomainLocked(dk domainKey, up, down int64) {
+	if _, exists := t.pendingDomains[dk]; !exists && len(t.pendingDomains) >= maxPendingDomains {
+		dk = domainKey{domain: "_other_"}
+	}
+	cur := t.pendingDomains[dk]
+	cur[0] += up
+	cur[1] += down
+	t.pendingDomains[dk] = cur
+}
+
+// SavePending persists any unsent traffic deltas to disk atomically so restarts don't drop counters.
+func (t *TrafficCollector) SavePending(path string) error {
+	rep := t.DrainReport()
+	if rep == nil {
+		return nil
+	}
+	data, err := json.Marshal(rep)
+	if err != nil {
+		t.RestoreReport(rep)
+		return err
+	}
+	if err := writeFileAtomic(path, data, 0o600); err != nil {
+		t.RestoreReport(rep)
+		return err
+	}
+	return nil
+}
+
+// LoadPending restores previously persisted unsent traffic deltas on agent startup.
+func (t *TrafficCollector) LoadPending(path string) {
+	info, err := os.Stat(path)
+	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxPendingTrafficFileB {
+		return
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(path)
+	var rep protocol.TrafficReportPayload
+	if err := json.Unmarshal(raw, &rep); err != nil {
+		log.Printf("[traffic] ignored corrupt pending traffic file: %v", err)
+		return
+	}
+	t.RestoreReport(&rep)
 }
