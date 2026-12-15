@@ -403,7 +403,7 @@ export function DomainTrafficCard({
               variant="outline"
               size="sm"
               className="h-7 shrink-0 text-xs"
-              render={<Link to="/settings?tab=hub" />}
+              render={<Link to="/settings?tab=database" />}
               nativeButton={false}
             >
               <Settings className="mr-1.5 size-3" />

@@ -283,9 +283,6 @@ type Node struct {
 	MihomoRunning       bool     `json:"mihomo_running"`
 	OS                  string   `json:"os,omitempty"`
 	Arch                string   `json:"arch,omitempty"`
-	UpgradeStatus       string   `json:"upgrade_status,omitempty"` // "" | "upgrading" | "success" | "error"
-	UpgradeError        string   `json:"upgrade_error,omitempty"`
-	UpgradeTarget       string   `json:"upgrade_target,omitempty"`
 	CPUPercent          float64  `json:"cpu_percent"`
 	MemUsed             uint64   `json:"mem_used"`
 	MemTotal            uint64   `json:"mem_total"`
@@ -816,12 +813,16 @@ type SystemSettings struct {
 	EffectiveTimezone        string   `json:"effective_timezone,omitempty"`
 	ACMEEmail                string   `json:"acme_email"`
 	AgentImage               string   `json:"agent_image"`
+	WatchtowerImage          string   `json:"watchtower_image"`
 	SubPath                  string   `json:"sub_path"`
+	CFAPIToken               string   `json:"cf_api_token,omitempty"`
+	CFAPITokenMasked         string   `json:"cf_api_token_masked,omitempty"`
+	HasCFAPIToken            bool     `json:"has_cf_api_token,omitempty"`
+	ClearCFAPIToken          bool     `json:"clear_cf_api_token,omitempty"`
 	GitHubToken              string   `json:"github_token,omitempty"`
 	GitHubTokenMasked        string   `json:"github_token_masked,omitempty"`
 	HasGitHubToken           bool     `json:"has_github_token,omitempty"`
 	ClearGitHubToken         bool     `json:"clear_github_token,omitempty"`
-	GitHubProxy              string   `json:"github_proxy"`
 	GeoXURLs                 GeoXURLs `json:"geox_url"`
 	NodeExpireDeleteDays     int      `json:"node_expire_delete_days"`
 	DomainStatsEnabled       bool     `json:"domain_stats_enabled"`
@@ -865,27 +866,9 @@ type MihomoReleaseInfo struct {
 	Cached      bool      `json:"cached"`
 }
 
-type CustomTheme struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	SourceURL string            `json:"source_url,omitempty"`
-	Theme     map[string]string `json:"theme,omitempty"`
-	Light     map[string]string `json:"light"`
-	Dark      map[string]string `json:"dark"`
-	CreatedAt time.Time         `json:"created_at"`
-	UpdatedAt time.Time         `json:"updated_at"`
-}
-
-type ThemeConfig struct {
-	ActiveThemeID string        `json:"active_theme_id"`
-	CustomThemes  []CustomTheme `json:"custom_themes"`
-}
-
-type PublicThemeResponse struct {
-	ActiveThemeID     string       `json:"active_theme_id"`
-	ActiveCustomTheme *CustomTheme `json:"active_custom_theme,omitempty"`
-	SiteTitle         string       `json:"site_title,omitempty"`
-	SiteDescription   string       `json:"site_description,omitempty"`
+type PublicSiteMeta struct {
+	SiteTitle       string `json:"site_title,omitempty"`
+	SiteDescription string `json:"site_description,omitempty"`
 }
 
 type PublicSubNode struct {

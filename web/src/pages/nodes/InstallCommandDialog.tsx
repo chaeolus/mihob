@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { ChevronDown, Cloud, RefreshCw, SlidersHorizontal, Terminal } from "lucide-react"
+import { ChevronDown, Cloud, RefreshCw, SlidersHorizontal, Sparkles, Terminal } from "lucide-react"
 import { toast } from "sonner"
 import { CopyButton, ErrorState } from "@/components/common/CommonUI"
 import { YamlCodeBlock } from "@/components/common/YamlEditor"
@@ -30,6 +30,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, queryKeys } from "@/lib/api"
 import type { Node } from "@/lib/types"
 import { cn } from "@/lib/utils"
+import { CfTunnelWizardDialog } from "./CfTunnelWizardDialog"
 
 type CfProtocol = "auto" | "http2" | "quic"
 type CfEdgeIp = "auto" | "4" | "6"
@@ -65,6 +66,7 @@ function shellEscapeDouble(val: string): string {
 function buildDockerCompose(
   baseCompose: string,
   agentImage: string,
+  watchtowerImage: string,
   opts: CfOptions & {
     watchtowerLabel: boolean
     watchtowerService: boolean
@@ -94,7 +96,8 @@ function buildDockerCompose(
   }
 
   if (opts.watchtowerService) {
-    out += `\n\n  watchtower:\n    image: nickfedor/watchtower:latest\n    container_name: mihob-watchtower\n    restart: unless-stopped\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    command: --cleanup --label-enable --interval 3600`
+    const wtImg = watchtowerImage.trim() || "nickfedor/watchtower:latest"
+    out += `\n\n  watchtower:\n    image: ${wtImg}\n    container_name: mihob-watchtower\n    restart: unless-stopped\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n    command: --cleanup --label-enable --interval 3600`
   }
 
   return `${out}\n`
@@ -146,6 +149,7 @@ export function InstallCommandDialog({
   const [watchtowerLabel, setWatchtowerLabel] = useState(false)
   const [watchtowerService, setWatchtowerService] = useState(false)
   const [cfEnabled, setCfEnabled] = useState(false)
+  const [cfWizardOpen, setCfWizardOpen] = useState(false)
   const [cfAdvancedOpen, setCfAdvancedOpen] = useState(false)
   const [cfToken, setCfToken] = useState("")
   const [cfProtocol, setCfProtocol] = useState<CfProtocol>("auto")
@@ -197,6 +201,7 @@ export function InstallCommandDialog({
   }
 
   const agentImage = query.data?.agent_image || "ghcr.io/tom2almighty/mihob-agent:latest"
+  const watchtowerImage = query.data?.watchtower_image || "nickfedor/watchtower:latest"
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -302,6 +307,16 @@ export function InstallCommandDialog({
                               className="h-7 border-0 bg-transparent px-1 font-mono text-xs shadow-none hover:border-0 focus-visible:ring-0"
                             />
                           </div>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
+                            onClick={() => setCfWizardOpen(true)}
+                          >
+                            <Sparkles className="size-3.5" />
+                            <span>{t("nodes.install.cfAutoCreateBtn")}</span>
+                          </Button>
                           <Button
                             type="button"
                             variant={cfAdvancedOpen ? "secondary" : "outline"}
@@ -484,11 +499,16 @@ export function InstallCommandDialog({
                   className="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-6 py-4"
                 >
                   {(() => {
-                    const composeText = buildDockerCompose(query.data.docker_compose, agentImage, {
-                      ...cfOpts,
-                      watchtowerLabel,
-                      watchtowerService,
-                    })
+                    const composeText = buildDockerCompose(
+                      query.data.docker_compose,
+                      agentImage,
+                      watchtowerImage,
+                      {
+                        ...cfOpts,
+                        watchtowerLabel,
+                        watchtowerService,
+                      }
+                    )
                     return (
                       <>
                         <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -560,7 +580,7 @@ export function InstallCommandDialog({
                   {(() => {
                     const updateCmd =
                       query.data.binary_update ||
-                      `curl -fsSL "${query.data.hub_url}/install/agent.sh" | sudo bash -s -- --update`
+                      `curl -fsSL '${query.data.hub_url}/install/agent.sh' | sudo bash -s -- --update`
                     return (
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -574,6 +594,28 @@ export function InstallCommandDialog({
                         </div>
                         <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
                           {updateCmd}
+                        </pre>
+                      </div>
+                    )
+                  })()}
+
+                  {(() => {
+                    const updateMihomoCmd =
+                      query.data.binary_update_mihomo ||
+                      `curl -fsSL '${query.data.hub_url}/install/agent.sh' | sudo bash -s -- --update-mihomo`
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                          <span>{t("nodes.install.binaryUpdateMihomoHint")}</span>
+                          <CopyButton
+                            value={updateMihomoCmd}
+                            label={t("nodes.install.copyUpdateMihomo")}
+                            size="sm"
+                            variant="outline"
+                          />
+                        </div>
+                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                          {updateMihomoCmd}
                         </pre>
                       </div>
                     )
@@ -606,6 +648,14 @@ export function InstallCommandDialog({
           ) : null}
         </div>
       </DialogContent>
+
+      <CfTunnelWizardDialog
+        open={cfWizardOpen}
+        onOpenChange={setCfWizardOpen}
+        node={node}
+        detectedInbounds={cfOriginInbounds}
+        onSuccessToken={(tok) => setCfToken(tok)}
+      />
     </Dialog>
   )
 }

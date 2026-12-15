@@ -7,6 +7,7 @@ import {
   Check,
   ChevronsUpDown,
   FileCode2,
+  Info,
   Languages,
   LayoutDashboard,
   LogOut,
@@ -40,6 +41,7 @@ import { useAuth } from "@/lib/auth"
 import { normalizeLanguage, type SupportedLanguage } from "@/lib/i18n"
 import { useTheme } from "@/lib/theme"
 import { cn } from "@/lib/utils"
+import { AboutDialog } from "./AboutDialog"
 
 const SIDEBAR_STORAGE_KEY = "mihob_sidebar_collapsed"
 
@@ -254,9 +256,11 @@ export function ThemeSwitcher({
 function SidebarFooter({
   collapsed = false,
   onNavigate,
+  onOpenAbout,
 }: {
   collapsed?: boolean
   onNavigate?: () => void
+  onOpenAbout: () => void
 }) {
   const { t } = useTranslation()
   const { admin, logout } = useAuth()
@@ -319,6 +323,27 @@ function SidebarFooter({
                 navigate("/settings?tab=appearance")
               }}
             />
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="text-sidebar-foreground/75 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground"
+                    aria-label={t("settings.tabs.about")}
+                    onClick={() => {
+                      onNavigate?.()
+                      onOpenAbout()
+                    }}
+                  >
+                    <Info className="size-4" />
+                  </Button>
+                }
+              />
+              <TooltipContent side={collapsed ? "right" : "top"}>
+                {t("settings.tabs.about")}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </div>
 
@@ -367,6 +392,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const { siteTitle } = useTheme()
   const brandTitle = siteTitle || t("meta.pageTitle")
   const [mobileOpen, setMobileOpen] = useState(false)
+  const [aboutOpen, setAboutOpen] = useState(false)
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1"
@@ -447,7 +473,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
 
         <SidebarNav collapsed={collapsed} />
-        <SidebarFooter collapsed={collapsed} />
+        <SidebarFooter collapsed={collapsed} onOpenAbout={() => setAboutOpen(true)} />
       </aside>
 
       {/* Mobile Drawer */}
@@ -463,7 +489,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             <SheetTitle className="truncate text-base font-semibold">{brandTitle}</SheetTitle>
           </SheetHeader>
           <SidebarNav onNavigate={() => setMobileOpen(false)} />
-          <SidebarFooter onNavigate={() => setMobileOpen(false)} />
+          <SidebarFooter
+            onNavigate={() => setMobileOpen(false)}
+            onOpenAbout={() => setAboutOpen(true)}
+          />
         </SheetContent>
       </Sheet>
 
@@ -488,6 +517,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           {children}
         </main>
       </div>
+
+      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
     </div>
   )
 }

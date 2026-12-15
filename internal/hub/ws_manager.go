@@ -29,11 +29,6 @@ type NodeRuntime struct {
 	MihomoVersion       string
 	OS                  string
 	Arch                string
-	UpgradeStatus       string
-	UpgradeError        string
-	UpgradeTarget       string
-	UpgradeRequestID    string
-	UpgradeStartedAt    time.Time
 	CPUPercent          float64
 	MemUsed             uint64
 	MemTotal            uint64
@@ -170,9 +165,6 @@ func (m *WSManager) EnrichNode(n *model.Node) {
 	n.MihomoRunning = rt.MihomoRunning
 	n.OS = rt.OS
 	n.Arch = rt.Arch
-	n.UpgradeStatus = rt.UpgradeStatus
-	n.UpgradeError = rt.UpgradeError
-	n.UpgradeTarget = rt.UpgradeTarget
 	n.CPUPercent = rt.CPUPercent
 	n.MemUsed = rt.MemUsed
 	n.MemTotal = rt.MemTotal
@@ -347,12 +339,6 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 			ac.runtime.DetectedInterface = p.NicName
 			ac.runtime.AvailableInterfaces = p.AvailableInterfaces
 			ac.runtime.ConfigHash = p.ConfigHash
-			if ac.runtime.UpgradeStatus == "upgrading" && p.MihomoVersion != "" && ac.runtime.UpgradeTarget != "" &&
-				compareSemver(p.MihomoVersion, ac.runtime.UpgradeTarget) >= 0 {
-				ac.runtime.UpgradeStatus = "success"
-				ac.runtime.UpgradeError = ""
-				ac.runtime.UpgradeRequestID = ""
-			}
 			shouldPersist := time.Since(ac.lastSeenPersisted) >= 60*time.Second ||
 				(p.MihomoVersion != "" && p.MihomoVersion != ac.lastPersistedVer)
 			if shouldPersist {
@@ -388,34 +374,6 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 		var p protocol.TrafficReportPayload
 		if err := json.Unmarshal(env.Payload, &p); err == nil {
 			m.processTrafficReport(ac.NodeID, &p)
-		}
-
-	case protocol.MsgUpgradeAck:
-		var p protocol.UpgradeAckPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil {
-			m.mu.Lock()
-			if p.Success {
-				ac.runtime.UpgradeStatus = "success"
-				ac.runtime.UpgradeError = ""
-				if p.Version != "" {
-					ac.runtime.MihomoVersion = p.Version
-				}
-			} else {
-				ac.runtime.UpgradeStatus = "error"
-				ac.runtime.UpgradeError = p.Error
-			}
-			m.mu.Unlock()
-			if p.Success && p.Version != "" {
-				_ = m.store.TouchNodeSeen(ac.NodeID, p.Version)
-				log.Printf("[ws] node #%d mihomo upgraded to %s", ac.NodeID, p.Version)
-			} else if !p.Success {
-				log.Printf("[ws] node #%d mihomo upgrade failed: %s", ac.NodeID, p.Error)
-			}
-			if m.notify != nil {
-				if n, err := m.store.GetNode(ac.NodeID); err == nil {
-					m.notify.NotifyNodeUpgradeResult(n, p.Success, p.Version, p.Error)
-				}
-			}
 		}
 
 	case protocol.MsgWARPRegisterAck:
@@ -858,68 +816,6 @@ func (m *WSManager) RestartNodeMihomo(nodeID int64) error {
 		return err
 	}
 	return ac.Send(env)
-}
-
-const upgradeAckTimeout = 2 * time.Minute
-
-func (m *WSManager) UpgradeNodeMihomo(nodeID int64, version, downloadPath, sha256Hex string) error {
-	reqID := crypto.RandomHex(6)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return fmt.Errorf("node is offline")
-	}
-	if ac.runtime.UpgradeStatus == "upgrading" {
-		m.mu.Unlock()
-		return fmt.Errorf("upgrade already in progress")
-	}
-	ac.runtime.UpgradeStatus = "upgrading"
-	ac.runtime.UpgradeTarget = version
-	ac.runtime.UpgradeError = ""
-	ac.runtime.UpgradeRequestID = reqID
-	ac.runtime.UpgradeStartedAt = time.Now().UTC()
-	m.mu.Unlock()
-
-	env, err := protocol.NewEnvelope(protocol.MsgUpgradeMihomo, reqID, protocol.UpgradeMihomoPayload{
-		Version:      version,
-		DownloadPath: downloadPath,
-		SHA256:       sha256Hex,
-	})
-	if err != nil {
-		m.mu.Lock()
-		ac.runtime.UpgradeStatus = "error"
-		ac.runtime.UpgradeError = err.Error()
-		ac.runtime.UpgradeRequestID = ""
-		m.mu.Unlock()
-		return err
-	}
-	if err := ac.Send(env); err != nil {
-		m.mu.Lock()
-		ac.runtime.UpgradeStatus = "error"
-		ac.runtime.UpgradeError = err.Error()
-		ac.runtime.UpgradeRequestID = ""
-		m.mu.Unlock()
-		return fmt.Errorf("send upgrade_mihomo: %w", err)
-	}
-
-	// Watchdog: prevent upgrade status from staying stuck forever if agent never acks
-	go func(targetConn *AgentConn, expectedReqID string) {
-		time.Sleep(upgradeAckTimeout)
-		m.mu.Lock()
-		defer m.mu.Unlock()
-		if cur, ok := m.conns[nodeID]; ok && cur == targetConn &&
-			cur.runtime.UpgradeStatus == "upgrading" &&
-			cur.runtime.UpgradeRequestID == expectedReqID {
-			cur.runtime.UpgradeStatus = "error"
-			cur.runtime.UpgradeError = "upgrade timed out waiting for agent response"
-			cur.runtime.UpgradeRequestID = ""
-			log.Printf("[ws] node #%d mihomo upgrade timed out (req=%s)", nodeID, expectedReqID)
-		}
-	}(ac, reqID)
-
-	return nil
 }
 
 func (m *WSManager) IsNodeOnline(nodeID int64) bool {

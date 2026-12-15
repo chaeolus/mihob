@@ -1,6 +1,8 @@
 package crypto
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +16,8 @@ import (
 	"fmt"
 	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -307,4 +311,107 @@ func VerifyAdminJWT(secret, tokenStr string) (*AdminClaims, error) {
 		return nil, errors.New("invalid token claims")
 	}
 	return claims, nil
+}
+
+const secretEncPrefix = "enc:v1:"
+
+// LoadOrCreateSecretKey loads a 32-byte master key for encrypting stored secrets at rest.
+// Precedence: MIHOB_SECRET_KEY env var (SHA-256 derived) > key file at path > newly generated key file (0600).
+// When path is empty (e.g. in-memory tests), an ephemeral 32-byte key is returned.
+func LoadOrCreateSecretKey(path string) ([]byte, error) {
+	if envKey := strings.TrimSpace(os.Getenv("MIHOB_SECRET_KEY")); envKey != "" {
+		sum := sha256.Sum256([]byte(envKey))
+		return sum[:], nil
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		k := make([]byte, 32)
+		if _, err := rand.Read(k); err != nil {
+			return nil, err
+		}
+		return k, nil
+	}
+	if raw, err := os.ReadFile(path); err == nil {
+		trimmed := strings.TrimSpace(string(raw))
+		if decoded, decErr := hex.DecodeString(trimmed); decErr == nil && len(decoded) == 32 {
+			return decoded, nil
+		}
+		if len(trimmed) > 0 {
+			sum := sha256.Sum256([]byte(trimmed))
+			return sum[:], nil
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read secret key: %w", err)
+	}
+
+	k := make([]byte, 32)
+	if _, err := rand.Read(k); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, fmt.Errorf("create secret key dir: %w", err)
+	}
+	if err := os.WriteFile(path, []byte(hex.EncodeToString(k)+"\n"), 0o600); err != nil {
+		return nil, fmt.Errorf("write secret key: %w", err)
+	}
+	return k, nil
+}
+
+// EncryptSecret encrypts plaintext with AES-256-GCM and encodes it with the enc:v1: prefix.
+func EncryptSecret(key []byte, plaintext string) (string, error) {
+	if plaintext == "" {
+		return "", nil
+	}
+	if len(key) != 32 {
+		return "", errors.New("invalid encryption key length")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(plaintext), nil)
+	return secretEncPrefix + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// DecryptSecret decrypts an enc:v1: AES-256-GCM ciphertext produced by EncryptSecret.
+func DecryptSecret(key []byte, encoded string) (string, error) {
+	if encoded == "" {
+		return "", nil
+	}
+	if len(key) != 32 {
+		return "", errors.New("invalid decryption key length")
+	}
+	payload, ok := strings.CutPrefix(encoded, secretEncPrefix)
+	if !ok {
+		return "", errors.New("unsupported secret ciphertext format")
+	}
+	raw, err := base64.StdEncoding.DecodeString(payload)
+	if err != nil {
+		return "", fmt.Errorf("decode secret: %w", err)
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonceSize := gcm.NonceSize()
+	if len(raw) < nonceSize {
+		return "", errors.New("corrupted secret ciphertext")
+	}
+	plain, err := gcm.Open(nil, raw[:nonceSize], raw[nonceSize:], nil)
+	if err != nil {
+		return "", fmt.Errorf("decrypt secret: %w", err)
+	}
+	return string(plain), nil
 }

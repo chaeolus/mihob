@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,8 +23,10 @@ import (
 	"github.com/mihob/mihob/internal/config"
 	"github.com/mihob/mihob/internal/crypto"
 	"github.com/mihob/mihob/internal/db"
+	"github.com/mihob/mihob/internal/model"
 	"github.com/mihob/mihob/internal/notify"
 	"github.com/mihob/mihob/internal/relay"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 type Server struct {
@@ -40,6 +43,7 @@ type Server struct {
 	loginLimiter *loginRateLimiter
 	jwtMu        sync.RWMutex
 	jwtSecret    string
+	secretKey    []byte
 	bgWg         sync.WaitGroup
 	webFS        fs.FS
 	version      string
@@ -59,6 +63,14 @@ type Config struct {
 
 func NewServer(cfg Config) (*Server, error) {
 	jwtSecret, err := cfg.Store.GetSetting("jwt_secret")
+	if err != nil {
+		return nil, err
+	}
+	secretKeyPath := ""
+	if strings.TrimSpace(cfg.DataDir) != "" {
+		secretKeyPath = filepath.Join(cfg.DataDir, "secret.key")
+	}
+	secretKey, err := crypto.LoadOrCreateSecretKey(secretKeyPath)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +97,7 @@ func NewServer(cfg Config) (*Server, error) {
 		rulesets:     NewRuleSetManager(cfg.Store, mihomoMgr, cfg.DataDir),
 		loginLimiter: newLoginRateLimiter(),
 		jwtSecret:    jwtSecret,
+		secretKey:    secretKey,
 		webFS:        cfg.WebFS,
 		version:      cfg.Version,
 		dataDir:      cfg.DataDir,
@@ -211,12 +224,10 @@ func (s *Server) Router() http.Handler {
 		api.Post("/auth/login", s.handleLogin)
 		// Public subscription info endpoint for the browser subscription page
 		api.Get("/public/sub", s.handlePublicSubInfo)
-		// Public active theme endpoint for login / subscription / initial render
-		api.Get("/public/theme", s.handlePublicTheme)
+		// Public site branding metadata for login / subscription / initial render
+		api.Get("/public/meta", s.handlePublicSiteMeta)
 		// Public compiled MRS rule-set hosting for Mihomo clients & nodes
 		api.Get("/public/rules/{filename}", s.handleServePublicRuleSetMRS)
-		// Agent-authenticated mihomo binary download endpoint (X-Node-Token)
-		api.Get("/agent/mihomo-binary", s.handleAgentMihomoBinary)
 
 		// Protected Admin routes
 		api.Group(func(pr chi.Router) {
@@ -224,6 +235,7 @@ func (s *Server) Router() http.Handler {
 
 			pr.Get("/auth/me", s.handleMe)
 			pr.Post("/auth/password", s.handleChangePassword)
+			pr.Post("/auth/username", s.handleChangeUsername)
 
 			pr.Get("/dashboard", s.handleDashboard)
 			pr.Get("/dashboard/traffic-series", s.handleDashboardTrafficSeries)
@@ -242,8 +254,6 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/nodes/{id}/regenerate-token", s.handleRegenerateNodeToken)
 			pr.Post("/nodes/{id}/push-config", s.handlePushNodeConfig)
 			pr.Post("/nodes/{id}/restart", s.handleRestartNode)
-			pr.Post("/nodes/{id}/upgrade-mihomo", s.handleUpgradeNodeMihomo)
-			pr.Post("/nodes/upgrade-mihomo", s.handleBatchUpgradeMihomo)
 			pr.Get("/nodes/{id}/install", s.handleNodeInstallCommands)
 			pr.Get("/mihomo/latest", s.handleLatestMihomo)
 
@@ -259,6 +269,8 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/tools/keygen", s.handleKeygen)
 			pr.Post("/tools/warp-register", s.handleWARPRegister)
 			pr.Post("/tools/cf-endpoints/test", s.handleTestClientEndpointAPI)
+			pr.Post("/cloudflare/inspect", s.handleCloudflareInspect)
+			pr.Post("/cloudflare/tunnels/provision", s.handleCloudflareProvisionTunnel)
 
 			// Relay Pools & Routes
 			pr.Get("/relay-pools", s.handleListRelayPools)
@@ -326,11 +338,6 @@ func (s *Server) Router() http.Handler {
 			pr.Get("/settings/database/stats", s.handleGetDatabaseStats)
 			pr.Post("/settings/database/vacuum", s.handleVacuumDatabase)
 			pr.Post("/settings/database/cleanup", s.handleCleanupDatabase)
-
-			// Themes
-			pr.Get("/themes", s.handleGetThemes)
-			pr.Put("/themes", s.handleUpdateThemes)
-			pr.Post("/themes/fetch", s.handleFetchThemeURL)
 
 			// Notifications
 			pr.Get("/notifications/channels", s.handleListNotificationChannels)
@@ -590,4 +597,21 @@ func (s *Server) resolvePublicURL(r *http.Request) string {
 		scheme = "https"
 	}
 	return scheme + "://" + sanitizeRequestHost(r.Host)
+}
+
+func validateExternalHTTPURL(rawURL string) (*url.URL, error) {
+	return safenet.ValidateHTTPURL(rawURL, false)
+}
+
+func newSafeOutboundHTTPClient() *http.Client {
+	return safenet.NewHTTPClient(10*time.Second, 5)
+}
+
+func (s *Server) handlePublicSiteMeta(w http.ResponseWriter, r *http.Request) {
+	resp := model.PublicSiteMeta{}
+	if st, err := s.store.GetSystemSettings(); err == nil && st != nil {
+		resp.SiteTitle = st.SiteTitle
+		resp.SiteDescription = st.SiteDescription
+	}
+	writeJSON(w, http.StatusOK, resp)
 }

@@ -51,21 +51,6 @@ func TestIsDisallowedRemoteIP(t *testing.T) {
 	}
 }
 
-func TestLooksLikeThemePayload(t *testing.T) {
-	if !looksLikeThemePayload([]byte(`{"name":"demo","cssVars":{"light":{"primary":"oklch(0.6 0.1 40)"}}}`)) {
-		t.Fatal("expected valid registry JSON to pass")
-	}
-	if !looksLikeThemePayload([]byte(`:root { --primary: #111; --background: #fff; }`)) {
-		t.Fatal("expected valid CSS variables to pass")
-	}
-	if looksLikeThemePayload([]byte(`<html><body>secret internal page</body></html>`)) {
-		t.Fatal("expected arbitrary HTML page to be rejected")
-	}
-	if looksLikeThemePayload([]byte(`{"secret":"aws_access_key"}`)) {
-		t.Fatal("expected unrelated JSON to be rejected")
-	}
-}
-
 func TestSecurityHardeningEndToEnd(t *testing.T) {
 	tmpDir := t.TempDir()
 	store, err := db.Open(filepath.Join(tmpDir, "sec.db"))
@@ -192,11 +177,9 @@ func TestSecurityHardeningEndToEnd(t *testing.T) {
 		t.Fatalf("expected 401 when passing node token via query param, got %d", wsRR.Code)
 	}
 
-	// 6. Theme fetch blocks CGNAT / Alibaba metadata IP
-	fetchBody, _ := json.Marshal(map[string]string{"url": "http://100.100.100.200/latest/meta-data/"})
-	fetchRR := doReq(http.MethodPost, "/api/themes/fetch", pwRes.Token, fetchBody, nil)
-	if fetchRR.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for 100.100.100.200 SSRF fetch, got %d", fetchRR.Code)
+	// 6. External URL validation blocks CGNAT / Alibaba metadata IP
+	if _, err := validateExternalHTTPURL("http://100.100.100.200/latest/meta-data/"); err == nil {
+		t.Fatal("expected 100.100.100.200 SSRF URL to be blocked")
 	}
 
 	// 7. Notification URL validation blocks loopback/metadata by default, allows when opted in

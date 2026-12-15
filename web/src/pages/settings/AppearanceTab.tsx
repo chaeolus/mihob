@@ -1,9 +1,7 @@
 import { useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
 import { Check, Copy, ExternalLink, Palette, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { toast } from "sonner"
-import { ErrorState } from "@/components/common/CommonUI"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -17,13 +15,11 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Separator } from "@/components/ui/separator"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, queryKeys } from "@/lib/api"
 import { useTheme } from "@/lib/theme"
 import { exportThemeAsCSS, getThemePreviewColors } from "@/lib/theme-engine"
 import { BUILTIN_THEME_PRESETS, type ThemePreset } from "@/lib/theme-presets"
-import type { CustomTheme, ThemeConfig } from "@/lib/types"
+import type { CustomTheme } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { ThemeImportDialog } from "./ThemeImportDialog"
 
@@ -32,7 +28,6 @@ function ThemePresetCard({
   builtin,
   active,
   resolvedMode,
-  disabled,
   onSelect,
   onCopyCss,
   onEdit,
@@ -42,7 +37,6 @@ function ThemePresetCard({
   builtin: boolean
   active: boolean
   resolvedMode: "light" | "dark"
-  disabled: boolean
   onSelect: () => void
   onCopyCss?: () => void
   onEdit?: () => void
@@ -72,9 +66,8 @@ function ThemePresetCard({
     >
       <button
         type="button"
-        disabled={disabled}
         onClick={onSelect}
-        className="flex flex-1 flex-col gap-2.5 p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-t-lg disabled:pointer-events-none disabled:opacity-60"
+        className="flex flex-1 flex-col gap-2.5 rounded-t-lg p-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {/* Miniature Theme Preview */}
         <div
@@ -118,7 +111,7 @@ function ThemePresetCard({
               borderRadius: `calc(${preview.radius} * 0.75)`,
             }}
           >
-            <div className="space-y-1 flex-1">
+            <div className="flex-1 space-y-1">
               <div
                 className="h-1.5 w-3/4 rounded-full opacity-80"
                 style={{ backgroundColor: preview.foreground }}
@@ -226,78 +219,40 @@ function ThemePresetCard({
 
 export function AppearanceTab() {
   const { t } = useTranslation()
-  const qc = useQueryClient()
-  const { resolvedMode, activeThemeId, applyActiveTheme } = useTheme()
+  const {
+    resolvedMode,
+    activeThemeId,
+    customThemes,
+    setActiveTheme,
+    saveCustomTheme,
+    deleteCustomTheme,
+  } = useTheme()
 
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingTheme, setEditingTheme] = useState<CustomTheme | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<CustomTheme | null>(null)
 
-  const themesQuery = useQuery({
-    queryKey: queryKeys.themes,
-    queryFn: api.getThemes,
-  })
-
-  const customThemes = themesQuery.data?.custom_themes ?? []
-  const currentActiveId = themesQuery.data?.active_theme_id || activeThemeId
-
-  const saveMutation = useMutation({
-    mutationFn: (nextCfg: ThemeConfig) => api.updateThemes(nextCfg),
-    onSuccess: (saved) => {
-      qc.setQueryData(queryKeys.themes, saved)
-      const matchedCustom =
-        saved.custom_themes.find((item) => item.id === saved.active_theme_id) ?? null
-      applyActiveTheme(saved.active_theme_id, matchedCustom)
-      qc.invalidateQueries({ queryKey: queryKeys.publicTheme })
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
-
   const handleSelectTheme = (id: string) => {
-    if (id === currentActiveId) return
-    const nextCfg: ThemeConfig = {
-      active_theme_id: id,
-      custom_themes: customThemes,
-    }
-    saveMutation.mutate(nextCfg, {
-      onSuccess: () => toast.success(t("settings.appearance.toastSwitched")),
-    })
+    if (id === activeThemeId) return
+    setActiveTheme(id)
+    toast.success(t("settings.appearance.toastSwitched"))
   }
 
   const handleSaveCustomTheme = (item: CustomTheme, activateImmediately: boolean) => {
-    const exists = customThemes.some((ct) => ct.id === item.id)
-    const nextList = exists
-      ? customThemes.map((ct) => (ct.id === item.id ? item : ct))
-      : [...customThemes, item]
-    const nextActiveId = activateImmediately ? item.id : currentActiveId
-    saveMutation.mutate(
-      { active_theme_id: nextActiveId, custom_themes: nextList },
-      {
-        onSuccess: () => {
-          setDialogOpen(false)
-          setEditingTheme(null)
-          toast.success(
-            exists ? t("settings.appearance.toastUpdated") : t("settings.appearance.toastAdded")
-          )
-        },
-      }
+    const existed = customThemes.some((ct) => ct.id === item.id)
+    saveCustomTheme(item, activateImmediately)
+    setDialogOpen(false)
+    setEditingTheme(null)
+    toast.success(
+      existed ? t("settings.appearance.toastUpdated") : t("settings.appearance.toastAdded")
     )
   }
 
   const handleConfirmDelete = () => {
     if (!deleteTarget) return
-    const targetId = deleteTarget.id
-    const nextList = customThemes.filter((ct) => ct.id !== targetId)
-    const nextActiveId = currentActiveId === targetId ? "default" : currentActiveId
-    saveMutation.mutate(
-      { active_theme_id: nextActiveId, custom_themes: nextList },
-      {
-        onSuccess: () => {
-          setDeleteTarget(null)
-          toast.success(t("settings.appearance.toastDeleted"))
-        },
-      }
-    )
+    deleteCustomTheme(deleteTarget.id)
+    setDeleteTarget(null)
+    toast.success(t("settings.appearance.toastDeleted"))
   }
 
   const handleCopyCss = async (item: CustomTheme) => {
@@ -320,12 +275,11 @@ export function AppearanceTab() {
           <p className="text-sm text-muted-foreground">{t("settings.appearance.themeCardDesc")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {currentActiveId !== "default" && (
+          {activeThemeId !== "default" && (
             <Button
               type="button"
               variant="ghost"
               size="sm"
-              disabled={saveMutation.isPending}
               onClick={() => handleSelectTheme("default")}
             >
               <RotateCcw className="mr-1.5 size-3.5" />
@@ -359,91 +313,77 @@ export function AppearanceTab() {
       <Separator />
 
       <div className="space-y-5">
-        {themesQuery.isError ? (
-          <ErrorState message={themesQuery.error.message} onRetry={() => themesQuery.refetch()} />
-        ) : themesQuery.isLoading ? (
+        <div className="space-y-2.5">
+          <div className="text-xs font-medium text-muted-foreground">
+            {t("settings.appearance.builtinSection")}
+          </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {[1, 2, 3, 4, 5].map((n) => (
-              <Skeleton key={n} className="h-32 w-full rounded-lg" />
+            {BUILTIN_THEME_PRESETS.map((preset) => (
+              <ThemePresetCard
+                key={preset.id}
+                themeItem={preset}
+                builtin
+                active={activeThemeId === preset.id}
+                resolvedMode={resolvedMode}
+                onSelect={() => handleSelectTheme(preset.id)}
+              />
             ))}
           </div>
-        ) : (
-          <>
-            <div className="space-y-2.5">
-              <div className="text-xs font-medium text-muted-foreground">
-                {t("settings.appearance.builtinSection")}
-              </div>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {BUILTIN_THEME_PRESETS.map((preset) => (
-                  <ThemePresetCard
-                    key={preset.id}
-                    themeItem={preset}
-                    builtin
-                    active={currentActiveId === preset.id}
-                    resolvedMode={resolvedMode}
-                    disabled={saveMutation.isPending}
-                    onSelect={() => handleSelectTheme(preset.id)}
-                  />
-                ))}
-              </div>
+        </div>
+
+        <Separator />
+
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("settings.appearance.customSection", { count: customThemes.length })}
+            </span>
+          </div>
+
+          {customThemes.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 px-4 py-8 text-center">
+              <Palette className="mb-2 size-5 text-muted-foreground" />
+              <p className="text-sm font-medium text-foreground">
+                {t("settings.appearance.customEmptyTitle")}
+              </p>
+              <p className="mt-1 max-w-md text-xs text-muted-foreground">
+                {t("settings.appearance.customEmptyDesc")}
+              </p>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="mt-3"
+                onClick={() => {
+                  setEditingTheme(null)
+                  setDialogOpen(true)
+                }}
+              >
+                <Plus className="mr-1.5 size-3.5" />
+                {t("settings.appearance.addTheme")}
+              </Button>
             </div>
-
-            <Separator />
-
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
-                  {t("settings.appearance.customSection", { count: customThemes.length })}
-                </span>
-              </div>
-
-              {customThemes.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 px-4 py-8 text-center">
-                  <Palette className="mb-2 size-5 text-muted-foreground" />
-                  <p className="text-sm font-medium text-foreground">
-                    {t("settings.appearance.customEmptyTitle")}
-                  </p>
-                  <p className="mt-1 max-w-md text-xs text-muted-foreground">
-                    {t("settings.appearance.customEmptyDesc")}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="mt-3"
-                    onClick={() => {
-                      setEditingTheme(null)
-                      setDialogOpen(true)
-                    }}
-                  >
-                    <Plus className="mr-1.5 size-3.5" />
-                    {t("settings.appearance.addTheme")}
-                  </Button>
-                </div>
-              ) : (
-                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                  {customThemes.map((item) => (
-                    <ThemePresetCard
-                      key={item.id}
-                      themeItem={item}
-                      builtin={false}
-                      active={currentActiveId === item.id}
-                      resolvedMode={resolvedMode}
-                      disabled={saveMutation.isPending}
-                      onSelect={() => handleSelectTheme(item.id)}
-                      onCopyCss={() => void handleCopyCss(item)}
-                      onEdit={() => {
-                        setEditingTheme(item)
-                        setDialogOpen(true)
-                      }}
-                      onDelete={() => setDeleteTarget(item)}
-                    />
-                  ))}
-                </div>
-              )}
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {customThemes.map((item) => (
+                <ThemePresetCard
+                  key={item.id}
+                  themeItem={item}
+                  builtin={false}
+                  active={activeThemeId === item.id}
+                  resolvedMode={resolvedMode}
+                  onSelect={() => handleSelectTheme(item.id)}
+                  onCopyCss={() => void handleCopyCss(item)}
+                  onEdit={() => {
+                    setEditingTheme(item)
+                    setDialogOpen(true)
+                  }}
+                  onDelete={() => setDeleteTarget(item)}
+                />
+              ))}
             </div>
-          </>
-        )}
+          )}
+        </div>
       </div>
 
       <ThemeImportDialog
@@ -453,7 +393,6 @@ export function AppearanceTab() {
           if (!open) setEditingTheme(null)
         }}
         editingTheme={editingTheme}
-        saving={saveMutation.isPending}
         onSubmit={handleSaveCustomTheme}
       />
 
@@ -466,14 +405,8 @@ export function AppearanceTab() {
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={saveMutation.isPending}>
-              {t("common.cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={saveMutation.isPending}
-              onClick={handleConfirmDelete}
-            >
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={handleConfirmDelete}>
               {t("common.delete")}
             </AlertDialogAction>
           </AlertDialogFooter>

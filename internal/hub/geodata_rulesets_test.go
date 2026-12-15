@@ -11,34 +11,6 @@ import (
 	"github.com/mihob/mihob/internal/model"
 )
 
-func TestApplyGitHubProxyToYAML(t *testing.T) {
-	in := `geodata-mode: true
-geox-url:
-  geosite: "https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"
-  geoip: "https://ghfast.top/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geoip.dat"
-rule-providers:
-  openai:
-    type: http
-    format: mrs
-    url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/openai.mrs"
-  local:
-    url: "https://hub.example.com/api/public/rules/my.mrs"
-`
-	out := ApplyGitHubProxyToYAML(in, "https://ghfast.top")
-	if !strings.Contains(out, `"https://ghfast.top/https://github.com/MetaCubeX/meta-rules-dat/releases/download/latest/geosite.dat"`) {
-		t.Fatalf("expected geosite URL proxied:\n%s", out)
-	}
-	if strings.Contains(out, "https://ghfast.top/https://ghfast.top/") {
-		t.Fatalf("should not double-prefix already proxied URL:\n%s", out)
-	}
-	if !strings.Contains(out, `"https://ghfast.top/https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo/geosite/openai.mrs"`) {
-		t.Fatalf("expected raw.githubusercontent.com URL proxied:\n%s", out)
-	}
-	if !strings.Contains(out, `"https://hub.example.com/api/public/rules/my.mrs"`) {
-		t.Fatalf("non-github URL should stay unchanged:\n%s", out)
-	}
-}
-
 func appendProtoBytes(dst []byte, fieldNum uint64, payload []byte) []byte {
 	dst = binary.AppendUvarint(dst, (fieldNum<<3)|2)
 	dst = binary.AppendUvarint(dst, uint64(len(payload)))
@@ -128,13 +100,12 @@ func TestRuleSetStoreAndSettingsPersistence(t *testing.T) {
 	if !strings.Contains(st.GeoXURLs.GeoSite, "MetaCubeX") {
 		t.Fatalf("expected default MetaCubeX geosite URL, got %+v", st.GeoXURLs)
 	}
-	st.GitHubProxy = "https://ghfast.top/"
 	st.GeoXURLs.GeoSite = "https://example.com/custom-geosite.dat"
 	if err := store.SaveSystemSettings(st); err != nil {
 		t.Fatalf("save settings: %v", err)
 	}
 	reloaded, err := store.GetSystemSettings()
-	if err != nil || reloaded.GitHubProxy != "https://ghfast.top/" || reloaded.GeoXURLs.GeoSite != "https://example.com/custom-geosite.dat" {
+	if err != nil || reloaded.GeoXURLs.GeoSite != "https://example.com/custom-geosite.dat" {
 		t.Fatalf("unexpected reloaded settings: %+v (err=%v)", reloaded, err)
 	}
 

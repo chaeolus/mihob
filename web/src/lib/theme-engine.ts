@@ -1,9 +1,12 @@
-import type { CustomTheme } from "./types"
+import type { CustomTheme, ThemeConfig } from "./types"
 
+export const THEME_CONFIG_STORAGE_KEY = "mihob_theme_config_v1"
 export const THEME_CSS_CACHE_KEY = "mihob_theme_css_cache_v3"
 export const THEME_FONT_URL_CACHE_KEY = "mihob_theme_font_url_cache"
 const STYLE_EL_ID = "mihob-custom-theme"
 const FONT_LINK_ID = "mihob-theme-fonts"
+const MAX_CUSTOM_THEMES = 50
+const THEME_ID_RE = /^[a-zA-Z0-9._-]{1,64}$/
 
 export const ALLOWED_THEME_VAR_KEYS = new Set<string>([
   "background",
@@ -168,6 +171,90 @@ export function sanitizeVarRecord(input: Record<string, unknown>): Record<string
     out[key] = val
   }
   return out
+}
+
+export function sanitizeCustomTheme(raw: unknown): CustomTheme | null {
+  if (!raw || typeof raw !== "object") return null
+  const item = raw as Record<string, unknown>
+  const id = typeof item.id === "string" ? item.id.trim() : ""
+  const name = typeof item.name === "string" ? item.name.trim().slice(0, 80) : ""
+  if (!THEME_ID_RE.test(id) || !name) return null
+
+  const light =
+    item.light && typeof item.light === "object"
+      ? sanitizeVarRecord(item.light as Record<string, unknown>)
+      : {}
+  const dark =
+    item.dark && typeof item.dark === "object"
+      ? sanitizeVarRecord(item.dark as Record<string, unknown>)
+      : {}
+  const shared =
+    item.theme && typeof item.theme === "object"
+      ? sanitizeVarRecord(item.theme as Record<string, unknown>)
+      : {}
+  if (Object.keys(light).length === 0 && Object.keys(dark).length === 0) {
+    return null
+  }
+
+  return {
+    id,
+    name,
+    theme: Object.keys(shared).length > 0 ? shared : undefined,
+    light,
+    dark,
+    created_at: typeof item.created_at === "string" ? item.created_at : undefined,
+    updated_at: typeof item.updated_at === "string" ? item.updated_at : undefined,
+  }
+}
+
+export function readLocalThemeConfig(): ThemeConfig {
+  try {
+    const raw = localStorage.getItem(THEME_CONFIG_STORAGE_KEY)
+    if (!raw) {
+      return { active_theme_id: "default", custom_themes: [] }
+    }
+    const parsed = JSON.parse(raw) as { active_theme_id?: unknown; custom_themes?: unknown }
+    const activeId =
+      typeof parsed.active_theme_id === "string" && THEME_ID_RE.test(parsed.active_theme_id.trim())
+        ? parsed.active_theme_id.trim()
+        : "default"
+    const seen = new Set<string>()
+    const customThemes: CustomTheme[] = []
+    if (Array.isArray(parsed.custom_themes)) {
+      for (const entry of parsed.custom_themes) {
+        if (customThemes.length >= MAX_CUSTOM_THEMES) break
+        const clean = sanitizeCustomTheme(entry)
+        if (!clean || seen.has(clean.id)) continue
+        seen.add(clean.id)
+        customThemes.push(clean)
+      }
+    }
+    return { active_theme_id: activeId, custom_themes: customThemes }
+  } catch {
+    return { active_theme_id: "default", custom_themes: [] }
+  }
+}
+
+export function writeLocalThemeConfig(cfg: ThemeConfig): ThemeConfig {
+  const seen = new Set<string>()
+  const cleanThemes: CustomTheme[] = []
+  for (const entry of cfg.custom_themes) {
+    if (cleanThemes.length >= MAX_CUSTOM_THEMES) break
+    const clean = sanitizeCustomTheme(entry)
+    if (!clean || seen.has(clean.id)) continue
+    seen.add(clean.id)
+    cleanThemes.push(clean)
+  }
+  const activeId = THEME_ID_RE.test(cfg.active_theme_id.trim())
+    ? cfg.active_theme_id.trim()
+    : "default"
+  const next: ThemeConfig = { active_theme_id: activeId, custom_themes: cleanThemes }
+  try {
+    localStorage.setItem(THEME_CONFIG_STORAGE_KEY, JSON.stringify(next))
+  } catch {
+    // ignore storage quota errors
+  }
+  return next
 }
 
 export function prettifyThemeName(raw: string): string {

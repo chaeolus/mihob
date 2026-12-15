@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -25,18 +26,34 @@ import (
 	"github.com/mihob/mihob/internal/protocol"
 )
 
+var semverExtractRe = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)`)
+
+func probeBinaryVersion(binPath string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binPath, "-v").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	m := semverExtractRe.FindString(string(out))
+	if m == "" {
+		return ""
+	}
+	if !strings.HasPrefix(m, "v") {
+		m = "v" + m
+	}
+	return m
+}
+
 type MihomoSupervisor struct {
-	defaultBinPath string
-	managedBinPath string
-	binPath        string
-	dataDir        string
-	socketPath     string
-	ctrlAddr       string
-	secret         string
+	binPath    string
+	dataDir    string
+	socketPath string
+	ctrlAddr   string
+	secret     string
 
 	mu              sync.RWMutex
-	upgradeMu       sync.Mutex
-	opMu            sync.Mutex // serializes ApplyConfig and the swap/restart phase of UpgradeMihomo
+	opMu            sync.Mutex // serializes ApplyConfig operations
 	versionFetching atomic.Bool
 	cmd             *exec.Cmd
 	running         bool
@@ -58,25 +75,16 @@ func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
 	sockPath := filepath.Join(dataDir, "mihomo.sock")
 	ctrlAddr := "127.0.0.1:19090"
 	secret := crypto.RandomHex(16)
-
-	managedName := "mihomo"
-	if runtime.GOOS == "windows" {
-		managedName = "mihomo.exe"
-	}
-	managedPath := filepath.Join(dataDir, "bin", managedName)
-	activeBin := resolveInitialMihomoBin(binPath, managedPath)
-	initialVer := probeBinaryVersion(activeBin)
+	initialVer := probeBinaryVersion(binPath)
 
 	s := &MihomoSupervisor{
-		defaultBinPath: binPath,
-		managedBinPath: managedPath,
-		binPath:        activeBin,
-		version:        initialVer,
-		dataDir:        dataDir,
-		socketPath:     sockPath,
-		ctrlAddr:       ctrlAddr,
-		secret:         secret,
-		restartCh:      make(chan struct{}, 1),
+		binPath:    binPath,
+		version:    initialVer,
+		dataDir:    dataDir,
+		socketPath: sockPath,
+		ctrlAddr:   ctrlAddr,
+		secret:     secret,
+		restartCh:  make(chan struct{}, 1),
 	}
 
 	if runtime.GOOS != "windows" {
@@ -213,12 +221,6 @@ func (s *MihomoSupervisor) currentBinPath() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.binPath
-}
-
-func (s *MihomoSupervisor) setBinPath(path string) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.binPath = path
 }
 
 func (s *MihomoSupervisor) pollVersionUntilReady(ctx context.Context) {

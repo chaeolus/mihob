@@ -143,9 +143,6 @@ export interface Node {
   mihomo_running: boolean
   os?: string
   arch?: string
-  upgrade_status?: "" | "upgrading" | "success" | "error"
-  upgrade_error?: string
-  upgrade_target?: string
   cpu_percent: number
   mem_used: number
   mem_total: number
@@ -730,11 +727,61 @@ export interface InstallCommands {
   hub_url: string
   token: string
   agent_image?: string
+  watchtower_image?: string
   docker_compose: string
   docker_run: string
   binary_install: string
   binary_update?: string
+  binary_update_mihomo?: string
   binary_uninstall?: string
+}
+
+export interface CloudflareAccount {
+  id: string
+  name: string
+}
+
+export interface CloudflareZone {
+  id: string
+  name: string
+  account_id: string
+}
+
+export interface CloudflareTunnelSummary {
+  id: string
+  name: string
+  status: string
+  account_id: string
+  remote_config: boolean
+}
+
+export interface CloudflareInspectResponse {
+  accounts: CloudflareAccount[]
+  zones: CloudflareZone[]
+  tunnels: CloudflareTunnelSummary[]
+}
+
+export interface CloudflareTunnelRouteInput {
+  hostname: string
+  zone_id: string
+  service: string
+  no_tls_verify?: boolean
+  overwrite_dns?: boolean
+}
+
+export interface CloudflareDNSResult {
+  hostname: string
+  status: "created" | "updated" | "unchanged" | "conflict" | "error" | "skipped"
+  message?: string
+}
+
+export interface CloudflareProvisionResponse {
+  tunnel_id: string
+  tunnel_name: string
+  tunnel_token: string
+  saved_token: boolean
+  routes_applied: number
+  dns_results: CloudflareDNSResult[]
 }
 
 export interface GeoXURLs {
@@ -752,12 +799,16 @@ export interface SystemSettings {
   effective_timezone?: string
   acme_email: string
   agent_image: string
+  watchtower_image?: string
   sub_path: string
+  cf_api_token?: string
+  cf_api_token_masked?: string
+  has_cf_api_token?: boolean
+  clear_cf_api_token?: boolean
   github_token?: string
   github_token_masked?: string
   has_github_token?: boolean
   clear_github_token?: boolean
-  github_proxy?: string
   geox_url?: GeoXURLs
   node_expire_delete_days?: number
   domain_stats_enabled?: boolean
@@ -854,12 +905,6 @@ export interface MihomoReleaseInfo {
   cached: boolean
 }
 
-export interface BatchUpgradeResult {
-  version: string
-  started: number[]
-  skipped: { node_id: number; reason: string }[]
-}
-
 export interface CustomTheme {
   id: string
   name: string
@@ -876,9 +921,7 @@ export interface ThemeConfig {
   custom_themes: CustomTheme[]
 }
 
-export interface PublicThemeResponse {
-  active_theme_id: string
-  active_custom_theme?: CustomTheme | null
+export interface PublicSiteMeta {
   site_title?: string
   site_description?: string
 }

@@ -655,6 +655,9 @@ func (s *Store) seedDefaults() error {
 	if _, err := s.GetSetting("agent_image"); errors.Is(err, sql.ErrNoRows) {
 		_ = s.SetSetting("agent_image", "ghcr.io/tom2almighty/mihob-agent:latest")
 	}
+	if _, err := s.GetSetting("watchtower_image"); errors.Is(err, sql.ErrNoRows) {
+		_ = s.SetSetting("watchtower_image", "nickfedor/watchtower:latest")
+	}
 	if _, err := s.GetSetting("sub_path"); errors.Is(err, sql.ErrNoRows) {
 		_ = s.SetSetting("sub_path", "sub")
 	}
@@ -767,6 +770,14 @@ func (s *Store) UpdateAdminPassword(id int64, newPassword string) error {
 	return err
 }
 
+func (s *Store) UpdateAdminUsername(id int64, newUsername string) error {
+	_, err := s.db.Exec(
+		`UPDATE admins SET username = ?, updated_at = ? WHERE id = ?`,
+		newUsername, time.Now().UTC(), id,
+	)
+	return err
+}
+
 func (s *Store) GetSetting(key string) (string, error) {
 	var val string
 	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
@@ -834,6 +845,7 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 
 	out := model.SystemSettings{
 		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
+		WatchtowerImage:          "nickfedor/watchtower:latest",
 		SubPath:                  "sub",
 		GeoXURLs:                 model.DefaultGeoXURLs(),
 		NodeExpireDeleteDays:     0,
@@ -860,14 +872,17 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	if v, ok := kv["agent_image"]; ok && v != "" {
 		out.AgentImage = v
 	}
+	if v, ok := kv["watchtower_image"]; ok && v != "" {
+		out.WatchtowerImage = v
+	}
 	if v, ok := kv["sub_path"]; ok && v != "" {
 		out.SubPath = v
 	}
+	if v, ok := kv["cf_api_token"]; ok {
+		out.CFAPIToken = v
+	}
 	if v, ok := kv["github_token"]; ok {
 		out.GitHubToken = v
-	}
-	if v, ok := kv["github_proxy"]; ok {
-		out.GitHubProxy = v
 	}
 	if raw, ok := kv["geox_urls"]; ok && raw != "" {
 		var parsed model.GeoXURLs
@@ -949,14 +964,17 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 		{"timezone", strings.TrimSpace(st.Timezone)},
 		{"acme_email", st.ACMEEmail},
 		{"sub_path", subPath},
+		{"cf_api_token", st.CFAPIToken},
 		{"github_token", st.GitHubToken},
-		{"github_proxy", st.GitHubProxy},
 		{"node_expire_delete_days", strconv.Itoa(deleteDays)},
 		{"domain_stats_enabled", strconv.Itoa(boolToInt(st.DomainStatsEnabled))},
 		{"domain_stats_retention_days", strconv.Itoa(retDays)},
 	}
 	if st.AgentImage != "" {
 		pairs = append(pairs, [2]string{"agent_image", st.AgentImage})
+	}
+	if st.WatchtowerImage != "" {
+		pairs = append(pairs, [2]string{"watchtower_image", st.WatchtowerImage})
 	}
 	if raw, err := json.Marshal(geo); err == nil {
 		pairs = append(pairs, [2]string{"geox_urls", string(raw)})
@@ -984,56 +1002,6 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 	}
 	s.invalidateSettingsCache()
 	return nil
-}
-
-func (s *Store) GetThemeConfig() (*model.ThemeConfig, error) {
-	out := &model.ThemeConfig{
-		ActiveThemeID: "default",
-		CustomThemes:  []model.CustomTheme{},
-	}
-	raw, err := s.GetSetting("theme_config")
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return out, nil
-		}
-		return nil, err
-	}
-	if raw == "" {
-		return out, nil
-	}
-	if err := json.Unmarshal([]byte(raw), out); err != nil {
-		return &model.ThemeConfig{
-			ActiveThemeID: "default",
-			CustomThemes:  []model.CustomTheme{},
-		}, nil
-	}
-	if out.ActiveThemeID == "" {
-		out.ActiveThemeID = "default"
-	}
-	if out.CustomThemes == nil {
-		out.CustomThemes = []model.CustomTheme{}
-	}
-	return out, nil
-}
-
-func (s *Store) SaveThemeConfig(cfg *model.ThemeConfig) error {
-	if cfg == nil {
-		cfg = &model.ThemeConfig{
-			ActiveThemeID: "default",
-			CustomThemes:  []model.CustomTheme{},
-		}
-	}
-	if cfg.ActiveThemeID == "" {
-		cfg.ActiveThemeID = "default"
-	}
-	if cfg.CustomThemes == nil {
-		cfg.CustomThemes = []model.CustomTheme{}
-	}
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		return err
-	}
-	return s.SetSetting("theme_config", string(b))
 }
 
 func (s *Store) GetOrCreateRelayUser() (*model.User, error) {

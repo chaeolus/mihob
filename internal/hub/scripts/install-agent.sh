@@ -15,6 +15,8 @@ CF_TUNNEL_HA_CONNECTIONS="${CF_TUNNEL_HA_CONNECTIONS:-}"
 CF_TUNNEL_LOGLEVEL="${CF_TUNNEL_LOGLEVEL:-}"
 UNINSTALL=0
 UPDATE=0
+UPDATE_MIHOMO=0
+WITH_MIHOMO=0
 
 reject_newlines() {
   local name="$1"
@@ -68,12 +70,15 @@ while [[ $# -gt 0 ]]; do
     --token) NODE_TOKEN="$2"; shift 2 ;;
     --dir) INSTALL_DIR="$2"; shift 2 ;;
     --version) MIHOB_VERSION="$2"; shift 2 ;;
+    --mihomo-version) MIHOMO_VERSION="$2"; shift 2 ;;
     --cf-token) CF_TUNNEL_TOKEN="$2"; shift 2 ;;
     --cf-protocol) CF_TUNNEL_PROTOCOL="$2"; shift 2 ;;
     --cf-edge-ip) CF_TUNNEL_EDGE_IP="$2"; shift 2 ;;
     --cf-ha-connections) CF_TUNNEL_HA_CONNECTIONS="$2"; shift 2 ;;
     --cf-loglevel) CF_TUNNEL_LOGLEVEL="$2"; shift 2 ;;
     --update|update) UPDATE=1; shift ;;
+    --update-mihomo|update-mihomo) UPDATE_MIHOMO=1; shift ;;
+    --with-mihomo) WITH_MIHOMO=1; shift ;;
     --uninstall|uninstall) UNINSTALL=1; shift ;;
     *) shift ;;
   esac
@@ -222,41 +227,97 @@ download_agent_bin() {
 }
 
 install_mihomo_bin() {
+  local validate_existing="${1:-0}"
+  local rel_json=""
   if [[ "$MIHOMO_VERSION" == "latest" ]]; then
-    MIHOMO_VERSION="$(curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt" 2>/dev/null | tr -d '[:space:]' || true)"
-    if [[ -z "$MIHOMO_VERSION" ]]; then
-      MIHOMO_VERSION="$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" 2>/dev/null | grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
+    rel_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" 2>/dev/null || true)"
+    if [[ -n "$rel_json" ]]; then
+      MIHOMO_VERSION="$(printf '%s' "$rel_json" | grep -Eo '"tag_name"[[:space:]]*:[[:space:]]*"v[^"]+"' | head -n 1 | sed -E 's/.*"([^"]+)"/\1/' || true)"
     fi
     if [[ -z "$MIHOMO_VERSION" ]]; then
-      echo "[mihob] Failed to resolve latest mihomo version from GitHub. Set MIHOMO_VERSION manually." >&2
+      MIHOMO_VERSION="$(curl -fsSL "https://github.com/MetaCubeX/mihomo/releases/latest/download/version.txt" 2>/dev/null | tr -d '[:space:]' || true)"
+    fi
+    if [[ -z "$MIHOMO_VERSION" ]]; then
+      echo "[mihob] Failed to resolve latest mihomo version from GitHub. Set --mihomo-version manually." >&2
       exit 1
     fi
+  else
+    rel_json="$(curl -fsSL -H "Accept: application/vnd.github+json" "https://api.github.com/repos/MetaCubeX/mihomo/releases/tags/${MIHOMO_VERSION}" 2>/dev/null || true)"
   fi
+
+  local asset_name="mihomo-linux-${GO_ARCH}-${MIHOMO_VERSION}.gz"
   echo "[mihob] Installing mihomo ${MIHOMO_VERSION} (${GO_ARCH})..."
   local tmp_dir
   tmp_dir="$(mktemp -d)"
   trap 'rm -rf "$tmp_dir"' RETURN
   local gz_path="${tmp_dir}/mihomo.gz"
   local bin_path="${tmp_dir}/mihomo"
-  curl -fL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${GO_ARCH}-${MIHOMO_VERSION}.gz" -o "$gz_path"
+  curl -fL "https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/${asset_name}" -o "$gz_path"
+
+  # Verify archive SHA-256 against GitHub release API digest when available
+  if [[ -n "$rel_json" ]] && command -v jq >/dev/null 2>&1; then
+    local expected_digest expected_sha
+    expected_digest="$(printf '%s' "$rel_json" | jq -r --arg name "$asset_name" '.assets[]? | select(.name == $name) | .digest // empty' 2>/dev/null | head -n 1 || true)"
+    if [[ "$expected_digest" == sha256:* ]]; then
+      expected_sha="${expected_digest#sha256:}"
+      verify_sha256_file "$gz_path" "$expected_sha"
+    fi
+  fi
+
   gunzip -c "$gz_path" >"$bin_path"
+  chmod 0755 "$bin_path"
+
+  if ! "$bin_path" -v >/dev/null 2>&1; then
+    echo "[mihob] Error: downloaded mihomo binary failed execution check (-v)" >&2
+    return 1
+  fi
+
+  local cfg_path="${INSTALL_DIR}/data/config.yaml"
+  if [[ "$validate_existing" -eq 1 && -f "$cfg_path" ]]; then
+    echo "[mihob] Validating existing config.yaml against mihomo ${MIHOMO_VERSION}..."
+    if ! "$bin_path" -t -d "${INSTALL_DIR}/data" -f "$cfg_path"; then
+      echo "[mihob] Error: pre-flight config validation failed; keeping existing mihomo binary" >&2
+      return 1
+    fi
+  fi
+
+  if [[ -x /usr/local/bin/mihomo ]]; then
+    cp -f /usr/local/bin/mihomo /usr/local/bin/mihomo.bak
+  fi
   install -m 0755 "$bin_path" /usr/local/bin/mihomo.new
   mv -f /usr/local/bin/mihomo.new /usr/local/bin/mihomo
 }
 
-if [[ "$UPDATE" -eq 1 ]]; then
-  echo "[mihob] Updating mihob-agent..."
-  download_agent_bin
-  if [[ -x /usr/local/bin/cloudflared ]]; then
-    download_cloudflared_bin || echo "[mihob] Warning: failed to update cloudflared, keeping existing binary"
+if [[ "$UPDATE" -eq 1 || "$UPDATE_MIHOMO" -eq 1 ]]; then
+  if [[ "$UPDATE" -eq 1 ]]; then
+    echo "[mihob] Updating mihob-agent..."
+    download_agent_bin
+    if [[ -x /usr/local/bin/cloudflared ]]; then
+      download_cloudflared_bin || echo "[mihob] Warning: failed to update cloudflared, keeping existing binary"
+    fi
   fi
+
+  if [[ "$UPDATE_MIHOMO" -eq 1 || "$WITH_MIHOMO" -eq 1 ]]; then
+    install_mihomo_bin 1
+  fi
+
   systemctl restart mihob-agent
-  echo "[mihob] Updated successfully: $(/usr/local/bin/mihob-agent --version 2>/dev/null || true)"
+  sleep 2
+  if ! systemctl is-active --quiet mihob-agent; then
+    if [[ -x /usr/local/bin/mihomo.bak && ( "$UPDATE_MIHOMO" -eq 1 || "$WITH_MIHOMO" -eq 1 ) ]]; then
+      echo "[mihob] Error: mihob-agent failed to start after mihomo upgrade; rolling back..." >&2
+      mv -f /usr/local/bin/mihomo.bak /usr/local/bin/mihomo
+      systemctl restart mihob-agent || true
+    fi
+    exit 1
+  fi
+  rm -f /usr/local/bin/mihomo.bak
+  echo "[mihob] Updated successfully: agent=$(/usr/local/bin/mihob-agent --version 2>/dev/null || true) mihomo=$(/usr/local/bin/mihomo -v 2>/dev/null | head -n 1 || true)"
   exit 0
 fi
 
 if [[ -z "$HUB_URL" || -z "$NODE_TOKEN" ]]; then
-  echo "Usage: install-agent.sh --hub <HUB_URL> --token <NODE_TOKEN> [--cf-token <CF_TOKEN>] | --update | --uninstall"
+  echo "Usage: install-agent.sh --hub <HUB_URL> --token <NODE_TOKEN> [--cf-token <CF_TOKEN>] | --update [--with-mihomo] | --update-mihomo [--mihomo-version <ver>] | --uninstall"
   exit 1
 fi
 

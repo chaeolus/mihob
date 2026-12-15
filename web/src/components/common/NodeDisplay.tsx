@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import { ArrowUpCircle, Loader2, RefreshCw } from "lucide-react"
+import { ArrowUpCircle, RefreshCw } from "lucide-react"
 import { TrafficProgress } from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -26,12 +26,7 @@ export function isVersionOlder(current?: string, latest?: string): boolean {
 }
 
 export function canUpgradeNode(n: Node): boolean {
-  return (
-    n.online &&
-    n.upgrade_status !== "upgrading" &&
-    (!n.os || n.os === "linux") &&
-    (n.arch === "amd64" || n.arch === "arm64")
-  )
+  return Boolean(n.mihomo_version)
 }
 
 export function isNodeExpired(n: Pick<Node, "expire_at">): boolean {
@@ -216,28 +211,7 @@ export function NodeStatusCell({
           </TooltipContent>
         </Tooltip>
 
-        {node.upgrade_status === "upgrading" ? (
-          <Badge variant="secondary" className="gap-1 px-1.5 py-0 text-[10px] font-normal">
-            <Loader2 className="size-2.5 animate-spin" />
-            {t("nodes.mihomo.upgradingBadge")}
-          </Badge>
-        ) : node.upgrade_status === "error" ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <Badge
-                  variant="destructive"
-                  className="cursor-help px-1.5 py-0 text-[10px] font-normal"
-                >
-                  {t("nodes.mihomo.upgradeFailedBadge")}
-                </Badge>
-              }
-            />
-            <TooltipContent className="max-w-xs wrap-break-word">
-              {node.upgrade_error || t("nodes.mihomo.upgradeFailedFallback")}
-            </TooltipContent>
-          </Tooltip>
-        ) : showUpdateBtn ? (
+        {showUpdateBtn && (
           <button
             type="button"
             onClick={() => onUpgrade?.(node)}
@@ -246,7 +220,7 @@ export function NodeStatusCell({
             <ArrowUpCircle className="size-2.5" />
             {t("nodes.mihomo.updateAvailable")}
           </button>
-        ) : null}
+        )}
       </div>
     </div>
   )

@@ -44,7 +44,7 @@ type EndpointResolver struct {
 func NewEndpointResolver() *EndpointResolver {
 	return &EndpointResolver{
 		cache:  make(map[string]cachedEndpointList),
-		client: newSafeThemeHTTPClient(),
+		client: newSafeOutboundHTTPClient(),
 	}
 }
 
@@ -218,7 +218,7 @@ func resolveFallbackPort(apiPort, clientPort, inboundPort int) int {
 }
 
 func (r *EndpointResolver) fetchRaw(ctx context.Context, rawURL string, allowCache bool) (string, error) {
-	u, err := validateThemeFetchURL(rawURL)
+	u, err := validateExternalHTTPURL(rawURL)
 	if err != nil {
 		return "", err
 	}

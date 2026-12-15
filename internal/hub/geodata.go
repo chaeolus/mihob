@@ -61,7 +61,7 @@ type GeoDataManager struct {
 }
 
 func NewGeoDataManager(store *db.Store, dataDir string) *GeoDataManager {
-	safeClient := newSafeThemeHTTPClient()
+	safeClient := newSafeOutboundHTTPClient()
 	safeClient.Timeout = 120 * time.Second
 	return &GeoDataManager{
 		store:   store,
@@ -237,11 +237,10 @@ func (m *GeoDataManager) Download(ctx context.Context, kinds []string) ([]model.
 
 	st, _ := m.store.GetSystemSettings()
 	geo := model.DefaultGeoXURLs()
-	var ghToken, ghProxy string
+	var ghToken string
 	if st != nil {
 		geo = st.GeoXURLs
 		ghToken = strings.TrimSpace(st.GitHubToken)
-		ghProxy = normalizeGitHubProxy(st.GitHubProxy)
 	}
 
 	targets := kinds
@@ -259,8 +258,7 @@ func (m *GeoDataManager) Download(ctx context.Context, kinds []string) ([]model.
 		if rawURL == "" {
 			continue
 		}
-		fetchURL := applyGitHubProxyToURL(rawURL, ghProxy)
-		if err := m.downloadFile(ctx, kind, fetchURL, p, ghToken, ghProxy == ""); err != nil {
+		if err := m.downloadFile(ctx, kind, rawURL, p, ghToken, true); err != nil {
 			errs[kind] = err.Error()
 			continue
 		}
@@ -283,7 +281,7 @@ func (m *GeoDataManager) Download(ctx context.Context, kinds []string) ([]model.
 }
 
 func (m *GeoDataManager) downloadFile(ctx context.Context, kind, targetURL, dstPath, ghToken string, directOnly bool) error {
-	parsed, err := validateThemeFetchURL(targetURL)
+	parsed, err := validateExternalHTTPURL(targetURL)
 	if err != nil {
 		return err
 	}

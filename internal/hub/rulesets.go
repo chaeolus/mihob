@@ -145,21 +145,19 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 	}
 
 	st, _ := m.store.GetSystemSettings()
-	var ghToken, ghProxy string
+	var ghToken string
 	if st != nil {
 		ghToken = strings.TrimSpace(st.GitHubToken)
-		ghProxy = normalizeGitHubProxy(st.GitHubProxy)
 	}
-	fetchURL := applyGitHubProxyToURL(downloadURL, ghProxy)
 
-	dlClient := newSafeThemeHTTPClient()
+	dlClient := newSafeOutboundHTTPClient()
 	dlClient.Timeout = 120 * time.Second
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("User-Agent", "mihob-hub")
-	if ghProxy == "" && ghToken != "" {
+	if ghToken != "" {
 		req.Header.Set("Authorization", "Bearer "+ghToken)
 	}
 

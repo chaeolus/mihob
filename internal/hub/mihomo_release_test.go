@@ -1,33 +1,18 @@
 package hub
 
 import (
-	"bytes"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/mihob/mihob/internal/db"
-	"github.com/mihob/mihob/internal/model"
 )
-
-func makeGzipBytes(t *testing.T, raw []byte) []byte {
-	t.Helper()
-	var buf bytes.Buffer
-	gw := gzip.NewWriter(&buf)
-	if _, err := gw.Write(raw); err != nil {
-		t.Fatalf("gzip write: %v", err)
-	}
-	if err := gw.Close(); err != nil {
-		t.Fatalf("gzip close: %v", err)
-	}
-	return buf.Bytes()
-}
 
 func TestMihomoReleaseManagerAndGitHubToken(t *testing.T) {
 	tmpDir := t.TempDir()
@@ -48,17 +33,11 @@ func TestMihomoReleaseManagerAndGitHubToken(t *testing.T) {
 		t.Fatalf("expected github_token persisted, got %q", loaded.GitHubToken)
 	}
 
-	fakeBinary := []byte("#!/bin/sh\necho 'Mihomo Meta v1.20.0'\n")
-	expectedSum := sha256.Sum256(fakeBinary)
-	expectedHex := hex.EncodeToString(expectedSum[:])
-	gzBytes := makeGzipBytes(t, fakeBinary)
-
 	var seenAuthHeader string
-	var dlCount int
 	var ghSrv *httptest.Server
 	ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/releases/latest", "/releases/tags/v1.20.0":
+		case "/releases/latest":
 			seenAuthHeader = r.Header.Get("Authorization")
 			_ = json.NewEncoder(w).Encode(githubRelease{
 				TagName:     "v1.20.0",
@@ -75,10 +54,6 @@ func TestMihomoReleaseManagerAndGitHubToken(t *testing.T) {
 					},
 				},
 			})
-		case "/download/mihomo-linux-amd64-v1.20.0.gz":
-			dlCount++
-			w.Header().Set("Content-Type", "application/gzip")
-			_, _ = w.Write(gzBytes)
 		default:
 			http.NotFound(w, r)
 		}
@@ -100,67 +75,23 @@ func TestMihomoReleaseManagerAndGitHubToken(t *testing.T) {
 		t.Fatalf("expected Bearer github token header, got %q", seenAuthHeader)
 	}
 
-	// First download caches binary + SHA-256
-	cached, err := mgr.EnsureBinaryCached(context.Background(), "v1.20.0", "amd64")
-	if err != nil {
-		t.Fatalf("EnsureBinaryCached failed: %v", err)
-	}
-	if cached.SHA256 != expectedHex {
-		t.Fatalf("expected sha256 %s, got %s", expectedHex, cached.SHA256)
-	}
-	// Second call hits disk cache without re-downloading
-	cached2, err := mgr.EnsureBinaryCached(context.Background(), "v1.20.0", "amd64")
-	if err != nil || cached2.SHA256 != expectedHex {
-		t.Fatalf("second EnsureBinaryCached failed: %v", err)
-	}
-	if dlCount != 1 {
-		t.Fatalf("expected exactly 1 upstream download due to cache, got %d", dlCount)
+	// Subsequent call returns cached metadata
+	cachedInfo, err := mgr.GetLatestRelease(context.Background(), false)
+	if err != nil || !cachedInfo.Cached || cachedInfo.Version != "v1.20.0" {
+		t.Fatalf("expected cached release info, got %+v (err=%v)", cachedInfo, err)
 	}
 
-	// Reject invalid version & unsupported arch
-	if _, err := mgr.EnsureBinaryCached(context.Background(), "../../etc/passwd", "amd64"); err == nil {
-		t.Fatalf("expected error for invalid version")
+	// Verify verifyFileSHA256Digest checks sha256: digest strictly
+	samplePath := filepath.Join(tmpDir, "sample.bin")
+	sampleBytes := []byte("hello-mihomo")
+	if err := os.WriteFile(samplePath, sampleBytes, 0o644); err != nil {
+		t.Fatalf("write sample: %v", err)
 	}
-	if _, err := mgr.EnsureBinaryCached(context.Background(), "v1.20.0", "386"); err == nil {
-		t.Fatalf("expected error for unsupported arch")
+	sum := sha256.Sum256(sampleBytes)
+	if err := verifyFileSHA256Digest(samplePath, "sha256:"+hex.EncodeToString(sum[:])); err != nil {
+		t.Fatalf("expected matching sha256 digest to pass, got %v", err)
 	}
-
-	// Verify agent download endpoint requires valid X-Node-Token
-	srv, err := NewServer(Config{Store: store, DataDir: tmpDir, Version: "test"})
-	if err != nil {
-		t.Fatalf("new server: %v", err)
-	}
-	srv.mihomo = mgr
-	node := &model.Node{Name: "n1", Host: "1.2.3.4", Enabled: true}
-	if err := store.CreateNode(node); err != nil {
-		t.Fatalf("create node: %v", err)
-	}
-
-	ts := httptest.NewServer(srv.Router())
-	defer ts.Close()
-
-	// Without token -> 401
-	resp, err := http.Get(ts.URL + "/api/agent/mihomo-binary?version=v1.20.0&arch=amd64")
-	if err != nil {
-		t.Fatalf("get without token: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 without token, got %d", resp.StatusCode)
-	}
-
-	// With valid node token -> 200 + matching SHA256 header
-	req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/agent/mihomo-binary?version=v1.20.0&arch=amd64", nil)
-	req.Header.Set("X-Node-Token", node.Token)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("get with token: %v", err)
-	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 with valid node token, got %d", resp.StatusCode)
-	}
-	if resp.Header.Get("X-Mihomo-SHA256") != expectedHex {
-		t.Fatalf("expected header sha256 %s, got %s", expectedHex, resp.Header.Get("X-Mihomo-SHA256"))
+	if err := verifyFileSHA256Digest(samplePath, "sha256:"+hex.EncodeToString(make([]byte, 32))); err == nil {
+		t.Fatalf("expected mismatched sha256 digest to fail")
 	}
 }

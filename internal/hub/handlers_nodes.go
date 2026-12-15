@@ -413,8 +413,12 @@ func (s *Server) handleNodeInstallCommands(w http.ResponseWriter, r *http.Reques
 	st, _ := s.store.GetSystemSettings()
 	pubURL := s.resolvePublicURL(r)
 	agentImg := "ghcr.io/tom2almighty/mihob-agent:latest"
+	watchtowerImg := "nickfedor/watchtower:latest"
 	if st != nil && st.AgentImage != "" {
 		agentImg = st.AgentImage
+	}
+	if st != nil && st.WatchtowerImage != "" {
+		watchtowerImg = st.WatchtowerImage
 	}
 
 	dockerCompose := fmt.Sprintf(`services:
@@ -447,20 +451,27 @@ func (s *Server) handleNodeInstallCommands(w http.ResponseWriter, r *http.Reques
 		shellSingleQuote(installScriptURL),
 	)
 
+	binaryUpdateMihomo := fmt.Sprintf(
+		`curl -fsSL %s | sudo bash -s -- --update-mihomo`,
+		shellSingleQuote(installScriptURL),
+	)
+
 	binaryUninstall := fmt.Sprintf(
 		`curl -fsSL %s | sudo bash -s -- --uninstall`,
 		shellSingleQuote(installScriptURL),
 	)
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"hub_url":          pubURL,
-		"token":            node.Token,
-		"agent_image":      agentImg,
-		"docker_compose":   dockerCompose,
-		"docker_run":       dockerRun,
-		"binary_install":   binaryInstall,
-		"binary_update":    binaryUpdate,
-		"binary_uninstall": binaryUninstall,
+		"hub_url":              pubURL,
+		"token":                node.Token,
+		"agent_image":          agentImg,
+		"watchtower_image":     watchtowerImg,
+		"docker_compose":       dockerCompose,
+		"docker_run":           dockerRun,
+		"binary_install":       binaryInstall,
+		"binary_update":        binaryUpdate,
+		"binary_update_mihomo": binaryUpdateMihomo,
+		"binary_uninstall":     binaryUninstall,
 	})
 }
 

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"net/http"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -102,6 +103,62 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status": "ok",
 		"token":  newToken,
+	})
+}
+
+var adminUsernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,32}$`)
+
+func (s *Server) handleChangeUsername(w http.ResponseWriter, r *http.Request) {
+	claims := getAdminClaims(r)
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		NewUsername     string `json:"new_username"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	newUsername := strings.TrimSpace(req.NewUsername)
+	if !adminUsernamePattern.MatchString(newUsername) {
+		writeError(w, http.StatusBadRequest, "用户名需为 3-32 位字母、数字、点、下划线或连字符")
+		return
+	}
+	admin, err := s.store.GetAdminByID(claims.AdminID)
+	if err != nil || !crypto.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
+		writeError(w, http.StatusBadRequest, "当前密码不正确")
+		return
+	}
+	if newUsername == admin.Username {
+		writeError(w, http.StatusBadRequest, "新用户名不能与当前用户名相同")
+		return
+	}
+	if existing, err := s.store.GetAdminByUsername(newUsername); err == nil && existing != nil && existing.ID != admin.ID {
+		writeError(w, http.StatusConflict, "用户名已被占用")
+		return
+	}
+	if err := s.store.UpdateAdminUsername(admin.ID, newUsername); err != nil {
+		writeError(w, http.StatusInternalServerError, "更新用户名失败")
+		return
+	}
+	newSecret, err := s.rotateJWTSecret()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "重置会话密钥失败")
+		return
+	}
+	newToken, err := crypto.SignAdminJWT(newSecret, admin.ID, newUsername, 7*24*time.Hour)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "签发新会话失败")
+		return
+	}
+	updatedAdmin, err := s.store.GetAdminByID(admin.ID)
+	if err != nil {
+		admin.Username = newUsername
+		updatedAdmin = admin
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"token":  newToken,
+		"admin":  updatedAdmin,
 	})
 }
 

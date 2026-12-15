@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
-import { useMutation } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { AlertCircle, CheckCircle2, Code2, Download, Link2, Loader2, Sparkles } from "lucide-react"
+import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,12 +15,9 @@ import {
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Textarea } from "@/components/ui/textarea"
-import { api } from "@/lib/api"
 import {
   exportThemeAsCSS,
-  extractThemeUrlFromInput,
   getThemePreviewColors,
   parseThemeInput,
   slugifyThemeId,
@@ -32,7 +28,6 @@ interface ThemeImportDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   editingTheme: CustomTheme | null
-  saving: boolean
   onSubmit: (theme: CustomTheme, activateImmediately: boolean) => void
 }
 
@@ -109,15 +104,11 @@ export function ThemeImportDialog({
   open,
   onOpenChange,
   editingTheme,
-  saving,
   onSubmit,
 }: ThemeImportDialogProps) {
   const { t } = useTranslation()
-  const [importTab, setImportTab] = useState<"code" | "url">("code")
   const [name, setName] = useState("")
   const [rawInput, setRawInput] = useState("")
-  const [urlInput, setUrlInput] = useState("")
-  const [sourceUrl, setSourceUrl] = useState("")
   const [activateNow, setActivateNow] = useState(true)
 
   useEffect(() => {
@@ -125,38 +116,13 @@ export function ThemeImportDialog({
     if (editingTheme) {
       setName(editingTheme.name)
       setRawInput(exportThemeAsCSS(editingTheme))
-      setUrlInput(editingTheme.source_url || "")
-      setSourceUrl(editingTheme.source_url || "")
-      setImportTab("code")
       setActivateNow(false)
     } else {
       setName("")
       setRawInput("")
-      setUrlInput("")
-      setSourceUrl("")
-      setImportTab("code")
       setActivateNow(true)
     }
   }, [open, editingTheme])
-
-  const fetchMutation = useMutation({
-    mutationFn: (url: string) => api.fetchThemeUrl(url),
-    onSuccess: (res) => {
-      setRawInput(res.content)
-      setSourceUrl(res.url)
-      try {
-        const parsed = parseThemeInput(res.content)
-        if (!name.trim() && parsed.suggestedName) {
-          setName(parsed.suggestedName)
-        }
-        toast.success(t("settings.appearance.fetchSuccess"))
-      } catch {
-        toast.error(t("settings.appearance.parseErrorNoVars"))
-      }
-      setImportTab("code")
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
 
   const parseState = useMemo(() => {
     if (!rawInput.trim()) return { status: "empty" as const }
@@ -174,21 +140,11 @@ export function ThemeImportDialog({
     return {
       id: editingTheme?.id || "preview",
       name: name.trim() || parseState.parsed.suggestedName || t("settings.appearance.untitled"),
-      source_url: sourceUrl || undefined,
       theme: Object.keys(parseState.parsed.theme).length > 0 ? parseState.parsed.theme : undefined,
       light: parseState.parsed.light,
       dark: parseState.parsed.dark,
     }
-  }, [parseState, editingTheme?.id, name, sourceUrl, t])
-
-  const handleFetchUrl = () => {
-    const extracted = extractThemeUrlFromInput(urlInput)
-    if (!extracted) {
-      toast.error(t("settings.appearance.invalidUrl"))
-      return
-    }
-    fetchMutation.mutate(extracted)
-  }
+  }, [parseState, editingTheme?.id, name, t])
 
   const handleSave = () => {
     if (parseState.status !== "ok") {
@@ -204,7 +160,6 @@ export function ThemeImportDialog({
     const nextTheme: CustomTheme = {
       id: editingTheme?.id || slugifyThemeId(finalName),
       name: finalName,
-      source_url: sourceUrl.trim() || undefined,
       theme: Object.keys(parseState.parsed.theme).length > 0 ? parseState.parsed.theme : undefined,
       light: parseState.parsed.light,
       dark: parseState.parsed.dark,
@@ -252,77 +207,28 @@ export function ThemeImportDialog({
             />
           </div>
 
-          <Tabs value={importTab} onValueChange={(v) => setImportTab(v as "code" | "url")}>
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="code" className="gap-1.5 text-xs sm:text-sm">
-                <Code2 className="size-3.5" />
-                {t("settings.appearance.tabCode")}
-              </TabsTrigger>
-              <TabsTrigger value="url" className="gap-1.5 text-xs sm:text-sm">
-                <Link2 className="size-3.5" />
-                {t("settings.appearance.tabUrl")}
-              </TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="code" className="mt-3 space-y-2">
-              <Label htmlFor="theme-code-input">{t("settings.appearance.codeLabel")}</Label>
-              <Textarea
-                id="theme-code-input"
-                value={rawInput}
-                onChange={(e) => {
-                  const next = e.target.value
-                  setRawInput(next)
-                  if (!name.trim() && next.trim().startsWith("{")) {
-                    try {
-                      const p = parseThemeInput(next)
-                      if (p.suggestedName) setName(p.suggestedName)
-                    } catch {
-                      // ignore while typing
-                    }
+          <div className="space-y-2">
+            <Label htmlFor="theme-code-input">{t("settings.appearance.codeLabel")}</Label>
+            <Textarea
+              id="theme-code-input"
+              value={rawInput}
+              onChange={(e) => {
+                const next = e.target.value
+                setRawInput(next)
+                if (!name.trim() && next.trim().startsWith("{")) {
+                  try {
+                    const p = parseThemeInput(next)
+                    if (p.suggestedName) setName(p.suggestedName)
+                  } catch {
+                    // ignore while typing
                   }
-                }}
-                placeholder={t("settings.appearance.codePlaceholder")}
-                className="h-44 resize-none font-mono text-xs leading-relaxed"
-              />
-              <p className="text-xs text-muted-foreground">{t("settings.appearance.codeHint")}</p>
-            </TabsContent>
-
-            <TabsContent value="url" className="mt-3 space-y-3">
-              <div className="space-y-1.5">
-                <Label htmlFor="theme-url-input">{t("settings.appearance.urlLabel")}</Label>
-                <div className="flex gap-2">
-                  <Input
-                    id="theme-url-input"
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    placeholder="https://tweakcn.com/r/themes/claude.json"
-                    className="font-mono text-xs"
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault()
-                        handleFetchUrl()
-                      }
-                    }}
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    onClick={handleFetchUrl}
-                    disabled={fetchMutation.isPending || !urlInput.trim()}
-                    className="shrink-0"
-                  >
-                    {fetchMutation.isPending ? (
-                      <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-                    ) : (
-                      <Download className="mr-1.5 size-3.5" />
-                    )}
-                    {t("settings.appearance.fetchBtn")}
-                  </Button>
-                </div>
-                <p className="text-xs text-muted-foreground">{t("settings.appearance.urlHint")}</p>
-              </div>
-            </TabsContent>
-          </Tabs>
+                }
+              }}
+              placeholder={t("settings.appearance.codePlaceholder")}
+              className="h-44 resize-none font-mono text-xs leading-relaxed"
+            />
+            <p className="text-xs text-muted-foreground">{t("settings.appearance.codeHint")}</p>
+          </div>
 
           {/* Live parse feedback + preview */}
           {parseState.status === "error" && (
@@ -382,22 +288,15 @@ export function ThemeImportDialog({
         </div>
 
         <DialogFooter>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-            disabled={saving}
-          >
+          <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
             {t("common.cancel")}
           </Button>
           <Button
             type="button"
             size="sm"
             onClick={handleSave}
-            disabled={saving || parseState.status !== "ok"}
+            disabled={parseState.status !== "ok"}
           >
-            {saving && <Loader2 className="mr-1.5 size-4 animate-spin" />}
             {editingTheme ? t("common.save") : t("settings.appearance.saveTheme")}
           </Button>
         </DialogFooter>

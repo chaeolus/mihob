@@ -320,58 +320,14 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("dashboard breakdown missing expected fields: %s", string(raw))
 	}
 
-	// 11. Check theme settings persistence, public theme endpoint, CSS sanitization, and SSRF protection
-	resp, raw = doJSON(http.MethodGet, "/api/public/theme", "", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"default"`) {
-		t.Fatalf("public theme default failed: %d %s", resp.StatusCode, string(raw))
-	}
-
-	resp, raw = doJSON(http.MethodPut, "/api/themes", tok, map[string]any{
-		"active_theme_id": "my-custom",
-		"custom_themes": []map[string]any{
-			{
-				"id":   "my-custom",
-				"name": "My Custom",
-				"light": map[string]string{
-					"primary":    "oklch(0.62 0.14 40)",
-					"background": "oklch(0.98 0.01 95)",
-					"evil-var":   "url(https://evil.test/x)",
-					"accent":     "red; } body { display: none; }",
-				},
-				"dark": map[string]string{
-					"primary": "oklch(0.67 0.13 38)",
-				},
-			},
-		},
-	})
+	// 11. Verify backend theme endpoints were removed and public meta endpoint works
+	resp, raw = doJSON(http.MethodGet, "/api/public/meta", "", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update themes failed: %d %s", resp.StatusCode, string(raw))
+		t.Fatalf("public meta default failed: %d %s", resp.StatusCode, string(raw))
 	}
-	var savedThemes model.ThemeConfig
-	if err := json.Unmarshal(raw, &savedThemes); err != nil {
-		t.Fatalf("decode saved themes: %v", err)
-	}
-	if savedThemes.ActiveThemeID != "my-custom" || len(savedThemes.CustomThemes) != 1 {
-		t.Fatalf("unexpected saved themes: %+v", savedThemes)
-	}
-	if _, ok := savedThemes.CustomThemes[0].Light["evil-var"]; ok {
-		t.Fatalf("disallowed var key should be stripped")
-	}
-	if _, ok := savedThemes.CustomThemes[0].Light["accent"]; ok {
-		t.Fatalf("unsafe css value should be stripped")
-	}
-
-	resp, raw = doJSON(http.MethodGet, "/api/public/theme", "", nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), `"my-custom"`) || !strings.Contains(string(raw), `oklch(0.62 0.14 40)`) {
-		t.Fatalf("public custom theme failed: %d %s", resp.StatusCode, string(raw))
-	}
-
-	// SSRF protection on theme URL fetch
-	resp, _ = doJSON(http.MethodPost, "/api/themes/fetch", tok, map[string]string{
-		"url": "http://127.0.0.1:8080/secret.json",
-	})
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400 for loopback theme fetch, got %d", resp.StatusCode)
+	resp, _ = doJSON(http.MethodGet, "/api/themes", tok, nil)
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 for removed /api/themes endpoint, got %d", resp.StatusCode)
 	}
 
 	// 12. Verify server config templates CRUD, node assignment, and live server config preview
@@ -631,7 +587,7 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 		t.Fatalf("delete channel failed: %d", resp.StatusCode)
 	}
 
-	// 15. Verify customizable site_title & site_description in settings + /api/public/theme + cert fingerprint
+	// 15. Verify customizable site_title & site_description in settings + /api/public/meta + cert fingerprint
 	resp, raw = doJSON(http.MethodPut, "/api/settings", tok, map[string]any{
 		"hub_public_url":   "https://hub.example.com",
 		"site_title":       "Status Portal",
@@ -641,14 +597,14 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("update site branding failed: %d %s", resp.StatusCode, string(raw))
 	}
-	resp, raw = doJSON(http.MethodGet, "/api/public/theme", "", nil)
+	resp, raw = doJSON(http.MethodGet, "/api/public/meta", "", nil)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("get public theme after branding update failed: %d", resp.StatusCode)
+		t.Fatalf("get public site meta after branding update failed: %d", resp.StatusCode)
 	}
-	var pubTheme model.PublicThemeResponse
-	_ = json.Unmarshal(raw, &pubTheme)
-	if pubTheme.SiteTitle != "Status Portal" || pubTheme.SiteDescription != "Internal service portal" {
-		t.Fatalf("unexpected public site meta: %+v", pubTheme)
+	var pubMeta model.PublicSiteMeta
+	_ = json.Unmarshal(raw, &pubMeta)
+	if pubMeta.SiteTitle != "Status Portal" || pubMeta.SiteDescription != "Internal service portal" {
+		t.Fatalf("unexpected public site meta: %+v", pubMeta)
 	}
 	// Partial update omitting site_title/site_description must preserve them
 	resp, raw = doJSON(http.MethodPut, "/api/settings", tok, map[string]any{

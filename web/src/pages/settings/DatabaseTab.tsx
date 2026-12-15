@@ -1,8 +1,11 @@
-import { useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { Download, Loader2, RefreshCw, Sparkles, Trash2 } from "lucide-react"
+import { zodResolver } from "@hookform/resolvers/zod"
+import { Download, Loader2, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucide-react"
 import { toast } from "sonner"
+import { z } from "zod"
 import { ErrorState } from "@/components/common/CommonUI"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import {
@@ -18,6 +21,16 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
+  Form,
+  FormControl,
+  FormDescription,
+  FormField,
+  FormItem,
+  FormLabel,
+  FormMessage,
+} from "@/components/ui/form"
+import { NumberInput } from "@/components/ui/number-field"
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -29,20 +42,80 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
 
+type PolicyFormValues = {
+  domain_stats_enabled: boolean
+  domain_stats_retention_days: number
+  node_expire_delete_days: number
+}
+
+type PendingCleanupAction =
+  | { kind: "traffic"; days: number }
+  | { kind: "domain_traffic"; days: number }
+  | { kind: "deleted_nodes" }
+  | { kind: "logs" }
+  | { kind: "expired_nodes"; days: number }
+
 export function DatabaseTab() {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [vacuumConfirmOpen, setVacuumConfirmOpen] = useState(false)
-  const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false)
-  const [trafficDays, setTrafficDays] = useState<string>("0")
-  const [domainTrafficDays, setDomainTrafficDays] = useState<string>("0")
-  const [expiredOfflineDays, setExpiredOfflineDays] = useState<string>("0")
-  const [clearDeletedNodeTraffic, setClearDeletedNodeTraffic] = useState(false)
-  const [clearLogs, setClearLogs] = useState(false)
+  const [pendingCleanup, setPendingCleanup] = useState<PendingCleanupAction | null>(null)
+  const [trafficDays, setTrafficDays] = useState<string>("90")
+  const [domainTrafficDays, setDomainTrafficDays] = useState<string>("30")
+  const [expiredOfflineDays, setExpiredOfflineDays] = useState<string>("30")
 
   const statsQuery = useQuery({
     queryKey: queryKeys.databaseStats,
     queryFn: api.getDatabaseStats,
+  })
+
+  const settingsQuery = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: api.getSettings,
+  })
+
+  const policySchema = useMemo(
+    () =>
+      z.object({
+        domain_stats_enabled: z.boolean(),
+        domain_stats_retention_days: z.coerce.number().int().min(1).max(365),
+        node_expire_delete_days: z.coerce.number().int().min(0).max(3650),
+      }),
+    []
+  )
+
+  const policyForm = useForm<PolicyFormValues>({
+    resolver: zodResolver(policySchema),
+    defaultValues: {
+      domain_stats_enabled: false,
+      domain_stats_retention_days: 30,
+      node_expire_delete_days: 0,
+    },
+  })
+
+  useEffect(() => {
+    if (settingsQuery.data) {
+      policyForm.reset({
+        domain_stats_enabled: Boolean(settingsQuery.data.domain_stats_enabled),
+        domain_stats_retention_days: settingsQuery.data.domain_stats_retention_days ?? 30,
+        node_expire_delete_days: settingsQuery.data.node_expire_delete_days ?? 0,
+      })
+    }
+  }, [settingsQuery.data, policyForm])
+
+  const savePolicyMutation = useMutation({
+    mutationFn: (v: PolicyFormValues) =>
+      api.updateSettings({
+        domain_stats_enabled: Boolean(v.domain_stats_enabled),
+        domain_stats_retention_days: Math.max(1, Number(v.domain_stats_retention_days || 30)),
+        node_expire_delete_days: Math.max(0, Number(v.node_expire_delete_days || 0)),
+      }),
+    onSuccess: (updated) => {
+      qc.setQueryData(queryKeys.settings, updated)
+      qc.invalidateQueries({ queryKey: ["dashboard", "traffic-domains"] })
+      toast.success(t("settings.toastSaved"))
+    },
+    onError: (err: Error) => toast.error(err.message),
   })
 
   const backupMutation = useMutation({
@@ -77,25 +150,26 @@ export function DatabaseTab() {
   })
 
   const cleanupMutation = useMutation({
-    mutationFn: () =>
-      api.cleanupDatabase({
-        traffic_older_than_days: Number(trafficDays) || 0,
-        domain_traffic_older_than_days: Number(domainTrafficDays) || 0,
-        delete_expired_offline_nodes_days: Number(expiredOfflineDays) || 0,
-        clear_deleted_node_traffic: clearDeletedNodeTraffic,
-        clear_notification_logs: clearLogs,
-      }),
+    mutationFn: (action: PendingCleanupAction) => {
+      switch (action.kind) {
+        case "traffic":
+          return api.cleanupDatabase({ traffic_older_than_days: action.days })
+        case "domain_traffic":
+          return api.cleanupDatabase({ domain_traffic_older_than_days: action.days })
+        case "deleted_nodes":
+          return api.cleanupDatabase({ clear_deleted_node_traffic: true })
+        case "logs":
+          return api.cleanupDatabase({ clear_notification_logs: true })
+        case "expired_nodes":
+          return api.cleanupDatabase({ delete_expired_offline_nodes_days: action.days })
+      }
+    },
     onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: queryKeys.databaseStats })
       qc.invalidateQueries({ queryKey: queryKeys.notificationLogs })
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
       qc.invalidateQueries({ queryKey: queryKeys.dashboard })
-      setCleanupConfirmOpen(false)
-      setTrafficDays("0")
-      setDomainTrafficDays("0")
-      setExpiredOfflineDays("0")
-      setClearDeletedNodeTraffic(false)
-      setClearLogs(false)
+      setPendingCleanup(null)
       const totalTraffic =
         (res.traffic_deleted ?? 0) +
         (res.domain_traffic_deleted ?? 0) +
@@ -113,12 +187,41 @@ export function DatabaseTab() {
 
   const stats = statsQuery.data?.stats
   const runtime = statsQuery.data?.runtime
-  const canCleanup =
-    Number(trafficDays) > 0 ||
-    Number(domainTrafficDays) > 0 ||
-    Number(expiredOfflineDays) > 0 ||
-    clearDeletedNodeTraffic ||
-    clearLogs
+  const trafficRows = stats?.table_counts.traffic_hourly ?? 0
+  const domainRows = stats?.table_counts.traffic_domain_daily ?? 0
+  const deletedNodesCount = stats?.table_counts.deleted_nodes ?? 0
+  const logsCount = stats?.table_counts.notification_logs ?? 0
+
+  const cleanupDialogMeta = useMemo(() => {
+    if (!pendingCleanup) return null
+    switch (pendingCleanup.kind) {
+      case "traffic":
+        return {
+          title: t("settings.database.confirmTrafficTitle"),
+          desc: t("settings.database.confirmTrafficDesc", { days: pendingCleanup.days }),
+        }
+      case "domain_traffic":
+        return {
+          title: t("settings.database.confirmDomainTitle"),
+          desc: t("settings.database.confirmDomainDesc", { days: pendingCleanup.days }),
+        }
+      case "deleted_nodes":
+        return {
+          title: t("settings.database.confirmDeletedNodesTitle"),
+          desc: t("settings.database.confirmDeletedNodesDesc", { count: deletedNodesCount }),
+        }
+      case "logs":
+        return {
+          title: t("settings.database.confirmLogsTitle"),
+          desc: t("settings.database.confirmLogsDesc", { count: logsCount }),
+        }
+      case "expired_nodes":
+        return {
+          title: t("settings.database.confirmExpiredNodesTitle"),
+          desc: t("settings.database.confirmExpiredNodesDesc", { days: pendingCleanup.days }),
+        }
+    }
+  }, [pendingCleanup, deletedNodesCount, logsCount, t])
 
   return (
     <div className="space-y-6">
@@ -192,12 +295,10 @@ export function DatabaseTab() {
                 {t("settings.database.historyRows")}
               </div>
               <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-foreground">
-                {(stats.table_counts.traffic_hourly ?? 0).toLocaleString()}
+                {trafficRows.toLocaleString()}
               </div>
               <div className="mt-0.5 text-xs tabular-nums text-muted-foreground">
-                {t("settings.database.logsCount", {
-                  count: stats.table_counts.notification_logs ?? 0,
-                })}
+                {t("settings.database.logsCount", { count: logsCount })}
               </div>
             </div>
           </div>
@@ -220,18 +321,144 @@ export function DatabaseTab() {
               {t("settings.database.countTemplates", { count: stats.table_counts.templates ?? 0 })}
             </Badge>
             <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
-              {t("settings.database.countDomainRows", {
-                count: stats.table_counts.traffic_domain_daily ?? 0,
-              })}
+              {t("settings.database.countDomainRows", { count: domainRows })}
             </Badge>
             <Badge variant="secondary" className="font-mono text-xs font-normal tabular-nums">
-              {t("settings.database.countDeletedNodes", {
-                count: stats.table_counts.deleted_nodes ?? 0,
-              })}
+              {t("settings.database.countDeletedNodes", { count: deletedNodesCount })}
             </Badge>
           </div>
         </>
       )}
+
+      <Separator />
+
+      {/* Auto Retention & Lifecycle Policies */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="space-y-1">
+            <h3 className="text-sm font-medium text-foreground">
+              {t("settings.lifecycleSectionTitle")}
+            </h3>
+            <p className="text-xs text-muted-foreground">{t("settings.lifecycleSectionDesc")}</p>
+          </div>
+          {runtime && (
+            <Badge variant="outline" className="font-mono text-xs font-normal tabular-nums">
+              {t("settings.database.autoRetentionHint", {
+                value:
+                  runtime.traffic_retention_days > 0
+                    ? t("settings.database.retentionDaysValue", {
+                        days: runtime.traffic_retention_days,
+                      })
+                    : t("settings.database.retentionForever"),
+              })}
+            </Badge>
+          )}
+        </div>
+
+        {settingsQuery.isLoading ? (
+          <Skeleton className="h-24 w-full" />
+        ) : (
+          <Form {...policyForm}>
+            <form
+              noValidate
+              onSubmit={policyForm.handleSubmit((v) => savePolicyMutation.mutate(v))}
+              className="space-y-4"
+            >
+              <FormField
+                control={policyForm.control}
+                name="domain_stats_enabled"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormControl>
+                      <FormSwitchCard
+                        label={t("settings.domainStatsEnabled")}
+                        description={t("settings.domainStatsEnabledDesc")}
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+
+              <div className="grid items-start gap-4 sm:grid-cols-2">
+                <FormField
+                  control={policyForm.control}
+                  name="node_expire_delete_days"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("settings.nodeExpireDeleteDays")}</FormLabel>
+                      <FormControl>
+                        <NumberInput
+                          min={0}
+                          max={3650}
+                          step={1}
+                          unit={t("settings.daysUnit")}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>{t("settings.nodeExpireDeleteDaysDesc")}</FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={policyForm.control}
+                  name="domain_stats_retention_days"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("settings.domainStatsRetentionDays")}</FormLabel>
+                      <FormControl>
+                        <NumberInput
+                          min={1}
+                          max={365}
+                          step={1}
+                          unit={t("settings.daysUnit")}
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormDescription>
+                        {t("settings.domainStatsRetentionDaysDesc")}
+                      </FormDescription>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <div>
+                  {policyForm.formState.isDirty && (
+                    <Badge variant="secondary" className="text-xs font-normal">
+                      {t("settings.unsavedChanges")}
+                    </Badge>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {policyForm.formState.isDirty && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => policyForm.reset()}
+                      disabled={savePolicyMutation.isPending}
+                    >
+                      <RotateCcw className="mr-1.5 size-3.5" />
+                      {t("settings.discardChanges")}
+                    </Button>
+                  )}
+                  <Button type="submit" size="sm" disabled={savePolicyMutation.isPending}>
+                    {savePolicyMutation.isPending && (
+                      <Loader2 className="mr-1.5 size-4 animate-spin" />
+                    )}
+                    {t("settings.saveSettings")}
+                  </Button>
+                </div>
+              </div>
+            </form>
+          </Form>
+        )}
+      </div>
 
       <Separator />
 
@@ -289,7 +516,7 @@ export function DatabaseTab() {
 
       <Separator />
 
-      {/* History Data Cleanup */}
+      {/* Independent Manual Cleanup Rows */}
       <div className="space-y-4">
         <div className="space-y-1">
           <div className="text-sm font-medium text-foreground">
@@ -297,34 +524,96 @@ export function DatabaseTab() {
           </div>
           <p className="text-xs leading-relaxed text-muted-foreground">
             {t("settings.database.cleanupDesc")}
-            {runtime && (
-              <>
-                {" "}
-                {t("settings.database.autoRetentionHint", {
-                  value:
-                    runtime.traffic_retention_days > 0
-                      ? t("settings.database.retentionDaysValue", {
-                          days: runtime.traffic_retention_days,
-                        })
-                      : t("settings.database.retentionForever"),
-                })}
-              </>
-            )}
           </p>
         </div>
 
-        <div className="space-y-3">
-          <div className="grid items-start gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-foreground">
-                {t("settings.database.pruneTrafficLabel")}
+        <div className="divide-y divide-border rounded-lg border border-border bg-card">
+          {/* Row 1: Deleted Node Traffic & Name Mapping */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("settings.database.clearDeletedNodeTrafficLabel")}
+                </span>
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-[11px] font-normal tabular-nums"
+                >
+                  {deletedNodesCount}
+                </Badge>
               </div>
-              <Select value={trafficDays} onValueChange={(v) => setTrafficDays(v ?? "0")}>
-                <SelectTrigger className="w-full">
+              <p className="text-xs text-muted-foreground">
+                {t("settings.database.clearDeletedNodeTrafficDesc")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={deletedNodesCount === 0 || cleanupMutation.isPending}
+              onClick={() => setPendingCleanup({ kind: "deleted_nodes" })}
+            >
+              <Trash2 className="mr-1.5 size-3.5" />
+              {t("settings.database.clearActionBtn")}
+            </Button>
+          </div>
+
+          {/* Row 2: Notification Logs */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("settings.database.clearLogsRowLabel")}
+                </span>
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-[11px] font-normal tabular-nums"
+                >
+                  {logsCount}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.database.clearLogsRowDesc")}
+              </p>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+              disabled={logsCount === 0 || cleanupMutation.isPending}
+              onClick={() => setPendingCleanup({ kind: "logs" })}
+            >
+              <Trash2 className="mr-1.5 size-3.5" />
+              {t("settings.database.clearActionBtn")}
+            </Button>
+          </div>
+
+          {/* Row 3: Hourly Traffic History */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("settings.database.pruneTrafficLabel")}
+                </span>
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-[11px] font-normal tabular-nums"
+                >
+                  {trafficRows.toLocaleString()}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.database.pruneTrafficDesc")}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Select value={trafficDays} onValueChange={(v) => v && setTrafficDays(v)}>
+                <SelectTrigger className="h-8 w-40 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
                   <SelectItem value="30">
                     {t("settings.database.pruneDays", { days: 30 })}
                   </SelectItem>
@@ -339,21 +628,46 @@ export function DatabaseTab() {
                   </SelectItem>
                 </SelectContent>
               </Select>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-medium text-foreground">
-                {t("settings.database.pruneDomainTrafficLabel")}
-              </div>
-              <Select
-                value={domainTrafficDays}
-                onValueChange={(v) => setDomainTrafficDays(v ?? "0")}
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={trafficRows === 0 || cleanupMutation.isPending}
+                onClick={() =>
+                  setPendingCleanup({ kind: "traffic", days: Number(trafficDays) || 90 })
+                }
               >
-                <SelectTrigger className="w-full">
+                <Trash2 className="mr-1.5 size-3.5" />
+                {t("settings.database.pruneActionBtn")}
+              </Button>
+            </div>
+          </div>
+
+          {/* Row 4: Domain Traffic History */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-medium text-foreground">
+                  {t("settings.database.pruneDomainTrafficLabel")}
+                </span>
+                <Badge
+                  variant="secondary"
+                  className="font-mono text-[11px] font-normal tabular-nums"
+                >
+                  {domainRows.toLocaleString()}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.database.pruneDomainTrafficDesc")}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Select value={domainTrafficDays} onValueChange={(v) => v && setDomainTrafficDays(v)}>
+                <SelectTrigger className="h-8 w-40 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
                   <SelectItem value="7">{t("settings.database.pruneDays", { days: 7 })}</SelectItem>
                   <SelectItem value="30">
                     {t("settings.database.pruneDays", { days: 30 })}
@@ -363,67 +677,76 @@ export function DatabaseTab() {
                   </SelectItem>
                 </SelectContent>
               </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={domainRows === 0 || cleanupMutation.isPending}
+                onClick={() =>
+                  setPendingCleanup({
+                    kind: "domain_traffic",
+                    days: Number(domainTrafficDays) || 30,
+                  })
+                }
+              >
+                <Trash2 className="mr-1.5 size-3.5" />
+                {t("settings.database.pruneActionBtn")}
+              </Button>
             </div>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-foreground">
-              {t("settings.database.pruneExpiredNodesLabel")}
+          {/* Row 5: Expired Offline Nodes */}
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="text-sm font-medium text-foreground">
+                {t("settings.database.pruneExpiredNodesLabel")}
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("settings.database.pruneExpiredNodesDesc")}
+              </p>
             </div>
-            <Select
-              value={expiredOfflineDays}
-              onValueChange={(v) => setExpiredOfflineDays(v ?? "0")}
-            >
-              <SelectTrigger className="w-full sm:max-w-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="0">{t("settings.database.pruneNone")}</SelectItem>
-                <SelectItem value="7">
-                  {t("settings.database.pruneExpiredNodesDays", { days: 7 })}
-                </SelectItem>
-                <SelectItem value="14">
-                  {t("settings.database.pruneExpiredNodesDays", { days: 14 })}
-                </SelectItem>
-                <SelectItem value="30">
-                  {t("settings.database.pruneExpiredNodesDays", { days: 30 })}
-                </SelectItem>
-                <SelectItem value="90">
-                  {t("settings.database.pruneExpiredNodesDays", { days: 90 })}
-                </SelectItem>
-              </SelectContent>
-            </Select>
+            <div className="flex shrink-0 items-center gap-2">
+              <Select
+                value={expiredOfflineDays}
+                onValueChange={(v) => v && setExpiredOfflineDays(v)}
+              >
+                <SelectTrigger className="h-8 w-44 text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="7">
+                    {t("settings.database.pruneExpiredNodesDays", { days: 7 })}
+                  </SelectItem>
+                  <SelectItem value="14">
+                    {t("settings.database.pruneExpiredNodesDays", { days: 14 })}
+                  </SelectItem>
+                  <SelectItem value="30">
+                    {t("settings.database.pruneExpiredNodesDays", { days: 30 })}
+                  </SelectItem>
+                  <SelectItem value="90">
+                    {t("settings.database.pruneExpiredNodesDays", { days: 90 })}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={cleanupMutation.isPending}
+                onClick={() =>
+                  setPendingCleanup({
+                    kind: "expired_nodes",
+                    days: Number(expiredOfflineDays) || 30,
+                  })
+                }
+              >
+                <Trash2 className="mr-1.5 size-3.5" />
+                {t("settings.database.pruneActionBtn")}
+              </Button>
+            </div>
           </div>
-
-          <FormSwitchCard
-            label={t("settings.database.clearDeletedNodeTrafficLabel")}
-            description={t("settings.database.clearDeletedNodeTrafficDesc")}
-            checked={clearDeletedNodeTraffic}
-            onCheckedChange={setClearDeletedNodeTraffic}
-          />
-
-          <FormSwitchCard
-            label={t("settings.database.clearLogsLabel")}
-            checked={clearLogs}
-            onCheckedChange={setClearLogs}
-          />
-        </div>
-
-        <div className="flex justify-end">
-          <Button
-            type="button"
-            variant="destructive"
-            size="sm"
-            disabled={!canCleanup || cleanupMutation.isPending}
-            onClick={() => setCleanupConfirmOpen(true)}
-          >
-            {cleanupMutation.isPending ? (
-              <Loader2 className="mr-1.5 size-3.5 animate-spin" />
-            ) : (
-              <Trash2 className="mr-1.5 size-3.5" />
-            )}
-            {t("settings.database.cleanupBtn")}
-          </Button>
         </div>
       </div>
 
@@ -451,14 +774,15 @@ export function DatabaseTab() {
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Cleanup Confirm Dialog */}
-      <AlertDialog open={cleanupConfirmOpen} onOpenChange={setCleanupConfirmOpen}>
+      {/* Targeted Cleanup Confirm Dialog */}
+      <AlertDialog
+        open={Boolean(pendingCleanup)}
+        onOpenChange={(open) => !open && setPendingCleanup(null)}
+      >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t("settings.database.cleanupConfirmTitle")}</AlertDialogTitle>
-            <AlertDialogDescription>
-              {t("settings.database.cleanupConfirmDesc")}
-            </AlertDialogDescription>
+            <AlertDialogTitle>{cleanupDialogMeta?.title}</AlertDialogTitle>
+            <AlertDialogDescription>{cleanupDialogMeta?.desc}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel disabled={cleanupMutation.isPending}>
@@ -467,7 +791,7 @@ export function DatabaseTab() {
             <AlertDialogAction
               variant="destructive"
               disabled={cleanupMutation.isPending}
-              onClick={() => cleanupMutation.mutate()}
+              onClick={() => pendingCleanup && cleanupMutation.mutate(pendingCleanup)}
             >
               {cleanupMutation.isPending && <Loader2 className="mr-1.5 size-4 animate-spin" />}
               {t("settings.database.cleanupBtn")}

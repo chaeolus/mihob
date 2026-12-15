@@ -959,9 +959,6 @@ func (s *Server) renderSubscriptionForUserWithData(
 	if err != nil {
 		return "", err
 	}
-	if st, sErr := s.store.GetSystemSettings(); sErr == nil && strings.TrimSpace(st.GitHubProxy) != "" {
-		rendered = ApplyGitHubProxyToYAML(rendered, st.GitHubProxy)
-	}
 	return rendered, nil
 }
 
@@ -978,7 +975,7 @@ func maskSecretToken(raw string) string {
 	return raw[:4] + "****" + raw[len(raw)-4:]
 }
 
-func maskSettingsForAPI(st *model.SystemSettings) *model.SystemSettings {
+func (s *Server) maskSettingsForAPI(st *model.SystemSettings) *model.SystemSettings {
 	if st == nil {
 		return nil
 	}
@@ -989,6 +986,17 @@ func maskSettingsForAPI(st *model.SystemSettings) *model.SystemSettings {
 	}
 	out.GitHubToken = ""
 	out.ClearGitHubToken = false
+
+	if strings.TrimSpace(out.CFAPIToken) != "" {
+		out.HasCFAPIToken = true
+		if plain, err := crypto.DecryptSecret(s.secretKey, out.CFAPIToken); err == nil && plain != "" {
+			out.CFAPITokenMasked = maskSecretToken(plain)
+		} else {
+			out.CFAPITokenMasked = "****"
+		}
+	}
+	out.CFAPIToken = ""
+	out.ClearCFAPIToken = false
 	return &out
 }
 
@@ -998,7 +1006,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, maskSettingsForAPI(st))
+	writeJSON(w, http.StatusOK, s.maskSettingsForAPI(st))
 }
 
 func sanitizeSingleLine(v string, maxRunes int) string {
@@ -1021,9 +1029,11 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		SubPath                  *string         `json:"sub_path"`
 		ACMEEmail                *string         `json:"acme_email"`
 		AgentImage               *string         `json:"agent_image"`
+		WatchtowerImage          *string         `json:"watchtower_image"`
+		CFAPIToken               *string         `json:"cf_api_token"`
+		ClearCFAPIToken          bool            `json:"clear_cf_api_token"`
 		GitHubToken              *string         `json:"github_token"`
 		ClearGitHubToken         bool            `json:"clear_github_token"`
-		GitHubProxy              *string         `json:"github_proxy"`
 		GeoXURLs                 *model.GeoXURLs `json:"geox_url"`
 		NodeExpireDeleteDays     *int            `json:"node_expire_delete_days"`
 		DomainStatsEnabled       *bool           `json:"domain_stats_enabled"`
@@ -1036,6 +1046,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 
 	req := model.SystemSettings{
 		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
+		WatchtowerImage:          "nickfedor/watchtower:latest",
 		SubPath:                  "sub",
 		GeoXURLs:                 model.DefaultGeoXURLs(),
 		NodeExpireDeleteDays:     0,
@@ -1083,19 +1094,30 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if raw.WatchtowerImage != nil {
+		req.WatchtowerImage = strings.TrimSpace(*raw.WatchtowerImage)
+		if req.WatchtowerImage == "" {
+			req.WatchtowerImage = "nickfedor/watchtower:latest"
+		}
+		if err := validateAgentImage(req.WatchtowerImage); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid watchtower_image reference")
+			return
+		}
+	}
+	if raw.ClearCFAPIToken {
+		req.CFAPIToken = ""
+	} else if raw.CFAPIToken != nil && strings.TrimSpace(*raw.CFAPIToken) != "" {
+		enc, err := crypto.EncryptSecret(s.secretKey, strings.TrimSpace(*raw.CFAPIToken))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "failed to encrypt cf_api_token")
+			return
+		}
+		req.CFAPIToken = enc
+	}
 	if raw.ClearGitHubToken {
 		req.GitHubToken = ""
 	} else if raw.GitHubToken != nil && strings.TrimSpace(*raw.GitHubToken) != "" {
 		req.GitHubToken = strings.TrimSpace(*raw.GitHubToken)
-	}
-	if raw.GitHubProxy != nil {
-		req.GitHubProxy = normalizeGitHubProxy(*raw.GitHubProxy)
-		if req.GitHubProxy != "" {
-			if _, err := validateThemeFetchURL(req.GitHubProxy); err != nil {
-				writeError(w, http.StatusBadRequest, "invalid github_proxy URL: "+err.Error())
-				return
-			}
-		}
 	}
 	if raw.GeoXURLs != nil {
 		def := model.DefaultGeoXURLs()
@@ -1117,7 +1139,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 			geo.ASN = def.ASN
 		}
 		for _, u := range []string{geo.GeoSite, geo.GeoIP, geo.MMDB, geo.ASN} {
-			if _, err := validateThemeFetchURL(u); err != nil {
+			if _, err := validateExternalHTTPURL(u); err != nil {
 				writeError(w, http.StatusBadRequest, "invalid geox_url: "+err.Error())
 				return
 			}
@@ -1167,7 +1189,7 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	effTZ, _ := db.ResolveTimezone(req.Timezone)
 	req.EffectiveTimezone = effTZ
-	writeJSON(w, http.StatusOK, maskSettingsForAPI(&req))
+	writeJSON(w, http.StatusOK, s.maskSettingsForAPI(&req))
 }
 
 func (s *Server) handleBackupDatabase(w http.ResponseWriter, r *http.Request) {

@@ -1,9 +1,11 @@
 import i18n from "./i18n"
 import type {
   Admin,
-  BatchUpgradeResult,
   Certificate,
   ClientEndpointTestResult,
+  CloudflareInspectResponse,
+  CloudflareProvisionResponse,
+  CloudflareTunnelRouteInput,
   DashboardData,
   DashboardRange,
   DashboardRangeParams,
@@ -24,8 +26,8 @@ import type {
   NotificationLog,
   NotificationRules,
   NotificationSchedule,
+  PublicSiteMeta,
   PublicSubInfo,
-  PublicThemeResponse,
   RelayPool,
   RelayPoolInput,
   RelayProvider,
@@ -36,7 +38,6 @@ import type {
   ScheduleRunResult,
   SystemSettings,
   Template,
-  ThemeConfig,
   TrafficBreakdown,
   TrafficNodeFilter,
   User,
@@ -171,8 +172,7 @@ export const queryKeys = {
   geodataTags: (kind: "geosite" | "geoip", q: string) => ["geodata", "tags", kind, q] as const,
   settings: ["settings"] as const,
   databaseStats: ["settings", "database", "stats"] as const,
-  themes: ["themes"] as const,
-  publicTheme: ["public", "theme"] as const,
+  publicSiteMeta: ["public", "meta"] as const,
   publicSub: (path: string) => ["public", "sub", path] as const,
   notificationChannels: ["notifications", "channels"] as const,
   notificationRules: ["notifications", "rules"] as const,
@@ -193,6 +193,11 @@ export const api = {
   me: () => request<Admin>("/api/auth/me"),
   changePassword: (body: { old_password: string; new_password: string }) =>
     request<{ status: string; token?: string }>("/api/auth/password", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  changeUsername: (body: { current_password: string; new_username: string }) =>
+    request<{ status: string; token: string; admin: Admin }>("/api/auth/username", {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -311,19 +316,6 @@ export const api = {
     request<{ status: string }>(`/api/nodes/${id}/restart`, { method: "POST" }),
   getLatestMihomo: (refresh = false) =>
     request<MihomoReleaseInfo>(`/api/mihomo/latest${refresh ? "?refresh=1" : ""}`),
-  upgradeNodeMihomo: (id: number, version?: string) =>
-    request<{ status: string; version: string; sha256: string }>(
-      `/api/nodes/${id}/upgrade-mihomo`,
-      {
-        method: "POST",
-        body: JSON.stringify(version ? { version } : {}),
-      }
-    ),
-  batchUpgradeMihomo: (nodeIds: number[], version?: string) =>
-    request<BatchUpgradeResult>("/api/nodes/upgrade-mihomo", {
-      method: "POST",
-      body: JSON.stringify({ node_ids: nodeIds, ...(version ? { version } : {}) }),
-    }),
   getNodeInstall: (id: number) => request<InstallCommands>(`/api/nodes/${id}/install`),
 
   // Inbounds
@@ -632,16 +624,27 @@ export const api = {
     return { blob, filename }
   },
 
-  // Themes
-  getPublicTheme: () =>
-    request<PublicThemeResponse>("/api/public/theme", undefined, { public: true }),
-  getThemes: () => request<ThemeConfig>("/api/themes"),
-  updateThemes: (body: ThemeConfig) =>
-    request<ThemeConfig>("/api/themes", { method: "PUT", body: JSON.stringify(body) }),
-  fetchThemeUrl: (url: string) =>
-    request<{ url: string; content_type: string; content: string }>("/api/themes/fetch", {
+  // Public Site Meta
+  getPublicSiteMeta: () => request<PublicSiteMeta>("/api/public/meta", undefined, { public: true }),
+
+  // Cloudflare Tunnel Provisioning
+  inspectCloudflare: (body: { api_token?: string; use_saved?: boolean }) =>
+    request<CloudflareInspectResponse>("/api/cloudflare/inspect", {
       method: "POST",
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(body),
+    }),
+  provisionCloudflareTunnel: (body: {
+    api_token?: string
+    use_saved?: boolean
+    save_token?: boolean
+    account_id: string
+    tunnel_id?: string
+    tunnel_name?: string
+    routes: CloudflareTunnelRouteInput[]
+  }) =>
+    request<CloudflareProvisionResponse>("/api/cloudflare/tunnels/provision", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
 
   // Public Subscription Info

@@ -5,7 +5,6 @@ import { Link } from "react-router-dom"
 import {
   ArrowUpCircle,
   GripVertical,
-  Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -23,6 +22,7 @@ import { toast } from "sonner"
 import {
   ConfirmActionDialog,
   ConfirmDeleteDialog,
+  CopyButton,
   EmptyState,
   ErrorState,
   PageHeader,
@@ -38,17 +38,15 @@ import {
   NodeMetaSummary,
   NodeStatusCell,
 } from "@/components/common/NodeDisplay"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -102,18 +100,19 @@ export function NodesPage() {
     type: "push" | "restart" | "resetTraffic"
     node: Node
   } | null>(null)
-  const [upgradeTarget, setUpgradeTarget] = useState<
-    { mode: "single"; node: Node } | { mode: "batch"; nodes: Node[] } | null
-  >(null)
+  const [upgradeDialogNode, setUpgradeDialogNode] = useState<Node | "all" | null>(null)
   const [refreshingRelease, setRefreshingRelease] = useState(false)
 
   const query = useQuery({
     queryKey: queryKeys.nodes,
     queryFn: api.listNodes,
-    refetchInterval: (q) => {
-      const list = q.state.data ?? []
-      return list.some((n) => n.upgrade_status === "upgrading") ? 2_500 : 8_000
-    },
+    refetchInterval: 8_000,
+  })
+
+  const settingsQuery = useQuery({
+    queryKey: queryKeys.settings,
+    queryFn: api.getSettings,
+    staleTime: 60_000,
   })
 
   const latestMihomoQuery = useQuery({
@@ -124,6 +123,16 @@ export function NodesPage() {
   })
 
   const latestVersion = latestMihomoQuery.data?.version ?? ""
+  const hubBaseUrl = (settingsQuery.data?.hub_public_url?.trim() || window.location.origin).replace(
+    /\/+$/,
+    ""
+  )
+  const agentScriptUrl = `${hubBaseUrl}/install/agent.sh`
+  const binaryUpgradeMihomoCmd = latestVersion
+    ? `curl -fsSL '${agentScriptUrl}' | sudo bash -s -- --update-mihomo --mihomo-version ${latestVersion}`
+    : `curl -fsSL '${agentScriptUrl}' | sudo bash -s -- --update-mihomo`
+  const binaryUpgradeAllCmd = `curl -fsSL '${agentScriptUrl}' | sudo bash -s -- --update --with-mihomo`
+  const dockerUpgradeCmd = "docker compose pull && docker compose up -d"
 
   const handleRefreshLatest = async () => {
     setRefreshingRelease(true)
@@ -137,33 +146,6 @@ export function NodesPage() {
       setRefreshingRelease(false)
     }
   }
-
-  const upgradeSingleMutation = useMutation({
-    mutationFn: ({ id, version }: { id: number; version?: string }) =>
-      api.upgradeNodeMihomo(id, version),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      toast.success(t("nodes.mihomo.toastStarted", { version: res.version }))
-      setUpgradeTarget(null)
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
-
-  const upgradeBatchMutation = useMutation({
-    mutationFn: ({ nodeIds, version }: { nodeIds: number[]; version?: string }) =>
-      api.batchUpgradeMihomo(nodeIds, version),
-    onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: queryKeys.nodes })
-      toast.success(
-        t("nodes.mihomo.toastBatchStarted", {
-          count: res.started.length,
-          version: res.version,
-        })
-      )
-      setUpgradeTarget(null)
-    },
-    onError: (err: Error) => toast.error(err.message),
-  })
 
   const installNode = (query.data ?? []).find((n) => n.id === installNodeId) ?? null
   const inboundNode = (query.data ?? []).find((n) => n.id === inboundNodeId) ?? null
@@ -335,7 +317,7 @@ export function NodesPage() {
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => setUpgradeTarget({ mode: "batch", nodes: upgradableNodes })}
+                onClick={() => setUpgradeDialogNode("all")}
               >
                 <ArrowUpCircle className="mr-1.5 size-4 text-primary" />
                 {t("nodes.mihomo.upgradeAll", { count: upgradableNodes.length })}
@@ -500,7 +482,7 @@ export function NodesPage() {
                     <NodeStatusCell
                       node={n}
                       latestVersion={latestVersion}
-                      onUpgrade={(target) => setUpgradeTarget({ mode: "single", node: target })}
+                      onUpgrade={(target) => setUpgradeDialogNode(target)}
                     />
                   </TableCell>
 
@@ -615,7 +597,7 @@ export function NodesPage() {
                             return (
                               <DropdownMenuItem
                                 disabled={disabled}
-                                onClick={() => setUpgradeTarget({ mode: "single", node: n })}
+                                onClick={() => setUpgradeDialogNode(n)}
                               >
                                 <ArrowUpCircle className="mr-2 size-4" />
                                 {label}
@@ -729,62 +711,97 @@ export function NodesPage() {
         }}
       />
 
-      <AlertDialog open={Boolean(upgradeTarget)} onOpenChange={(o) => !o && setUpgradeTarget(null)}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
-              {upgradeTarget?.mode === "batch"
+      <Dialog
+        open={Boolean(upgradeDialogNode)}
+        onOpenChange={(o) => !o && setUpgradeDialogNode(null)}
+      >
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Terminal className="size-4" />
+              {upgradeDialogNode === "all"
                 ? t("nodes.mihomo.batchDialogTitle", {
-                    count: upgradeTarget.nodes.length,
+                    count: upgradableNodes.length,
                     version: latestVersion,
                   })
                 : t("nodes.mihomo.singleDialogTitle", {
-                    name: upgradeTarget?.node.name ?? "",
+                    name: upgradeDialogNode?.name ?? "",
                     version: latestVersion,
                   })}
-            </AlertDialogTitle>
-            <AlertDialogDescription>
+            </DialogTitle>
+            <DialogDescription>
               {t("nodes.mihomo.dialogDesc", { version: latestVersion })}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          {latestMihomoQuery.isError && (
-            <p className="text-xs text-muted-foreground">
-              <Link to="/settings?tab=geodata" className="underline hover:text-foreground">
-                {t("nodes.mihomo.configureTokenHint")}
-              </Link>
-            </p>
-          )}
-          <AlertDialogFooter>
-            <AlertDialogCancel
-              disabled={upgradeSingleMutation.isPending || upgradeBatchMutation.isPending}
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{t("nodes.mihomo.cmdDockerLabel")}</span>
+                <CopyButton
+                  value={dockerUpgradeCmd}
+                  label={t("nodes.install.copyCommand")}
+                  size="sm"
+                  variant="outline"
+                />
+              </div>
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                {dockerUpgradeCmd}
+              </pre>
+              <p className="text-[11px] text-muted-foreground">{t("nodes.mihomo.cmdDockerHint")}</p>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{t("nodes.mihomo.cmdBinaryMihomoLabel")}</span>
+                <CopyButton
+                  value={binaryUpgradeMihomoCmd}
+                  label={t("nodes.install.copyCommand")}
+                  size="sm"
+                  variant="outline"
+                />
+              </div>
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                {binaryUpgradeMihomoCmd}
+              </pre>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                <span>{t("nodes.mihomo.cmdBinaryAllLabel")}</span>
+                <CopyButton
+                  value={binaryUpgradeAllCmd}
+                  label={t("nodes.install.copyCommand")}
+                  size="sm"
+                  variant="outline"
+                />
+              </div>
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                {binaryUpgradeAllCmd}
+              </pre>
+            </div>
+
+            {latestMihomoQuery.isError && (
+              <p className="text-xs text-muted-foreground">
+                <Link to="/settings?tab=deployment" className="underline hover:text-foreground">
+                  {t("nodes.mihomo.configureTokenHint")}
+                </Link>
+              </p>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setUpgradeDialogNode(null)}
             >
-              {t("common.cancel")}
-            </AlertDialogCancel>
-            <AlertDialogAction
-              disabled={upgradeSingleMutation.isPending || upgradeBatchMutation.isPending}
-              onClick={() => {
-                if (!upgradeTarget) return
-                if (upgradeTarget.mode === "single") {
-                  upgradeSingleMutation.mutate({
-                    id: upgradeTarget.node.id,
-                    version: latestVersion || undefined,
-                  })
-                } else {
-                  upgradeBatchMutation.mutate({
-                    nodeIds: upgradeTarget.nodes.map((n) => n.id),
-                    version: latestVersion || undefined,
-                  })
-                }
-              }}
-            >
-              {(upgradeSingleMutation.isPending || upgradeBatchMutation.isPending) && (
-                <Loader2 className="mr-1.5 size-4 animate-spin" />
-              )}
-              {t("nodes.mihomo.confirmUpgrade")}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+              {t("common.close")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

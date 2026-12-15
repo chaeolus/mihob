@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Loader2, RotateCcw, X } from "lucide-react"
+import { Loader2, RotateCcw, ShieldCheck, X } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
 import { ErrorState } from "@/components/common/CommonUI"
@@ -25,17 +25,20 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { api, queryKeys } from "@/lib/api"
 
 const DEFAULT_AGENT_IMAGE = "ghcr.io/tom2almighty/mihob-agent:latest"
+const DEFAULT_WATCHTOWER_IMAGE = "nickfedor/watchtower:latest"
 
 type DeploymentFormValues = {
   agent_image: string
+  watchtower_image: string
   acme_email?: string
+  cf_api_token?: string
   github_token?: string
-  github_proxy?: string
 }
 
 export function DeploymentTab() {
   const { t } = useTranslation()
   const qc = useQueryClient()
+  const [clearCfToken, setClearCfToken] = useState(false)
   const [clearGithubToken, setClearGithubToken] = useState(false)
 
   const query = useQuery({
@@ -47,9 +50,13 @@ export function DeploymentTab() {
     () =>
       z.object({
         agent_image: z.string().trim().min(1, t("settings.validation.agentImageRequired")),
+        watchtower_image: z
+          .string()
+          .trim()
+          .min(1, t("settings.validation.watchtowerImageRequired")),
         acme_email: z.string().trim().optional(),
+        cf_api_token: z.string().trim().optional(),
         github_token: z.string().trim().optional(),
-        github_proxy: z.string().trim().optional(),
       }),
     [t]
   )
@@ -58,9 +65,10 @@ export function DeploymentTab() {
     resolver: zodResolver(schema),
     defaultValues: {
       agent_image: DEFAULT_AGENT_IMAGE,
+      watchtower_image: DEFAULT_WATCHTOWER_IMAGE,
       acme_email: "",
+      cf_api_token: "",
       github_token: "",
-      github_proxy: "",
     },
   })
 
@@ -68,10 +76,12 @@ export function DeploymentTab() {
     if (query.data) {
       form.reset({
         agent_image: query.data.agent_image || DEFAULT_AGENT_IMAGE,
+        watchtower_image: query.data.watchtower_image || DEFAULT_WATCHTOWER_IMAGE,
         acme_email: query.data.acme_email || "",
+        cf_api_token: "",
         github_token: "",
-        github_proxy: query.data.github_proxy || "",
       })
+      setClearCfToken(false)
       setClearGithubToken(false)
     }
   }, [query.data, form])
@@ -80,12 +90,15 @@ export function DeploymentTab() {
     mutationFn: (v: DeploymentFormValues) =>
       api.updateSettings({
         agent_image: v.agent_image.trim(),
+        watchtower_image: v.watchtower_image.trim(),
         acme_email: (v.acme_email || "").trim(),
+        cf_api_token: clearCfToken ? "" : v.cf_api_token?.trim() || "",
+        clear_cf_api_token: clearCfToken,
         github_token: clearGithubToken ? "" : v.github_token?.trim() || "",
         clear_github_token: clearGithubToken,
-        github_proxy: (v.github_proxy || "").trim(),
       }),
     onSuccess: (updated) => {
+      setClearCfToken(false)
       setClearGithubToken(false)
       qc.setQueryData(queryKeys.settings, updated)
       qc.invalidateQueries({ queryKey: queryKeys.settings })
@@ -95,7 +108,8 @@ export function DeploymentTab() {
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const isDirty = form.formState.isDirty || clearGithubToken
+  const isDirty = form.formState.isDirty || clearCfToken || clearGithubToken
+  const hasSavedCfToken = Boolean(query.data?.has_cf_api_token) && !clearCfToken
   const hasSavedGithubToken = Boolean(query.data?.has_github_token) && !clearGithubToken
 
   return (
@@ -155,6 +169,37 @@ export function DeploymentTab() {
 
             <FormField
               control={form.control}
+              name="watchtower_image"
+              render={({ field }) => (
+                <FormItem>
+                  <div className="flex items-center justify-between gap-2">
+                    <FormLabel>{t("settings.watchtowerImage")}</FormLabel>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-7 px-2 text-xs text-muted-foreground hover:text-foreground"
+                      onClick={() =>
+                        form.setValue("watchtower_image", DEFAULT_WATCHTOWER_IMAGE, {
+                          shouldDirty: true,
+                          shouldValidate: true,
+                        })
+                      }
+                    >
+                      {t("settings.useDefaultImage")}
+                    </Button>
+                  </div>
+                  <FormControl>
+                    <Input className="font-mono text-xs sm:text-sm" {...field} />
+                  </FormControl>
+                  <FormDescription>{t("settings.watchtowerImageDesc")}</FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <FormField
+              control={form.control}
               name="acme_email"
               render={({ field }) => (
                 <FormItem>
@@ -163,6 +208,70 @@ export function DeploymentTab() {
                     <Input type="email" placeholder="ops@example.com" {...field} />
                   </FormControl>
                   <FormDescription>{t("settings.acmeEmailDesc")}</FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+
+            <Separator />
+
+            <FormField
+              control={form.control}
+              name="cf_api_token"
+              render={({ field }) => (
+                <FormItem>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <FormLabel>{t("settings.cfApiToken")}</FormLabel>
+                      {hasSavedCfToken && (
+                        <Badge variant="secondary" className="gap-1 font-mono text-xs font-normal">
+                          <ShieldCheck className="size-3 text-success" />
+                          {t("settings.cfApiTokenSavedBadge", {
+                            masked: query.data?.cf_api_token_masked || "****",
+                          })}
+                        </Badge>
+                      )}
+                      {clearCfToken && (
+                        <Badge variant="outline" className="text-xs font-normal text-destructive">
+                          {t("settings.tokenClearPending")}
+                        </Badge>
+                      )}
+                    </div>
+                    {hasSavedCfToken && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                        onClick={() => {
+                          setClearCfToken(true)
+                          form.setValue("cf_api_token", "")
+                        }}
+                      >
+                        <X className="mr-1 size-3" />
+                        {t("settings.cfApiTokenClear")}
+                      </Button>
+                    )}
+                  </div>
+                  <FormControl>
+                    <PasswordInput
+                      autoComplete="off"
+                      placeholder={
+                        hasSavedCfToken
+                          ? t("settings.cfApiTokenKeepPlaceholder")
+                          : t("settings.cfApiTokenPlaceholder")
+                      }
+                      className="font-mono text-xs sm:text-sm"
+                      {...field}
+                      onChange={(e) => {
+                        if (clearCfToken && e.target.value) {
+                          setClearCfToken(false)
+                        }
+                        field.onChange(e)
+                      }}
+                    />
+                  </FormControl>
+                  <FormDescription>{t("settings.cfApiTokenDesc")}</FormDescription>
                   <FormMessage />
                 </FormItem>
               )}
@@ -231,25 +340,6 @@ export function DeploymentTab() {
               )}
             />
 
-            <FormField
-              control={form.control}
-              name="github_proxy"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t("settings.geodata.githubProxy")}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder="https://ghfast.top/"
-                      className="font-mono text-xs sm:text-sm"
-                      {...field}
-                    />
-                  </FormControl>
-                  <FormDescription>{t("settings.geodata.githubProxyDesc")}</FormDescription>
-                  <FormMessage />
-                </FormItem>
-              )}
-            />
-
             <div className="flex items-center justify-between gap-2 border-t border-border pt-4">
               <div>
                 {isDirty && (
@@ -266,6 +356,7 @@ export function DeploymentTab() {
                     size="sm"
                     onClick={() => {
                       form.reset()
+                      setClearCfToken(false)
                       setClearGithubToken(false)
                     }}
                     disabled={saveMutation.isPending}
