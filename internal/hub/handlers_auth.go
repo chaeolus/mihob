@@ -387,8 +387,20 @@ func (s *Server) handleDashboardTrafficBreakdown(w http.ResponseWriter, r *http.
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	nodeFilter := db.NormalizeNodeFilter(r.URL.Query().Get("node_filter"))
-	breakdown, err := s.store.QueryTrafficBreakdownWithFilter(win, nodeFilter)
+	q := r.URL.Query()
+	nodeFilter := db.NormalizeNodeFilter(q.Get("node_filter"))
+	var nodeID, userID int64
+	if raw := strings.TrimSpace(q.Get("node_id")); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			nodeID = id
+		}
+	}
+	if raw := strings.TrimSpace(q.Get("user_id")); raw != "" {
+		if id, err := strconv.ParseInt(raw, 10, 64); err == nil && id > 0 {
+			userID = id
+		}
+	}
+	breakdown, err := s.store.QueryTrafficBreakdownFiltered(win, nodeFilter, nodeID, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

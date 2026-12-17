@@ -153,21 +153,29 @@ export function TrafficBreakdownTableCard({
     setPrevRangeKey(rangeKey)
     setPage(1)
     setNodeFilter("all")
+    setUserFilter("all")
     setExpandedBuckets({})
   }
+
+  const queryNodeId = tab === "records" && nodeFilter !== "all" ? Number(nodeFilter) || 0 : 0
+  const queryUserId = tab === "records" && userFilter !== "all" ? Number(userFilter) || 0 : 0
 
   const query = useQuery({
     queryKey: queryKeys.dashboardTrafficBreakdown(
       rangeParams.range,
       rangeParams.start ?? "",
       rangeParams.end ?? "",
-      nodeStatusFilter
+      nodeStatusFilter,
+      queryNodeId,
+      queryUserId
     ),
     queryFn: ({ signal }) =>
       api.dashboardTrafficBreakdown(
         {
           ...rangeParams,
           nodeFilter: nodeStatusFilter,
+          nodeId: queryNodeId,
+          userId: queryUserId,
         },
         signal
       ),
@@ -227,50 +235,16 @@ export function TrafficBreakdownTableCard({
 
   const filteredRecords = useMemo<FilteredRecordRow[]>(() => {
     const raw: TrafficBreakdownRecord[] = data?.records ?? []
-    const nid = nodeFilter !== "all" ? Number(nodeFilter) : 0
-    const uid = userFilter !== "all" ? Number(userFilter) : 0
-
-    const mapped: FilteredRecordRow[] = []
-    for (const rec of raw) {
-      if (nid > 0) {
-        const match = rec.nodes.find((n) => n.id === nid)
-        if (!match || match.total <= 0) continue
-        mapped.push({
-          bucket: rec.bucket,
-          upload: match.upload,
-          download: match.download,
-          total: match.total,
-          activeNodes: 1,
-          activeUsers: rec.active_users,
-          nodes: [match],
-          users: rec.users,
-        })
-      } else if (uid > 0) {
-        const match = rec.users.find((u) => u.id === uid)
-        if (!match || match.total <= 0) continue
-        mapped.push({
-          bucket: rec.bucket,
-          upload: match.upload,
-          download: match.download,
-          total: match.total,
-          activeNodes: rec.active_nodes,
-          activeUsers: 1,
-          nodes: rec.nodes,
-          users: [match],
-        })
-      } else {
-        mapped.push({
-          bucket: rec.bucket,
-          upload: rec.upload,
-          download: rec.download,
-          total: rec.total,
-          activeNodes: rec.active_nodes,
-          activeUsers: rec.active_users,
-          nodes: rec.nodes,
-          users: rec.users,
-        })
-      }
-    }
+    const mapped: FilteredRecordRow[] = raw.map((rec) => ({
+      bucket: rec.bucket,
+      upload: rec.upload,
+      download: rec.download,
+      total: rec.total,
+      activeNodes: rec.active_nodes,
+      activeUsers: rec.active_users,
+      nodes: rec.nodes,
+      users: rec.users,
+    }))
 
     const factor = sortDir === "desc" ? -1 : 1
     mapped.sort((a, b) => {
@@ -284,7 +258,7 @@ export function TrafficBreakdownTableCard({
       return (a.total - b.total) * factor
     })
     return mapped
-  }, [data?.records, nodeFilter, userFilter, sortField, sortDir])
+  }, [data?.records, sortField, sortDir])
 
   const filteredNodes = useMemo<TrafficBreakdownNode[]>(() => {
     const q = search.trim().toLowerCase()
@@ -437,9 +411,7 @@ export function TrafficBreakdownTableCard({
               <Select
                 value={nodeFilter}
                 onValueChange={(v) => {
-                  const next = v ?? "all"
-                  setNodeFilter(next)
-                  if (next !== "all") setUserFilter("all")
+                  setNodeFilter(v ?? "all")
                   setPage(1)
                 }}
               >
@@ -459,9 +431,7 @@ export function TrafficBreakdownTableCard({
               <Select
                 value={userFilter}
                 onValueChange={(v) => {
-                  const next = v ?? "all"
-                  setUserFilter(next)
-                  if (next !== "all") setNodeFilter("all")
+                  setUserFilter(v ?? "all")
                   setPage(1)
                 }}
               >

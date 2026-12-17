@@ -648,6 +648,8 @@ export interface TrafficBreakdown {
   timezone: string
   granularity: "hour" | "day"
   node_filter?: TrafficNodeFilter
+  node_id?: number
+  user_id?: number
   bucket_count: number
   summary: TrafficBreakdownSummary
   records: TrafficBreakdownRecord[]

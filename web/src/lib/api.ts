@@ -124,8 +124,10 @@ export const queryKeys = {
     range: DashboardRange,
     start = "",
     end = "",
-    nodeFilter: TrafficNodeFilter = "all"
-  ) => ["dashboard", "traffic-breakdown", range, start, end, nodeFilter] as const,
+    nodeFilter: TrafficNodeFilter = "all",
+    nodeId = 0,
+    userId = 0
+  ) => ["dashboard", "traffic-breakdown", range, start, end, nodeFilter, nodeId, userId] as const,
   dashboardTrafficDomains: (
     range: DashboardRange,
     start = "",
@@ -212,11 +214,20 @@ export const api = {
     return request<DashboardData>(`/api/dashboard?${qs.toString()}`, { signal })
   },
   dashboardTrafficBreakdown: (
-    params: (DashboardRangeParams & { nodeFilter?: TrafficNodeFilter }) | DashboardRange = "24h",
+    params:
+      | (DashboardRangeParams & {
+          nodeFilter?: TrafficNodeFilter
+          nodeId?: number
+          userId?: number
+        })
+      | DashboardRange = "24h",
     signal?: AbortSignal
   ) => {
-    const p: DashboardRangeParams & { nodeFilter?: TrafficNodeFilter } =
-      typeof params === "string" ? { range: params } : params
+    const p: DashboardRangeParams & {
+      nodeFilter?: TrafficNodeFilter
+      nodeId?: number
+      userId?: number
+    } = typeof params === "string" ? { range: params } : params
     const qs = new URLSearchParams({ range: p.range })
     if (p.range === "custom" && p.start && p.end) {
       qs.set("start", p.start)
@@ -224,6 +235,12 @@ export const api = {
     }
     if (p.nodeFilter && p.nodeFilter !== "all") {
       qs.set("node_filter", p.nodeFilter)
+    }
+    if (p.nodeId && p.nodeId > 0) {
+      qs.set("node_id", String(p.nodeId))
+    }
+    if (p.userId && p.userId > 0) {
+      qs.set("user_id", String(p.userId))
     }
     return request<TrafficBreakdown>(`/api/dashboard/traffic-breakdown?${qs.toString()}`, {
       signal,
@@ -587,10 +604,19 @@ export const api = {
     request<DatabaseVacuumResult>("/api/settings/database/vacuum", { method: "POST" }),
   cleanupDatabase: (body: {
     traffic_older_than_days?: number
+    traffic_clear_all?: boolean
+    traffic_start?: string
+    traffic_end?: string
     domain_traffic_older_than_days?: number
+    domain_traffic_clear_all?: boolean
+    domain_traffic_start?: string
+    domain_traffic_end?: string
     clear_notification_logs?: boolean
     clear_deleted_node_traffic?: boolean
     delete_expired_offline_nodes_days?: number
+    delete_all_expired_offline_nodes?: boolean
+    expired_nodes_start?: string
+    expired_nodes_end?: string
   }) =>
     request<DatabaseCleanupResult>("/api/settings/database/cleanup", {
       method: "POST",

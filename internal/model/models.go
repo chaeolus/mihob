@@ -744,6 +744,8 @@ type TrafficBreakdown struct {
 	Timezone    string                     `json:"timezone"`
 	Granularity string                     `json:"granularity"`
 	NodeFilter  string                     `json:"node_filter,omitempty"`
+	NodeID      int64                      `json:"node_id,omitempty"`
+	UserID      int64                      `json:"user_id,omitempty"`
 	BucketCount int                        `json:"bucket_count"`
 	Summary     TrafficBreakdownSummary    `json:"summary"`
 	Records     []TrafficBreakdownRecord   `json:"records"`
