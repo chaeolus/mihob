@@ -15,15 +15,15 @@ import (
 func ParseProcNetDev(content string) map[string][2]uint64 {
 	out := make(map[string][2]uint64)
 	for line := range strings.SplitSeq(content, "\n") {
-		colon := strings.IndexByte(line, ':')
-		if colon < 0 {
+		before, after, ok := strings.Cut(line, ":")
+		if !ok {
 			continue
 		}
-		iface := strings.TrimSpace(line[:colon])
+		iface := strings.TrimSpace(before)
 		if iface == "" || iface == "lo" {
 			continue
 		}
-		fields := strings.Fields(line[colon+1:])
+		fields := strings.Fields(after)
 		if len(fields) < 9 {
 			continue
 		}

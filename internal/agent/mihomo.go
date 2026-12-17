@@ -226,7 +226,7 @@ func (s *MihomoSupervisor) currentBinPath() string {
 func (s *MihomoSupervisor) pollVersionUntilReady(ctx context.Context) {
 	const maxAttempts = 20
 	delay := 600 * time.Millisecond
-	for attempt := 0; attempt < maxAttempts; attempt++ {
+	for range maxAttempts {
 		select {
 		case <-ctx.Done():
 			return
