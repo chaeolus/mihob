@@ -184,7 +184,11 @@ func (s *Store) QueryDomainTraffic(
 				}
 			}
 		}
+		nRowsErr := nRows.Err()
 		_ = nRows.Close()
+		if nRowsErr != nil {
+			return nil, nRowsErr
+		}
 
 		if normFilter == "normal" {
 			if len(normalIDs) == 0 {

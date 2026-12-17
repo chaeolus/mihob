@@ -257,7 +257,11 @@ func (s *Store) DeleteNode(id int64) error {
 				removedInbounds[inID] = true
 			}
 		}
+		inErr := inRows.Err()
 		_ = inRows.Close()
+		if inErr != nil {
+			return inErr
+		}
 	}
 
 	if _, err := tx.Exec(
@@ -292,7 +296,11 @@ func (s *Store) DeleteNode(id int64) error {
 				}
 			}
 		}
+		uErr := uRows.Err()
 		_ = uRows.Close()
+		if uErr != nil {
+			return uErr
+		}
 	}
 	now := time.Now().UTC()
 	for _, up := range updates {
@@ -528,7 +536,11 @@ func (s *Store) DeleteInbound(id int64) error {
 				}
 			}
 		}
+		uErr := uRows.Err()
 		_ = uRows.Close()
+		if uErr != nil {
+			return uErr
+		}
 	}
 	now := time.Now().UTC()
 	for _, up := range updates {

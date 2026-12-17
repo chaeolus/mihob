@@ -841,7 +841,11 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 			kv[k] = v
 		}
 	}
+	rowsErr := rows.Err()
 	_ = rows.Close()
+	if rowsErr != nil {
+		return nil, rowsErr
+	}
 
 	out := model.SystemSettings{
 		AgentImage:               "ghcr.io/tom2almighty/mihob-agent:latest",
