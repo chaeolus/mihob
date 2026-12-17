@@ -26,11 +26,17 @@ export function DateRangePicker({
   active,
   onChange,
   onClear,
+  placeholder,
+  align = "end",
+  disabled,
 }: {
   value: DateRangeValue | null
   active: boolean
   onChange: (next: DateRangeValue) => void
   onClear?: () => void
+  placeholder?: string
+  align?: "start" | "center" | "end"
+  disabled?: boolean
 }) {
   const { t, i18n } = useTranslation()
   const [open, setOpen] = useState(false)
@@ -100,7 +106,7 @@ export function DateRangePicker({
       ? value.start === value.end
         ? value.start
         : `${value.start} ~ ${value.end}`
-      : t("dashboard.customRange.trigger")
+      : (placeholder ?? t("dashboard.customRange.trigger"))
 
   return (
     <div className="inline-flex items-center gap-1">
@@ -111,6 +117,7 @@ export function DateRangePicker({
               type="button"
               variant={active ? "secondary" : "outline"}
               size="sm"
+              disabled={disabled}
               className={cn(
                 "h-8 gap-1.5 text-xs font-normal tabular-nums",
                 active &&
@@ -122,7 +129,7 @@ export function DateRangePicker({
           <CalendarIcon className="size-3.5 shrink-0 opacity-80" />
           <span>{displayLabel}</span>
         </PopoverTrigger>
-        <PopoverContent align="end" className="w-auto gap-0 p-0">
+        <PopoverContent align={align} className="w-auto gap-0 p-0">
           <div className="flex flex-wrap gap-1 border-b border-border px-3 py-2">
             {presets.map((p) => (
               <Button

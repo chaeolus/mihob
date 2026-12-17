@@ -129,6 +129,31 @@ func (s *Store) PruneOldDomainTraffic(keepDays int) (int64, error) {
 	return n, nil
 }
 
+// ClearAllDomainTraffic deletes all daily domain traffic records.
+func (s *Store) ClearAllDomainTraffic() (int64, error) {
+	res, err := s.db.Exec(`DELETE FROM traffic_domain_daily`)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	_, _ = s.PruneOrphanDeletedNodes()
+	return n, nil
+}
+
+// PruneDomainTrafficRange deletes daily domain traffic within [startDay, endDay] inclusive (YYYY-MM-DD).
+func (s *Store) PruneDomainTrafficRange(startDay, endDay string) (int64, error) {
+	if startDay == "" || endDay == "" || endDay < startDay {
+		return 0, nil
+	}
+	res, err := s.db.Exec(`DELETE FROM traffic_domain_daily WHERE bucket_day >= ? AND bucket_day <= ?`, startDay, endDay)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	_, _ = s.PruneOrphanDeletedNodes()
+	return n, nil
+}
+
 // CleanupDeletedNodeTraffic deletes historical traffic rows belonging to nodes that no longer exist
 // and removes all deleted_nodes name mappings.
 func (s *Store) CleanupDeletedNodeTraffic() (trafficDeleted, deletedNodesRemoved int64, err error) {
@@ -160,11 +185,53 @@ func (s *Store) CleanupDeletedNodeTraffic() (trafficDeleted, deletedNodesRemoved
 	return trafficDeleted, deletedNodesRemoved, nil
 }
 
+var hourlyTrafficTables = []string{
+	"traffic_hourly",
+	"traffic_user_hourly",
+	"traffic_user_node_hourly",
+	"traffic_protocol_hourly",
+}
+
+// ClearAllTrafficHistory deletes all hourly traffic history records across all traffic tables.
+func (s *Store) ClearAllTrafficHistory() (int64, error) {
+	var total int64
+	for _, tbl := range hourlyTrafficTables {
+		res, err := s.db.Exec(`DELETE FROM ` + tbl)
+		if err != nil {
+			return total, fmt.Errorf("clear %s: %w", tbl, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	_, _ = s.PruneOrphanDeletedNodes()
+	return total, nil
+}
+
+// PruneTrafficHistoryRange deletes hourly traffic records whose UTC bucket falls within [sinceUTCBkt, untilUTCBkt] inclusive.
+func (s *Store) PruneTrafficHistoryRange(sinceUTCBkt, untilUTCBkt string) (int64, error) {
+	if sinceUTCBkt == "" || untilUTCBkt == "" || untilUTCBkt < sinceUTCBkt {
+		return 0, nil
+	}
+	var total int64
+	for _, tbl := range hourlyTrafficTables {
+		res, err := s.db.Exec(`DELETE FROM `+tbl+` WHERE bucket >= ? AND bucket <= ?`, sinceUTCBkt, untilUTCBkt)
+		if err != nil {
+			return total, fmt.Errorf("prune %s range: %w", tbl, err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			total += n
+		}
+	}
+	_, _ = s.PruneOrphanDeletedNodes()
+	return total, nil
+}
+
 // CleanupMaintenanceData prunes old hourly traffic records and/or clears notification logs.
 func (s *Store) CleanupMaintenanceData(trafficOlderThanDays int, clearNotificationLogs bool) (trafficDeleted, logsDeleted int64, err error) {
 	if trafficOlderThanDays > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -trafficOlderThanDays).Truncate(time.Hour).Format("2006-01-02 15:00")
-		for _, tbl := range []string{"traffic_hourly", "traffic_user_hourly", "traffic_user_node_hourly", "traffic_protocol_hourly"} {
+		for _, tbl := range hourlyTrafficTables {
 			res, execErr := s.db.Exec(`DELETE FROM `+tbl+` WHERE bucket < ?`, cutoff)
 			if execErr != nil {
 				return trafficDeleted, 0, fmt.Errorf("prune %s: %w", tbl, execErr)

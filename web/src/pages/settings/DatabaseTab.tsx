@@ -7,6 +7,7 @@ import { Download, Loader2, RefreshCw, RotateCcw, Sparkles, Trash2 } from "lucid
 import { toast } from "sonner"
 import { z } from "zod"
 import { ErrorState } from "@/components/common/CommonUI"
+import { DateRangePicker, type DateRangeValue } from "@/components/common/DateRangePicker"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import {
   AlertDialog,
@@ -49,20 +50,29 @@ type PolicyFormValues = {
 }
 
 type PendingCleanupAction =
-  | { kind: "traffic"; days: number }
-  | { kind: "domain_traffic"; days: number }
+  | { kind: "traffic"; mode: "days"; days: number }
+  | { kind: "traffic"; mode: "all" }
+  | { kind: "traffic"; mode: "range"; range: DateRangeValue }
+  | { kind: "domain_traffic"; mode: "days"; days: number }
+  | { kind: "domain_traffic"; mode: "all" }
+  | { kind: "domain_traffic"; mode: "range"; range: DateRangeValue }
   | { kind: "deleted_nodes" }
   | { kind: "logs" }
-  | { kind: "expired_nodes"; days: number }
+  | { kind: "expired_nodes"; mode: "days"; days: number }
+  | { kind: "expired_nodes"; mode: "all" }
+  | { kind: "expired_nodes"; mode: "range"; range: DateRangeValue }
 
 export function DatabaseTab() {
   const { t } = useTranslation()
   const qc = useQueryClient()
   const [vacuumConfirmOpen, setVacuumConfirmOpen] = useState(false)
   const [pendingCleanup, setPendingCleanup] = useState<PendingCleanupAction | null>(null)
-  const [trafficDays, setTrafficDays] = useState<string>("90")
-  const [domainTrafficDays, setDomainTrafficDays] = useState<string>("30")
-  const [expiredOfflineDays, setExpiredOfflineDays] = useState<string>("30")
+  const [trafficMode, setTrafficMode] = useState<string>("90")
+  const [trafficRange, setTrafficRange] = useState<DateRangeValue | null>(null)
+  const [domainTrafficMode, setDomainTrafficMode] = useState<string>("30")
+  const [domainTrafficRange, setDomainTrafficRange] = useState<DateRangeValue | null>(null)
+  const [expiredOfflineMode, setExpiredOfflineMode] = useState<string>("30")
+  const [expiredOfflineRange, setExpiredOfflineRange] = useState<DateRangeValue | null>(null)
 
   const statsQuery = useQuery({
     queryKey: queryKeys.databaseStats,
@@ -153,14 +163,37 @@ export function DatabaseTab() {
     mutationFn: (action: PendingCleanupAction) => {
       switch (action.kind) {
         case "traffic":
+          if (action.mode === "all") return api.cleanupDatabase({ traffic_clear_all: true })
+          if (action.mode === "range") {
+            return api.cleanupDatabase({
+              traffic_start: action.range.start,
+              traffic_end: action.range.end,
+            })
+          }
           return api.cleanupDatabase({ traffic_older_than_days: action.days })
         case "domain_traffic":
+          if (action.mode === "all") return api.cleanupDatabase({ domain_traffic_clear_all: true })
+          if (action.mode === "range") {
+            return api.cleanupDatabase({
+              domain_traffic_start: action.range.start,
+              domain_traffic_end: action.range.end,
+            })
+          }
           return api.cleanupDatabase({ domain_traffic_older_than_days: action.days })
         case "deleted_nodes":
           return api.cleanupDatabase({ clear_deleted_node_traffic: true })
         case "logs":
           return api.cleanupDatabase({ clear_notification_logs: true })
         case "expired_nodes":
+          if (action.mode === "all") {
+            return api.cleanupDatabase({ delete_all_expired_offline_nodes: true })
+          }
+          if (action.mode === "range") {
+            return api.cleanupDatabase({
+              expired_nodes_start: action.range.start,
+              expired_nodes_end: action.range.end,
+            })
+          }
           return api.cleanupDatabase({ delete_expired_offline_nodes_days: action.days })
       }
     },
@@ -198,12 +231,32 @@ export function DatabaseTab() {
       case "traffic":
         return {
           title: t("settings.database.confirmTrafficTitle"),
-          desc: t("settings.database.confirmTrafficDesc", { days: pendingCleanup.days }),
+          desc:
+            pendingCleanup.mode === "all"
+              ? t("settings.database.confirmTrafficAllDesc", {
+                  count: trafficRows.toLocaleString(),
+                })
+              : pendingCleanup.mode === "range"
+                ? t("settings.database.confirmTrafficRangeDesc", {
+                    start: pendingCleanup.range.start,
+                    end: pendingCleanup.range.end,
+                  })
+                : t("settings.database.confirmTrafficDesc", { days: pendingCleanup.days }),
         }
       case "domain_traffic":
         return {
           title: t("settings.database.confirmDomainTitle"),
-          desc: t("settings.database.confirmDomainDesc", { days: pendingCleanup.days }),
+          desc:
+            pendingCleanup.mode === "all"
+              ? t("settings.database.confirmDomainAllDesc", {
+                  count: domainRows.toLocaleString(),
+                })
+              : pendingCleanup.mode === "range"
+                ? t("settings.database.confirmDomainRangeDesc", {
+                    start: pendingCleanup.range.start,
+                    end: pendingCleanup.range.end,
+                  })
+                : t("settings.database.confirmDomainDesc", { days: pendingCleanup.days }),
         }
       case "deleted_nodes":
         return {
@@ -218,10 +271,18 @@ export function DatabaseTab() {
       case "expired_nodes":
         return {
           title: t("settings.database.confirmExpiredNodesTitle"),
-          desc: t("settings.database.confirmExpiredNodesDesc", { days: pendingCleanup.days }),
+          desc:
+            pendingCleanup.mode === "all"
+              ? t("settings.database.confirmExpiredNodesAllDesc")
+              : pendingCleanup.mode === "range"
+                ? t("settings.database.confirmExpiredNodesRangeDesc", {
+                    start: pendingCleanup.range.start,
+                    end: pendingCleanup.range.end,
+                  })
+                : t("settings.database.confirmExpiredNodesDesc", { days: pendingCleanup.days }),
         }
     }
-  }, [pendingCleanup, deletedNodesCount, logsCount, t])
+  }, [pendingCleanup, trafficRows, domainRows, deletedNodesCount, logsCount, t])
 
   return (
     <div className="space-y-6">
@@ -608,8 +669,8 @@ export function DatabaseTab() {
                 {t("settings.database.pruneTrafficDesc")}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Select value={trafficDays} onValueChange={(v) => v && setTrafficDays(v)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={trafficMode} onValueChange={(v) => v && setTrafficMode(v)}>
                 <SelectTrigger className="h-8 w-40 text-xs">
                   <SelectValue />
                 </SelectTrigger>
@@ -626,20 +687,48 @@ export function DatabaseTab() {
                   <SelectItem value="365">
                     {t("settings.database.pruneDays", { days: 365 })}
                   </SelectItem>
+                  <SelectItem value="custom">{t("settings.database.pruneCustomRange")}</SelectItem>
+                  <SelectItem value="all">{t("settings.database.pruneAll")}</SelectItem>
                 </SelectContent>
               </Select>
+              {trafficMode === "custom" && (
+                <DateRangePicker
+                  value={trafficRange}
+                  active={Boolean(trafficRange)}
+                  placeholder={t("settings.database.selectDateRange")}
+                  onChange={setTrafficRange}
+                  onClear={() => setTrafficRange(null)}
+                  disabled={cleanupMutation.isPending}
+                />
+              )}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                disabled={trafficRows === 0 || cleanupMutation.isPending}
-                onClick={() =>
-                  setPendingCleanup({ kind: "traffic", days: Number(trafficDays) || 90 })
+                disabled={
+                  trafficRows === 0 ||
+                  cleanupMutation.isPending ||
+                  (trafficMode === "custom" && !trafficRange)
                 }
+                onClick={() => {
+                  if (trafficMode === "all") {
+                    setPendingCleanup({ kind: "traffic", mode: "all" })
+                  } else if (trafficMode === "custom" && trafficRange) {
+                    setPendingCleanup({ kind: "traffic", mode: "range", range: trafficRange })
+                  } else {
+                    setPendingCleanup({
+                      kind: "traffic",
+                      mode: "days",
+                      days: Number(trafficMode) || 90,
+                    })
+                  }
+                }}
               >
                 <Trash2 className="mr-1.5 size-3.5" />
-                {t("settings.database.pruneActionBtn")}
+                {trafficMode === "all"
+                  ? t("settings.database.clearActionBtn")
+                  : t("settings.database.pruneActionBtn")}
               </Button>
             </div>
           </div>
@@ -662,8 +751,8 @@ export function DatabaseTab() {
                 {t("settings.database.pruneDomainTrafficDesc")}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Select value={domainTrafficDays} onValueChange={(v) => v && setDomainTrafficDays(v)}>
+            <div className="flex flex-wrap items-center gap-2">
+              <Select value={domainTrafficMode} onValueChange={(v) => v && setDomainTrafficMode(v)}>
                 <SelectTrigger className="h-8 w-40 text-xs">
                   <SelectValue />
                 </SelectTrigger>
@@ -675,23 +764,52 @@ export function DatabaseTab() {
                   <SelectItem value="90">
                     {t("settings.database.pruneDays", { days: 90 })}
                   </SelectItem>
+                  <SelectItem value="custom">{t("settings.database.pruneCustomRange")}</SelectItem>
+                  <SelectItem value="all">{t("settings.database.pruneAll")}</SelectItem>
                 </SelectContent>
               </Select>
+              {domainTrafficMode === "custom" && (
+                <DateRangePicker
+                  value={domainTrafficRange}
+                  active={Boolean(domainTrafficRange)}
+                  placeholder={t("settings.database.selectDateRange")}
+                  onChange={setDomainTrafficRange}
+                  onClear={() => setDomainTrafficRange(null)}
+                  disabled={cleanupMutation.isPending}
+                />
+              )}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                disabled={domainRows === 0 || cleanupMutation.isPending}
-                onClick={() =>
-                  setPendingCleanup({
-                    kind: "domain_traffic",
-                    days: Number(domainTrafficDays) || 30,
-                  })
+                disabled={
+                  domainRows === 0 ||
+                  cleanupMutation.isPending ||
+                  (domainTrafficMode === "custom" && !domainTrafficRange)
                 }
+                onClick={() => {
+                  if (domainTrafficMode === "all") {
+                    setPendingCleanup({ kind: "domain_traffic", mode: "all" })
+                  } else if (domainTrafficMode === "custom" && domainTrafficRange) {
+                    setPendingCleanup({
+                      kind: "domain_traffic",
+                      mode: "range",
+                      range: domainTrafficRange,
+                    })
+                  } else {
+                    setPendingCleanup({
+                      kind: "domain_traffic",
+                      mode: "days",
+                      days: Number(domainTrafficMode) || 30,
+                    })
+                  }
+                }}
               >
                 <Trash2 className="mr-1.5 size-3.5" />
-                {t("settings.database.pruneActionBtn")}
+                {domainTrafficMode === "all"
+                  ? t("settings.database.clearActionBtn")
+                  : t("settings.database.pruneActionBtn")}
               </Button>
             </div>
           </div>
@@ -706,10 +824,10 @@ export function DatabaseTab() {
                 {t("settings.database.pruneExpiredNodesDesc")}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Select
-                value={expiredOfflineDays}
-                onValueChange={(v) => v && setExpiredOfflineDays(v)}
+                value={expiredOfflineMode}
+                onValueChange={(v) => v && setExpiredOfflineMode(v)}
               >
                 <SelectTrigger className="h-8 w-44 text-xs">
                   <SelectValue />
@@ -727,23 +845,53 @@ export function DatabaseTab() {
                   <SelectItem value="90">
                     {t("settings.database.pruneExpiredNodesDays", { days: 90 })}
                   </SelectItem>
+                  <SelectItem value="custom">
+                    {t("settings.database.pruneExpiredNodesCustomRange")}
+                  </SelectItem>
+                  <SelectItem value="all">{t("settings.database.pruneExpiredNodesAll")}</SelectItem>
                 </SelectContent>
               </Select>
+              {expiredOfflineMode === "custom" && (
+                <DateRangePicker
+                  value={expiredOfflineRange}
+                  active={Boolean(expiredOfflineRange)}
+                  placeholder={t("settings.database.selectDateRange")}
+                  onChange={setExpiredOfflineRange}
+                  onClear={() => setExpiredOfflineRange(null)}
+                  disabled={cleanupMutation.isPending}
+                />
+              )}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                disabled={cleanupMutation.isPending}
-                onClick={() =>
-                  setPendingCleanup({
-                    kind: "expired_nodes",
-                    days: Number(expiredOfflineDays) || 30,
-                  })
+                disabled={
+                  cleanupMutation.isPending ||
+                  (expiredOfflineMode === "custom" && !expiredOfflineRange)
                 }
+                onClick={() => {
+                  if (expiredOfflineMode === "all") {
+                    setPendingCleanup({ kind: "expired_nodes", mode: "all" })
+                  } else if (expiredOfflineMode === "custom" && expiredOfflineRange) {
+                    setPendingCleanup({
+                      kind: "expired_nodes",
+                      mode: "range",
+                      range: expiredOfflineRange,
+                    })
+                  } else {
+                    setPendingCleanup({
+                      kind: "expired_nodes",
+                      mode: "days",
+                      days: Number(expiredOfflineMode) || 30,
+                    })
+                  }
+                }}
               >
                 <Trash2 className="mr-1.5 size-3.5" />
-                {t("settings.database.pruneActionBtn")}
+                {expiredOfflineMode === "all"
+                  ? t("settings.database.clearActionBtn")
+                  : t("settings.database.pruneActionBtn")}
               </Button>
             </div>
           </div>

@@ -1,8 +1,12 @@
 package hub
 
 import (
+	"fmt"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/mihob/mihob/internal/model"
 )
 
 type runtimeConfigInfo struct {
@@ -54,10 +58,7 @@ func (s *Server) handleVacuumDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	reclaimed := beforeBytes - afterBytes
-	if reclaimed < 0 {
-		reclaimed = 0
-	}
+	reclaimed := max(beforeBytes-afterBytes, 0)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"before_bytes":    beforeBytes,
 		"after_bytes":     afterBytes,
@@ -66,13 +67,64 @@ func (s *Server) handleVacuumDatabase(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type parsedCleanupDateRange struct {
+	active       bool
+	startStr     string
+	endStr       string
+	startLoc     time.Time
+	endExclusive time.Time
+	sinceUTCBkt  string
+	untilUTCBkt  string
+}
+
+func parseCleanupDateRange(startRaw, endRaw string, loc *time.Location) (parsedCleanupDateRange, error) {
+	startStr := strings.TrimSpace(startRaw)
+	endStr := strings.TrimSpace(endRaw)
+	if startStr == "" && endStr == "" {
+		return parsedCleanupDateRange{}, nil
+	}
+	if startStr == "" || endStr == "" {
+		return parsedCleanupDateRange{}, fmt.Errorf("start and end dates are both required (YYYY-MM-DD)")
+	}
+	if loc == nil {
+		loc = time.UTC
+	}
+	startDay, err1 := time.ParseInLocation("2006-01-02", startStr, loc)
+	endDay, err2 := time.ParseInLocation("2006-01-02", endStr, loc)
+	if err1 != nil || err2 != nil {
+		return parsedCleanupDateRange{}, fmt.Errorf("invalid date format, expected YYYY-MM-DD")
+	}
+	if endDay.Before(startDay) {
+		return parsedCleanupDateRange{}, fmt.Errorf("end date cannot be before start date")
+	}
+	endHourLoc := time.Date(endDay.Year(), endDay.Month(), endDay.Day(), 23, 0, 0, 0, loc)
+	return parsedCleanupDateRange{
+		active:       true,
+		startStr:     startStr,
+		endStr:       endStr,
+		startLoc:     startDay,
+		endExclusive: endDay.AddDate(0, 0, 1),
+		sinceUTCBkt:  startDay.UTC().Format("2006-01-02 15:00"),
+		untilUTCBkt:  endHourLoc.UTC().Format("2006-01-02 15:00"),
+	}, nil
+}
+
 func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		TrafficOlderThanDays          int  `json:"traffic_older_than_days"`
-		DomainTrafficOlderThanDays    int  `json:"domain_traffic_older_than_days"`
-		ClearNotificationLogs         bool `json:"clear_notification_logs"`
-		ClearDeletedNodeTraffic       bool `json:"clear_deleted_node_traffic"`
-		DeleteExpiredOfflineNodesDays int  `json:"delete_expired_offline_nodes_days"`
+		TrafficOlderThanDays          int    `json:"traffic_older_than_days"`
+		TrafficClearAll               bool   `json:"traffic_clear_all"`
+		TrafficStart                  string `json:"traffic_start"`
+		TrafficEnd                    string `json:"traffic_end"`
+		DomainTrafficOlderThanDays    int    `json:"domain_traffic_older_than_days"`
+		DomainTrafficClearAll         bool   `json:"domain_traffic_clear_all"`
+		DomainTrafficStart            string `json:"domain_traffic_start"`
+		DomainTrafficEnd              string `json:"domain_traffic_end"`
+		ClearNotificationLogs         bool   `json:"clear_notification_logs"`
+		ClearDeletedNodeTraffic       bool   `json:"clear_deleted_node_traffic"`
+		DeleteExpiredOfflineNodesDays int    `json:"delete_expired_offline_nodes_days"`
+		DeleteAllExpiredOfflineNodes  bool   `json:"delete_all_expired_offline_nodes"`
+		ExpiredNodesStart             string `json:"expired_nodes_start"`
+		ExpiredNodesEnd               string `json:"expired_nodes_end"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -82,23 +134,94 @@ func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "days parameters must be >= 0")
 		return
 	}
-	if req.TrafficOlderThanDays == 0 &&
-		req.DomainTrafficOlderThanDays == 0 &&
+
+	_, loc := s.store.GetEffectiveLocation()
+	trafficRange, err := parseCleanupDateRange(req.TrafficStart, req.TrafficEnd, loc)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "traffic range: "+err.Error())
+		return
+	}
+	domainRange, err := parseCleanupDateRange(req.DomainTrafficStart, req.DomainTrafficEnd, loc)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "domain traffic range: "+err.Error())
+		return
+	}
+	expiredRange, err := parseCleanupDateRange(req.ExpiredNodesStart, req.ExpiredNodesEnd, loc)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "expired nodes range: "+err.Error())
+		return
+	}
+
+	hasTrafficAction := req.TrafficClearAll || trafficRange.active || req.TrafficOlderThanDays > 0
+	hasDomainAction := req.DomainTrafficClearAll || domainRange.active || req.DomainTrafficOlderThanDays > 0
+	hasExpiredAction := req.DeleteAllExpiredOfflineNodes || expiredRange.active || req.DeleteExpiredOfflineNodesDays > 0
+
+	if !hasTrafficAction &&
+		!hasDomainAction &&
 		!req.ClearNotificationLogs &&
 		!req.ClearDeletedNodeTraffic &&
-		req.DeleteExpiredOfflineNodesDays == 0 {
+		!hasExpiredAction {
 		writeError(w, http.StatusBadRequest, "select at least one cleanup action")
 		return
 	}
 
-	trafficDeleted, logsDeleted, err := s.store.CleanupMaintenanceData(req.TrafficOlderThanDays, req.ClearNotificationLogs)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
+	var trafficDeleted, logsDeleted int64
+	if req.TrafficClearAll {
+		n, err := s.store.ClearAllTrafficHistory()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		trafficDeleted = n
+		if req.ClearNotificationLogs {
+			_, lDel, err := s.store.CleanupMaintenanceData(0, true)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			logsDeleted = lDel
+		}
+	} else if trafficRange.active {
+		n, err := s.store.PruneTrafficHistoryRange(trafficRange.sinceUTCBkt, trafficRange.untilUTCBkt)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		trafficDeleted = n
+		if req.ClearNotificationLogs {
+			_, lDel, err := s.store.CleanupMaintenanceData(0, true)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			logsDeleted = lDel
+		}
+	} else {
+		tDel, lDel, err := s.store.CleanupMaintenanceData(req.TrafficOlderThanDays, req.ClearNotificationLogs)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		trafficDeleted = tDel
+		logsDeleted = lDel
 	}
 
 	var domainTrafficDeleted int64
-	if req.DomainTrafficOlderThanDays > 0 {
+	if req.DomainTrafficClearAll {
+		n, err := s.store.ClearAllDomainTraffic()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		domainTrafficDeleted = n
+	} else if domainRange.active {
+		n, err := s.store.PruneDomainTrafficRange(domainRange.startStr, domainRange.endStr)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		domainTrafficDeleted = n
+	} else if req.DomainTrafficOlderThanDays > 0 {
 		n, err := s.store.PruneOldDomainTraffic(req.DomainTrafficOlderThanDays)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -108,9 +231,28 @@ func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var expiredNodesDeleted int64
-	if req.DeleteExpiredOfflineNodesDays > 0 {
+	if hasExpiredAction {
 		now := time.Now().UTC()
 		grace := time.Duration(req.DeleteExpiredOfflineNodesDays) * 24 * time.Hour
+		startUTC := expiredRange.startLoc.UTC()
+		endExclUTC := expiredRange.endExclusive.UTC()
+
+		matchesExpiredTarget := func(n model.Node) bool {
+			if n.ExpireAt == nil || n.CanAutoRenew() || !n.IsExpired(now) {
+				return false
+			}
+			if s.ws != nil && s.ws.IsNodeOnline(n.ID) {
+				return false
+			}
+			if req.DeleteAllExpiredOfflineNodes {
+				return true
+			}
+			if expiredRange.active {
+				return !n.ExpireAt.Before(startUTC) && n.ExpireAt.Before(endExclUTC)
+			}
+			return now.Sub(*n.ExpireAt) >= grace
+		}
+
 		nodes, err := s.store.ListNodes()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
@@ -120,7 +262,7 @@ func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 		if s.ws != nil {
 			if _, g, gErr := s.ws.BuildServerGenOptions(); gErr == nil && g != nil {
 				for _, n := range nodes {
-					if n.ExpireAt != nil && !n.CanAutoRenew() && n.IsExpired(now) && now.Sub(*n.ExpireAt) >= grace && !s.ws.IsNodeOnline(n.ID) {
+					if matchesExpiredTarget(n) {
 						affectedNodes = append(affectedNodes, g.TargetsByNode[n.ID]...)
 						affectedNodes = append(affectedNodes, g.ReferrersByNode[n.ID]...)
 					}
@@ -128,13 +270,7 @@ func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, n := range nodes {
-			if n.ExpireAt == nil || n.CanAutoRenew() || !n.IsExpired(now) {
-				continue
-			}
-			if now.Sub(*n.ExpireAt) < grace {
-				continue
-			}
-			if s.ws != nil && s.ws.IsNodeOnline(n.ID) {
+			if !matchesExpiredTarget(n) {
 				continue
 			}
 			if err := s.store.DeleteNode(n.ID); err != nil {
