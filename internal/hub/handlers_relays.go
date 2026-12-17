@@ -60,19 +60,17 @@ func (s *Server) handleCreateRelayPool(w http.ResponseWriter, r *http.Request) {
 		enabled = *req.Enabled
 	}
 	pool := &model.RelayPool{
-		Name:        req.Name,
-		Enabled:     enabled,
-		DefaultHost: req.DefaultHost,
-		TrafficQuota: model.TrafficQuota{
-			TrafficLimit:       req.TrafficLimit,
-			TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
-			TrafficMultiplier:  req.TrafficMultiplier,
-			ResetDay:           req.ResetDay,
-			ExpireAt:           req.ExpireAt,
-			BillingCycle:       req.BillingCycle,
-			AutoRenew:          req.AutoRenew,
-		},
-		Remark: req.Remark,
+		Name:               req.Name,
+		Enabled:            enabled,
+		DefaultHost:        req.DefaultHost,
+		TrafficLimit:       req.TrafficLimit,
+		TrafficBillingMode: model.NormalizeTrafficBillingMode(req.TrafficBillingMode),
+		TrafficMultiplier:  req.TrafficMultiplier,
+		ResetDay:           req.ResetDay,
+		ExpireAt:           req.ExpireAt,
+		BillingCycle:       req.BillingCycle,
+		AutoRenew:          req.AutoRenew,
+		Remark:             req.Remark,
 	}
 	if err := s.relay.ValidateAndNormalizePool(pool); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())

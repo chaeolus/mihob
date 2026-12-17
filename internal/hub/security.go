@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,12 +26,6 @@ const (
 
 func isDisallowedRemoteIP(ip net.IP) bool {
 	return safenet.IsDisallowedIP(ip)
-}
-
-// isTrustedProxyIP reports whether a direct TCP peer is a local/private reverse proxy
-// (or MIHOB_TRUST_PROXY=true / config security.trust_proxy is configured).
-func isTrustedProxyIP(remoteAddr string) bool {
-	return isTrustedProxyIPWithFlag(remoteAddr, false)
 }
 
 func isTrustedProxyIPWithFlag(remoteAddr string, forceTrust bool) bool {
@@ -58,7 +53,7 @@ func isTrustedProxyIPWithFlag(remoteAddr string, forceTrust bool) bool {
 func extractClientIPFromXFF(headers []string) string {
 	var ips []string
 	for _, h := range headers {
-		for _, part := range strings.Split(h, ",") {
+		for part := range strings.SplitSeq(h, ",") {
 			cand := strings.TrimSpace(part)
 			if cand == "" {
 				continue
@@ -71,9 +66,9 @@ func extractClientIPFromXFF(headers []string) string {
 	if len(ips) == 0 {
 		return ""
 	}
-	for i := len(ips) - 1; i >= 0; i-- {
-		if !isLocalOrPrivateIP(ips[i]) {
-			return ips[i]
+	for _, ip := range slices.Backward(ips) {
+		if !isLocalOrPrivateIP(ip) {
+			return ip
 		}
 	}
 	// Purely LAN/private deployment: all hops are private, use the outermost hop.

@@ -226,7 +226,7 @@ func TestTrustedRealIPRightToLeftAndBoundedLimiter(t *testing.T) {
 	for range loginFailureLockoutCount {
 		lim.RecordFailure("203.0.113.1", now)
 	}
-	for i := 0; i < maxLoginRateLimiterEntries+100; i++ {
+	for i := range maxLoginRateLimiterEntries + 100 {
 		lim.Allow(fmt.Sprintf("198.51.%d.%d", i/250, i%250), now.Add(time.Duration(i)*time.Millisecond))
 	}
 	if len(lim.entries) > maxLoginRateLimiterEntries {

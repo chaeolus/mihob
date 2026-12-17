@@ -20,26 +20,22 @@ func TestDomainTrafficNodeFilterAndDeletedNodeCleanup(t *testing.T) {
 	past := now.Add(-48 * time.Hour)
 
 	normalNode := &model.Node{
-		Name:    "JP-Normal",
-		Host:    "jp.example.com",
-		Enabled: true,
-		TrafficQuota: model.TrafficQuota{
-			ExpireAt:     &future,
-			BillingCycle: "monthly",
-			AutoRenew:    true,
-		},
+		Name:         "JP-Normal",
+		Host:         "jp.example.com",
+		Enabled:      true,
+		ExpireAt:     &future,
+		BillingCycle: "monthly",
+		AutoRenew:    true,
 	}
 	if err := store.CreateNode(normalNode); err != nil {
 		t.Fatalf("CreateNode normal: %v", err)
 	}
 
 	expiredNode := &model.Node{
-		Name:    "US-Expired",
-		Host:    "us.example.com",
-		Enabled: true,
-		TrafficQuota: model.TrafficQuota{
-			ExpireAt: &past,
-		},
+		Name:     "US-Expired",
+		Host:     "us.example.com",
+		Enabled:  true,
+		ExpireAt: &past,
 	}
 	if err := store.CreateNode(expiredNode); err != nil {
 		t.Fatalf("CreateNode expired: %v", err)

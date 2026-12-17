@@ -80,12 +80,12 @@ func TestAdvanceExpireAtAndNodeActive(t *testing.T) {
 	}
 
 	// Node IsActive / IsNormal checks expiration
-	expiredNode := &Node{Enabled: true, TrafficQuota: TrafficQuota{ExpireAt: &exp}}
+	expiredNode := &Node{Enabled: true, ExpireAt: &exp}
 	if expiredNode.IsActive(now) || expiredNode.IsNormal(now) {
 		t.Fatalf("expired node must not be active or normal")
 	}
 	future := now.Add(48 * time.Hour)
-	validNode := &Node{Enabled: true, TrafficQuota: TrafficQuota{ExpireAt: &future}}
+	validNode := &Node{Enabled: true, ExpireAt: &future}
 	if !validNode.IsActive(now) || !validNode.IsNormal(now) {
 		t.Fatalf("valid node should be active and normal")
 	}

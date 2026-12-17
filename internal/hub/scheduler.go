@@ -89,24 +89,20 @@ func (s *Scheduler) runACMERenewAsync() {
 	if !s.acmeRenewing.CompareAndSwap(false, true) {
 		return
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer s.acmeRenewing.Store(false)
 		s.tickACMERenew()
-	}()
+	})
 }
 
 func (s *Scheduler) runTrafficPruneAsync() {
 	if !s.pruning.CompareAndSwap(false, true) {
 		return
 	}
-	s.wg.Add(1)
-	go func() {
-		defer s.wg.Done()
+	s.wg.Go(func() {
 		defer s.pruning.Store(false)
 		s.tickTrafficPrune()
-	}()
+	})
 }
 
 func trafficRetentionDays() int {
@@ -139,10 +135,6 @@ func (s *Scheduler) tickTrafficPrune() {
 			log.Printf("[scheduler] prune domain traffic failed: %v", err)
 		}
 	}
-}
-
-func (s *Scheduler) tickExpirationAndResets() {
-	s.tickExpirationAndResetsWithContext(context.Background())
 }
 
 func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context) {

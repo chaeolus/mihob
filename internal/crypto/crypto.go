@@ -284,13 +284,11 @@ type AdminClaims struct {
 func SignAdminJWT(secret string, adminID int64, username string, ttl time.Duration) (string, error) {
 	now := time.Now()
 	claims := AdminClaims{
-		AdminID:  adminID,
-		Username: username,
-		RegisteredClaims: jwt.RegisteredClaims{
-			IssuedAt:  jwt.NewNumericDate(now),
-			ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
-			Issuer:    "mihob",
-		},
+		AdminID:   adminID,
+		Username:  username,
+		IssuedAt:  jwt.NewNumericDate(now),
+		ExpiresAt: jwt.NewNumericDate(now.Add(ttl)),
+		Issuer:    "mihob",
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return tok.SignedString([]byte(secret))

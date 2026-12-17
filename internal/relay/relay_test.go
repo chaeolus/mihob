@@ -185,14 +185,12 @@ func TestPlanNodeServerAndClientEntries(t *testing.T) {
 	}
 
 	activePool := model.RelayPool{
-		ID:          poolID,
-		Name:        "Transit-A",
-		Enabled:     true,
-		DefaultHost: "transit-a.example.net",
-		TrafficQuota: model.TrafficQuota{
-			TrafficLimit: 1000,
-			TrafficUsed:  200,
-		},
+		ID:           poolID,
+		Name:         "Transit-A",
+		Enabled:      true,
+		DefaultHost:  "transit-a.example.net",
+		TrafficLimit: 1000,
+		TrafficUsed:  200,
 	}
 	extRoute := model.RelayRoute{
 		ID:              100,
@@ -252,15 +250,13 @@ func TestServiceApplyTrafficDeduplicatesSamePoolAndTripsQuota(t *testing.T) {
 	store.nodes[nodeID] = model.Node{ID: nodeID, Name: "HK", Host: "hk.example.com", Enabled: true}
 	store.inbounds[inID] = model.Inbound{ID: inID, NodeID: nodeID, Name: "ss-transit", Listen: "0.0.0.0", Port: 9443, Enabled: true}
 	store.pools[poolID] = model.RelayPool{
-		ID:      poolID,
-		Name:    "Transit-Pool",
-		Enabled: true,
-		TrafficQuota: model.TrafficQuota{
-			TrafficLimit:       1000,
-			TrafficUsed:        200,
-			TrafficBillingMode: model.TrafficBillingBidirectional,
-			TrafficMultiplier:  2.5,
-		},
+		ID:                 poolID,
+		Name:               "Transit-Pool",
+		Enabled:            true,
+		TrafficLimit:       1000,
+		TrafficUsed:        200,
+		TrafficBillingMode: model.TrafficBillingBidirectional,
+		TrafficMultiplier:  2.5,
 	}
 	// Two external routes in the SAME pool targeting the same inbound should NOT block or double count.
 	store.routes = []model.RelayRoute{
@@ -295,15 +291,13 @@ func TestServiceTickResetsAndExpiresPools(t *testing.T) {
 	store.nodes[nodeID] = model.Node{ID: nodeID, Name: "JP", Host: "jp.example.com", Enabled: true}
 	store.inbounds[inID] = model.Inbound{ID: inID, NodeID: nodeID, Name: "ss-relay", Listen: "0.0.0.0", Port: 9443, Enabled: true}
 	store.pools[poolID] = model.RelayPool{
-		ID:      poolID,
-		Name:    "Transit-5",
-		Enabled: true,
-		TrafficQuota: model.TrafficQuota{
-			TrafficLimit: 1000,
-			TrafficUsed:  1000,
-			ResetDay:     10,
-			ExpireAt:     &exp,
-		},
+		ID:           poolID,
+		Name:         "Transit-5",
+		Enabled:      true,
+		TrafficLimit: 1000,
+		TrafficUsed:  1000,
+		ResetDay:     10,
+		ExpireAt:     &exp,
 	}
 	store.routes = []model.RelayRoute{
 		{ID: 1, Enabled: true, Mode: model.RelayRouteModeExternal, PoolID: &poolID, EntryHost: "a.example.net", EntryPort: 10001, TargetInboundID: &inID},

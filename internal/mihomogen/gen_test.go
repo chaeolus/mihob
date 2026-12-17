@@ -30,7 +30,7 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 
 	node := &model.Node{
 		ID: 1, Name: "JP-Tokyo", Host: "jp.example.com", Enabled: true,
-		TrafficQuota: model.TrafficQuota{TrafficMultiplier: 1.0},
+		TrafficMultiplier: 1.0,
 	}
 	padMin, padMax := 5, 15
 	pureDownlink := true
@@ -1459,14 +1459,12 @@ func TestExternalRelaySubscriptionAndHardCutoff(t *testing.T) {
 	}
 	poolID := int64(7)
 	pool := model.RelayPool{
-		ID:          poolID,
-		Name:        "Transit-A",
-		Enabled:     true,
-		DefaultHost: "transit-a.example.net",
-		TrafficQuota: model.TrafficQuota{
-			TrafficLimit: 1000,
-			TrafficUsed:  200,
-		},
+		ID:           poolID,
+		Name:         "Transit-A",
+		Enabled:      true,
+		DefaultHost:  "transit-a.example.net",
+		TrafficLimit: 1000,
+		TrafficUsed:  200,
 	}
 	extRoute := model.RelayRoute{
 		ID: 50, Name: "Transit-Line", Enabled: true,
