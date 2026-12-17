@@ -498,12 +498,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Main Content Area */}
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-14 items-center justify-between border-b border-border/80 bg-background px-4 dark:border-border/60 lg:px-6">
+        <header className="sticky top-0 z-20 flex h-12 items-center justify-between border-b border-border/80 bg-background px-4 dark:border-border/60 lg:hidden">
           <div className="flex items-center gap-2">
             <Button
               variant="ghost"
               size="icon"
-              className="lg:hidden"
               onClick={() => setMobileOpen(true)}
               aria-label={t("nav.openMenu")}
             >
@@ -513,7 +512,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-4 lg:px-6 lg:py-4">
+        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-4 lg:px-6 lg:py-5">
           {children}
         </main>
       </div>
