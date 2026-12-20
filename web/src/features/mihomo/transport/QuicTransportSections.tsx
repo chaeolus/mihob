@@ -373,12 +373,12 @@ export function QuicTransportSections({
     return (
       <div className="space-y-4">
         {security === "tls" ? (
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid items-end gap-3 sm:grid-cols-2">
             <FormField
               control={form.control}
               name="naive_network"
               render={({ field }) => (
-                <FormItem>
+                <FormItem className="self-end">
                   <FormLabel>{t("nodes.inbound.fields.naiveNetwork")}</FormLabel>
                   <Select value={field.value || "both"} onValueChange={field.onChange}>
                     <FormControl>
@@ -400,7 +400,7 @@ export function QuicTransportSections({
                 control={form.control}
                 name="naive_protocol"
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className="self-end">
                     <FormLabel>{t("nodes.inbound.fields.naiveProtocol")}</FormLabel>
                     <Select value={field.value || "https"} onValueChange={field.onChange}>
                       <FormControl>
@@ -423,7 +423,7 @@ export function QuicTransportSections({
                   control={form.control}
                   name="congestion_controller"
                   render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="self-end">
                       <FormLabel>{t("nodes.inbound.fields.congestion")}</FormLabel>
                       <Select value={field.value || "bbr"} onValueChange={field.onChange}>
                         <FormControl>
@@ -446,7 +446,7 @@ export function QuicTransportSections({
                   control={form.control}
                   name="bbr_profile"
                   render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="self-end">
                       <FormLabel>{t("nodes.inbound.fields.bbrProfile")}</FormLabel>
                       <Select
                         value={field.value || "default"}
@@ -473,7 +473,7 @@ export function QuicTransportSections({
                   control={form.control}
                   name="cwnd"
                   render={({ field }) => (
-                    <FormItem>
+                    <FormItem className="self-end">
                       <FormLabel>{t("nodes.inbound.fields.cwnd")}</FormLabel>
                       <FormControl>
                         <Input
@@ -540,12 +540,12 @@ export function QuicTransportSections({
           )}
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid items-end gap-3 sm:grid-cols-3">
           <FormField
             control={form.control}
             name="naive_insecure_concurrency"
             render={({ field }) => (
-              <FormItem>
+              <FormItem className="self-end">
                 <FormLabel>{t("nodes.inbound.fields.naiveInsecureConcurrency")}</FormLabel>
                 <FormControl>
                   <Input
@@ -564,7 +564,7 @@ export function QuicTransportSections({
             control={form.control}
             name="naive_idle_timeout"
             render={({ field }) => (
-              <FormItem>
+              <FormItem className="self-end">
                 <FormLabel>{t("nodes.inbound.fields.naiveIdleTimeout")}</FormLabel>
                 <FormControl>
                   <Input
@@ -583,7 +583,7 @@ export function QuicTransportSections({
             control={form.control}
             name="naive_tunnel_timeout"
             render={({ field }) => (
-              <FormItem>
+              <FormItem className="self-end">
                 <FormLabel>{t("nodes.inbound.fields.naiveTunnelTimeout")}</FormLabel>
                 <FormControl>
                   <Input
