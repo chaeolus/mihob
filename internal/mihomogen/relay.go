@@ -105,6 +105,8 @@ func normalizeProtoAlias(p string) string {
 		return model.ProtoHysteria2
 	case "socks5":
 		return model.ProtoSocks
+	case "naiveproxy":
+		return model.ProtoNaive
 	default:
 		return p
 	}

@@ -106,6 +106,20 @@ client-fingerprint: chrome
 udp: true`,
   },
   {
+    key: "naive",
+    label: "NaiveProxy",
+    yaml: `type: naive
+server: example.com
+port: 443
+username: ""
+password: ""
+protocol: https
+sni: example.com
+udp: true
+udp-over-tcp: true
+udp-over-tcp-version: 1`,
+  },
+  {
     key: "ssh",
     label: "SSH",
     yaml: `type: ssh
@@ -233,7 +247,8 @@ export interface ParsedShareLink {
 
 /**
  * Converts common proxy share URIs (vless://, vmess://, trojan://, ss://,
- * hysteria2://, hy2://, tuic://, anytls://, socks5://, http://, https://)
+ * hysteria2://, hy2://, tuic://, anytls://, naive://, naive+https://, naive+quic://,
+ * naive+http://, socks5://, http://, https://)
  * into a Mihomo proxy YAML snippet.
  */
 export function parseProxyShareLink(raw: string): ParsedShareLink | null {
@@ -485,6 +500,37 @@ export function parseProxyShareLink(raw: string): ParsedShareLink | null {
     if (fp) proxy["client-fingerprint"] = fp
     if (params.get("insecure") === "1" || params.get("allowInsecure") === "1") {
       proxy["skip-cert-verify"] = true
+    }
+    return { name, yaml: serializeYamlMap(proxy) }
+  }
+
+  if (
+    scheme === "naive" ||
+    scheme === "naive+https" ||
+    scheme === "naive+quic" ||
+    scheme === "naive+http"
+  ) {
+    if (!host) return null
+    const proto = scheme === "naive+quic" ? "quic" : scheme === "naive+http" ? "http" : "https"
+    const proxy: Record<string, unknown> = {
+      type: "naive",
+      server: host,
+      port: parsePort(url.port, proto === "http" ? 80 : 443),
+      protocol: proto,
+    }
+    if (url.username) proxy.username = safeDecode(url.username)
+    if (url.password) proxy.password = safeDecode(url.password)
+    if (proto !== "http") {
+      const sni = params.get("sni") || params.get("peer")
+      if (sni) proxy.sni = sni
+    }
+    const extraHeaders = params.get("extra-headers")
+    if (extraHeaders) proxy["extra-headers"] = extraHeaders
+    const ic = Number.parseInt(params.get("insecure-concurrency") || "", 10)
+    if (!Number.isNaN(ic) && ic > 0) proxy["insecure-concurrency"] = ic
+    if (params.get("uot") === "1" || params.get("udp-over-tcp") === "true") {
+      proxy.udp = true
+      proxy["udp-over-tcp"] = true
     }
     return { name, yaml: serializeYamlMap(proxy) }
   }

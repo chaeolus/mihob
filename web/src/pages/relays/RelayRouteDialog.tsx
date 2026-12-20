@@ -577,7 +577,14 @@ export function RelayRouteDialog({
     (isExternal || isChain) && Boolean(targetInbound) && isLoopbackListen(targetInbound?.listen)
 
   const chainUdpHint =
-    isChain && Boolean(targetInbound) && UDP_LANDING_PROTOCOLS.has(targetInbound?.protocol ?? "")
+    isChain &&
+    Boolean(targetInbound) &&
+    (UDP_LANDING_PROTOCOLS.has(targetInbound?.protocol ?? "") ||
+      (targetInbound?.protocol === "naive" &&
+        targetInbound?.settings?.security !== "none" &&
+        (targetInbound?.settings?.naive_network === "udp" ||
+          (targetInbound?.settings?.naive_network !== "tcp" &&
+            targetInbound?.settings?.naive_protocol === "quic"))))
 
   const multiPoolConflict = useMemo(() => {
     if ((!isExternal && !isChain) || !targetInbound || !selectedPool) return false

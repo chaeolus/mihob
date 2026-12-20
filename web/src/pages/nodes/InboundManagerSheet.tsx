@@ -317,6 +317,16 @@ export function InboundManagerSheet({
                                   })}
                                 </span>
                               )}
+                              {inb.protocol === "naive" && (
+                                <span>
+                                  {t("nodes.inbound.networkLabel", {
+                                    value:
+                                      inb.settings?.security === "none"
+                                        ? "HTTP"
+                                        : (inb.settings?.naive_network || "both").toUpperCase(),
+                                  })}
+                                </span>
+                              )}
                               {inb.protocol === "snell" && (
                                 <span>v{inb.settings?.snell_version || 4}</span>
                               )}

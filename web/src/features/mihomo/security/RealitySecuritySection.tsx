@@ -37,9 +37,11 @@ export function NoneSecuritySection({
     <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-muted-foreground">
-          {spec.supportsAllowInsecure
-            ? t("nodes.inbound.fields.securityNoneAllowInsecureHint")
-            : t("nodes.inbound.fields.securityNoneHint")}
+          {protocol === "naive"
+            ? t("nodes.inbound.fields.naiveSecurityNoneHint")
+            : spec.supportsAllowInsecure
+              ? t("nodes.inbound.fields.securityNoneAllowInsecureHint")
+              : t("nodes.inbound.fields.securityNoneHint")}
         </p>
         {supportsStream && (
           <Button

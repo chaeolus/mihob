@@ -35,6 +35,7 @@ export function TlsSecuritySection({
 }) {
   const { t } = useTranslation()
   const spec = getProtocolSpec(protocol)
+  const isNaive = protocol === "naive"
   const certId = form.watch("cert_id")
   const allowInsecure = Boolean(form.watch("allow_insecure"))
   const certFpMode = form.watch("cert_fingerprint_mode") || "auto"
@@ -95,7 +96,7 @@ export function TlsSecuritySection({
         />
       )}
 
-      <div className="grid items-start gap-3 sm:grid-cols-3">
+      {isNaive ? (
         <FormField
           control={form.control}
           name="sni"
@@ -112,138 +113,180 @@ export function TlsSecuritySection({
             </FormItem>
           )}
         />
-        <FormField
-          control={form.control}
-          name="alpn"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t("nodes.inbound.fields.alpn")}</FormLabel>
-              <FormControl>
-                <Input
-                  placeholder="h3, h2, http/1.1"
-                  className="bg-background font-mono text-xs"
-                  {...field}
-                />
-              </FormControl>
-            </FormItem>
-          )}
-        />
-        <FormField
-          control={form.control}
-          name="client_fingerprint"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t("nodes.inbound.fields.clientFingerprint")}</FormLabel>
-              <Select
-                value={field.value || "default"}
-                onValueChange={(v) => field.onChange(v === "default" ? "" : v)}
-              >
-                <FormControl>
-                  <SelectTrigger className="w-full bg-background">
-                    <SelectValue />
-                  </SelectTrigger>
-                </FormControl>
-                <SelectContent>
-                  <SelectItem value="default">{t("nodes.inbound.fields.bbrDefault")}</SelectItem>
-                  {FINGERPRINTS.map((fp) => (
-                    <SelectItem key={fp} value={fp}>
-                      {fp}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FormItem>
-          )}
-        />
-      </div>
-
-      <div className="space-y-2.5 rounded-md border border-border bg-background/60 p-3">
-        <FormField
-          control={form.control}
-          name="cert_fingerprint_mode"
-          render={({ field }) => (
-            <FormItem>
-              <FormLabel>{t("nodes.inbound.fields.certFingerprintMode")}</FormLabel>
-              <Select
-                value={field.value || "auto"}
-                onValueChange={(v) => field.onChange(v || "auto")}
-              >
-                <FormControl>
-                  <SelectTrigger className="w-full bg-background">
-                    <SelectValue />
-                  </SelectTrigger>
-                </FormControl>
-                <SelectContent>
-                  <SelectItem value="auto">
-                    {t("nodes.inbound.fields.certFingerprintAuto")}
-                  </SelectItem>
-                  <SelectItem value="pin">
-                    {t("nodes.inbound.fields.certFingerprintPin")}
-                  </SelectItem>
-                  <SelectItem value="custom">
-                    {t("nodes.inbound.fields.certFingerprintCustom")}
-                  </SelectItem>
-                  <SelectItem value="off">
-                    {t("nodes.inbound.fields.certFingerprintOff")}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <FormDescription>{t("nodes.inbound.fields.certFingerprintDesc")}</FormDescription>
-            </FormItem>
-          )}
-        />
-
-        {certFpMode === "custom" && (
+      ) : (
+        <div className="grid items-start gap-3 sm:grid-cols-3">
           <FormField
             control={form.control}
-            name="cert_fingerprint"
+            name="sni"
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t("nodes.inbound.fields.customCertFingerprint")}</FormLabel>
+                <FormLabel>{t("nodes.inbound.fields.clientSni")}</FormLabel>
                 <FormControl>
                   <Input
-                    className="bg-background font-mono text-xs"
-                    placeholder={t("nodes.inbound.fields.customCertFingerprintPlaceholder")}
+                    className="bg-background"
+                    placeholder={t("nodes.inbound.fields.clientSniPlaceholder")}
                     {...field}
                   />
                 </FormControl>
               </FormItem>
             )}
           />
-        )}
+          <FormField
+            control={form.control}
+            name="alpn"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.alpn")}</FormLabel>
+                <FormControl>
+                  <Input
+                    placeholder="h3, h2, http/1.1"
+                    className="bg-background font-mono text-xs"
+                    {...field}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="client_fingerprint"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.clientFingerprint")}</FormLabel>
+                <Select
+                  value={field.value || "default"}
+                  onValueChange={(v) => field.onChange(v === "default" ? "" : v)}
+                >
+                  <FormControl>
+                    <SelectTrigger className="w-full bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    <SelectItem value="default">{t("nodes.inbound.fields.bbrDefault")}</SelectItem>
+                    {FINGERPRINTS.map((fp) => (
+                      <SelectItem key={fp} value={fp}>
+                        {fp}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </FormItem>
+            )}
+          />
+        </div>
+      )}
 
-        {certFpMode !== "off" && certFpMode !== "custom" && selectedCert?.fingerprint && (
-          <div className="flex items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/30 px-2.5 py-1.5 text-xs">
-            <div className="min-w-0 truncate">
-              <span className="text-muted-foreground">
-                {certFpMode === "pin" || selectedCert.source === "self_signed"
-                  ? t("nodes.inbound.fields.certFingerprintActive")
-                  : t("nodes.inbound.fields.certFingerprintBound")}{" "}
-              </span>
-              <code className="font-mono text-foreground" title={selectedCert.fingerprint}>
-                {shortFingerprint(selectedCert.fingerprint)}
-              </code>
-            </div>
-            <CopyButton value={selectedCert.fingerprint} size="icon-sm" />
-          </div>
-        )}
-      </div>
+      {isNaive ? (
+        <FormField
+          control={form.control}
+          name="naive_ca"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t("nodes.inbound.fields.naiveCa")}</FormLabel>
+              <FormControl>
+                <Textarea
+                  rows={3}
+                  className="bg-background font-mono text-xs"
+                  placeholder="-----BEGIN CERTIFICATE-----"
+                  {...field}
+                />
+              </FormControl>
+              <FormDescription>{t("nodes.inbound.fields.naiveCaDesc")}</FormDescription>
+            </FormItem>
+          )}
+        />
+      ) : (
+        <>
+          <div className="space-y-2.5 rounded-md border border-border bg-background/60 p-3">
+            <FormField
+              control={form.control}
+              name="cert_fingerprint_mode"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t("nodes.inbound.fields.certFingerprintMode")}</FormLabel>
+                  <Select
+                    value={field.value || "auto"}
+                    onValueChange={(v) => field.onChange(v || "auto")}
+                  >
+                    <FormControl>
+                      <SelectTrigger className="w-full bg-background">
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value="auto">
+                        {t("nodes.inbound.fields.certFingerprintAuto")}
+                      </SelectItem>
+                      <SelectItem value="pin">
+                        {t("nodes.inbound.fields.certFingerprintPin")}
+                      </SelectItem>
+                      <SelectItem value="custom">
+                        {t("nodes.inbound.fields.certFingerprintCustom")}
+                      </SelectItem>
+                      <SelectItem value="off">
+                        {t("nodes.inbound.fields.certFingerprintOff")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <FormDescription>{t("nodes.inbound.fields.certFingerprintDesc")}</FormDescription>
+                </FormItem>
+              )}
+            />
 
-      <FormField
-        control={form.control}
-        name="skip_cert_verify"
-        render={({ field }) => (
-          <FormItem>
-            <FormControl>
-              <FormSwitchCard
-                label={t("nodes.inbound.fields.skipCertVerify")}
-                checked={Boolean(field.value)}
-                onCheckedChange={field.onChange}
+            {certFpMode === "custom" && (
+              <FormField
+                control={form.control}
+                name="cert_fingerprint"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t("nodes.inbound.fields.customCertFingerprint")}</FormLabel>
+                    <FormControl>
+                      <Input
+                        className="bg-background font-mono text-xs"
+                        placeholder={t("nodes.inbound.fields.customCertFingerprintPlaceholder")}
+                        {...field}
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
               />
-            </FormControl>
-          </FormItem>
-        )}
-      />
+            )}
+
+            {certFpMode !== "off" && certFpMode !== "custom" && selectedCert?.fingerprint && (
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/80 bg-muted/30 px-2.5 py-1.5 text-xs">
+                <div className="min-w-0 truncate">
+                  <span className="text-muted-foreground">
+                    {certFpMode === "pin" || selectedCert.source === "self_signed"
+                      ? t("nodes.inbound.fields.certFingerprintActive")
+                      : t("nodes.inbound.fields.certFingerprintBound")}{" "}
+                  </span>
+                  <code className="font-mono text-foreground" title={selectedCert.fingerprint}>
+                    {shortFingerprint(selectedCert.fingerprint)}
+                  </code>
+                </div>
+                <CopyButton value={selectedCert.fingerprint} size="icon-sm" />
+              </div>
+            )}
+          </div>
+
+          <FormField
+            control={form.control}
+            name="skip_cert_verify"
+            render={({ field }) => (
+              <FormItem>
+                <FormControl>
+                  <FormSwitchCard
+                    label={t("nodes.inbound.fields.skipCertVerify")}
+                    checked={Boolean(field.value)}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+        </>
+      )}
 
       {spec.supportsClientEndpointOverride && security === "tls" && (
         <div className="space-y-3 border-t border-border pt-3">

@@ -11,7 +11,7 @@ import (
 	"github.com/mihob/mihob/internal/model"
 )
 
-func TestGenerateAllFifteenProtocols(t *testing.T) {
+func TestGenerateAllSixteenProtocols(t *testing.T) {
 	priv, pub, err := crypto.GenerateRealityKeyPair()
 	if err != nil {
 		t.Fatalf("reality keypair: %v", err)
@@ -34,6 +34,7 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 	}
 	padMin, padMax := 5, 15
 	pureDownlink := true
+	uotTrue := true
 	inbounds := []model.Inbound{
 		{
 			ID: 1, NodeID: 1, Name: "vless-reality", Tag: "VLESS", Protocol: model.ProtoVLESS,
@@ -133,6 +134,15 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 			Port: 14443, Enabled: true,
 			Settings: model.InboundSettings{Security: "none"},
 		},
+		{
+			ID: 16, NodeID: 1, Name: "naive-in", Tag: "Naive", Protocol: model.ProtoNaive,
+			Port: 15443, CertID: &certID, Enabled: true,
+			Settings: model.InboundSettings{
+				Security: "tls", NaiveNetwork: "both", NaiveProtocol: "https",
+				NaiveUDPOverTCP: &uotTrue, NaiveUDPOverTCPVersion: 2,
+				CongestionController: "bbr", BBRProfile: "standard", CWND: 32,
+			},
+		},
 	}
 
 	activeUser := model.User{
@@ -155,8 +165,8 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 		t.Fatalf("server yaml unmarshal failed: %v\n%s", err, bundle.ConfigYAML)
 	}
 	listeners, ok := parsedServer["listeners"].([]any)
-	if !ok || len(listeners) != 15 {
-		t.Fatalf("expected 15 listeners, got %d", len(listeners))
+	if !ok || len(listeners) != 16 {
+		t.Fatalf("expected 16 listeners, got %d", len(listeners))
 	}
 	if len(bundle.Certs) != 1 {
 		t.Fatalf("expected 1 cert file bundled, got %d", len(bundle.Certs))
@@ -172,8 +182,8 @@ func TestGenerateAllFifteenProtocols(t *testing.T) {
 		t.Fatalf("client yaml unmarshal failed: %v\n%s", err, subYAML)
 	}
 	proxies, ok := parsedClient["proxies"].([]any)
-	if !ok || len(proxies) != 15 {
-		t.Fatalf("expected 15 client proxies, got %d\n%s", len(proxies), subYAML)
+	if !ok || len(proxies) != 16 {
+		t.Fatalf("expected 16 client proxies, got %d\n%s", len(proxies), subYAML)
 	}
 
 	// Verify Mieru client proxy uses port-range exclusively (not both port and port-range)
@@ -1217,8 +1227,8 @@ func TestAllowInsecureAndAltSecurityListeners(t *testing.T) {
 		}
 	}
 
-	// 6. Hysteria2 / TUIC / TrustTunnel do NOT support allow-insecure -> still require cert unless manual cert+key in ExtraServerYAML
-	for _, proto := range []string{model.ProtoHysteria2, model.ProtoTUIC, model.ProtoTrustTunnel} {
+	// 6. Hysteria2 / TUIC / TrustTunnel / Naive (TLS) do NOT support allow-insecure -> still require cert unless manual cert+key in ExtraServerYAML
+	for _, proto := range []string{model.ProtoHysteria2, model.ProtoTUIC, model.ProtoTrustTunnel, model.ProtoNaive} {
 		if _, _, err := buildListener(&model.Inbound{
 			Name: proto + "-nocert", Protocol: proto, Port: 8443, Enabled: true,
 			Settings: model.InboundSettings{Security: "tls", AllowInsecure: true},
@@ -1770,5 +1780,228 @@ func TestMihomoV11935SnellV6UserKeyAndXHTTPWindow(t *testing.T) {
 	relayProxy := buildClientProxy("relay-snell", node, &inbounds[1], &relayUser, map[int64]*model.Certificate{})
 	if relayProxy["userkey"] != model.RelayUsername {
 		t.Fatalf("expected relay userkey=%s, got %+v", model.RelayUsername, relayProxy)
+	}
+}
+
+func TestNaiveProtocolModes(t *testing.T) {
+	cPEM, kPEM, nb, na, err := crypto.GenerateSelfSignedCert("naive.example.com", nil, 365)
+	if err != nil {
+		t.Fatalf("self signed cert: %v", err)
+	}
+	acmePEM, acmeKey, _, _, err := crypto.GenerateSelfSignedCert("acme.example.com", nil, 365)
+	if err != nil {
+		t.Fatalf("acme cert: %v", err)
+	}
+	selfID := int64(1)
+	acmeID := int64(2)
+	certs := map[int64]*model.Certificate{
+		selfID: {
+			ID: selfID, Name: "self", Domain: "naive.example.com", Source: "self_signed",
+			CertPEM: cPEM, KeyPEM: kPEM, NotBefore: &nb, NotAfter: &na,
+		},
+		acmeID: {
+			ID: acmeID, Name: "acme", Domain: "acme.example.com", Source: "acme",
+			CertPEM: acmePEM, KeyPEM: acmeKey, NotBefore: &nb, NotAfter: &na,
+		},
+	}
+	node := &model.Node{ID: 1, Name: "JP", Host: "jp.example.com", Enabled: true}
+	user := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "alice-password", Enabled: true,
+	}
+	users := []model.User{user}
+	uotTrue := true
+	uotFalse := false
+
+	// 1. TLS both + https + self-signed auto CA + UoT v2 + ECH + mTLS + extra headers + tuning
+	inBoth := &model.Inbound{
+		ID: 1, NodeID: 1, Name: "naive-both", Protocol: model.ProtoNaive,
+		Port: 443, CertID: &selfID, Enabled: true,
+		Settings: model.InboundSettings{
+			Security:                 "tls",
+			NaiveNetwork:             "both",
+			NaiveProtocol:            "https",
+			ALPN:                     []string{"h3", "h2"},
+			ECHKey:                   "-----BEGIN ECH KEYS-----\ntest\n-----END ECH KEYS-----",
+			ECHEnable:                true,
+			ECHConfig:                "base64ech==",
+			ClientAuthType:           "require-and-verify",
+			ClientAuthCert:           "/etc/ssl/client-ca.pem",
+			CongestionController:     "bbr",
+			BBRProfile:               "standard",
+			CWND:                     32,
+			NaiveUDPOverTCP:          &uotTrue,
+			NaiveUDPOverTCPVersion:   2,
+			NaiveInsecureConcurrency: 2,
+			NaiveIdleTimeout:         300,
+			NaiveTunnelTimeout:       900,
+			NaiveExtraHeaders:        "X-One: 1\nX-Two: 2",
+		},
+	}
+	lBoth, certBoth, err := buildListener(inBoth, users, certs)
+	if err != nil {
+		t.Fatalf("naive both listener: %v", err)
+	}
+	if certBoth == nil || certBoth.ID != selfID {
+		t.Fatalf("expected bound self-signed cert, got %+v", certBoth)
+	}
+	if _, exists := lBoth["alpn"]; exists {
+		t.Fatalf("naive listener must not emit alpn: %+v", lBoth)
+	}
+	netBoth, _ := lBoth["network"].([]string)
+	if len(netBoth) != 2 || netBoth[0] != "tcp" || netBoth[1] != "udp" {
+		t.Fatalf("expected [tcp udp], got %+v", lBoth["network"])
+	}
+	if lBoth["ech-key"] == nil || lBoth["client-auth-type"] != "require-and-verify" || lBoth["client-auth-cert"] != "/etc/ssl/client-ca.pem" {
+		t.Fatalf("expected ech-key and mTLS fields: %+v", lBoth)
+	}
+	if lBoth["congestion-controller"] != "bbr" || lBoth["bbr-profile"] != "standard" || lBoth["cwnd"] != 32 {
+		t.Fatalf("expected QUIC congestion options: %+v", lBoth)
+	}
+	pBoth := buildClientProxy("naive-both", node, inBoth, &user, certs)
+	if pBoth["type"] != "naive" || pBoth["protocol"] != "https" || pBoth["sni"] != "naive.example.com" {
+		t.Fatalf("unexpected naive both client: %+v", pBoth)
+	}
+	if pBoth["ca"] == nil || pBoth["ca"] == "" {
+		t.Fatalf("expected self-signed cert PEM auto-emitted as ca: %+v", pBoth)
+	}
+	for _, forbidden := range []string{"skip-cert-verify", "fingerprint", "client-fingerprint", "alpn"} {
+		if _, exists := pBoth[forbidden]; exists {
+			t.Fatalf("naive client must not emit %s: %+v", forbidden, pBoth)
+		}
+	}
+	if pBoth["udp"] != true || pBoth["udp-over-tcp"] != true || pBoth["udp-over-tcp-version"] != 2 {
+		t.Fatalf("expected UoT v2 fields: %+v", pBoth)
+	}
+	if pBoth["insecure-concurrency"] != 2 || pBoth["idle-timeout"] != 300 || pBoth["tunnel-timeout"] != 900 {
+		t.Fatalf("expected tuning fields: %+v", pBoth)
+	}
+	if pBoth["extra-headers"] != "X-One: 1\r\nX-Two: 2" {
+		t.Fatalf("expected CRLF-normalized extra-headers, got %q", pBoth["extra-headers"])
+	}
+	if ech, ok := pBoth["ech-opts"].(map[string]any); !ok || ech["enable"] != true || ech["config"] != "base64ech==" {
+		t.Fatalf("expected ech-opts on naive https: %+v", pBoth)
+	}
+
+	// 2. TLS udp + ACME cert -> network [udp], protocol quic, no auto ca; explicit NaiveCA overrides
+	inUDP := &model.Inbound{
+		ID: 2, NodeID: 1, Name: "naive-udp", Protocol: model.ProtoNaive,
+		Port: 443, CertID: &acmeID, Enabled: true,
+		Settings: model.InboundSettings{
+			Security:             "tls",
+			NaiveNetwork:         "udp",
+			CongestionController: "bbr",
+		},
+	}
+	lUDP, _, err := buildListener(inUDP, users, certs)
+	if err != nil {
+		t.Fatalf("naive udp listener: %v", err)
+	}
+	netUDP, _ := lUDP["network"].([]string)
+	if len(netUDP) != 1 || netUDP[0] != "udp" {
+		t.Fatalf("expected [udp], got %+v", lUDP["network"])
+	}
+	pUDP := buildClientProxy("naive-udp", node, inUDP, &user, certs)
+	if pUDP["protocol"] != "quic" {
+		t.Fatalf("expected protocol quic, got %+v", pUDP)
+	}
+	if _, exists := pUDP["ca"]; exists {
+		t.Fatalf("ACME cert should not auto-emit ca: %+v", pUDP)
+	}
+	inUDP.Settings.NaiveCA = "-----BEGIN CERTIFICATE-----\ncustom\n-----END CERTIFICATE-----"
+	pUDPCustomCA := buildClientProxy("naive-udp-ca", node, inUDP, &user, certs)
+	if pUDPCustomCA["ca"] != inUDP.Settings.NaiveCA {
+		t.Fatalf("expected explicit NaiveCA override, got %+v", pUDPCustomCA["ca"])
+	}
+
+	// 3. TLS tcp -> network [tcp] without QUIC congestion fields, client forced to https
+	inTCP := &model.Inbound{
+		ID: 3, NodeID: 1, Name: "naive-tcp", Protocol: model.ProtoNaive,
+		Port: 443, CertID: &acmeID, Enabled: true,
+		Settings: model.InboundSettings{
+			Security:             "tls",
+			NaiveNetwork:         "tcp",
+			NaiveProtocol:        "quic",
+			CongestionController: "bbr",
+			BBRProfile:           "aggressive",
+			CWND:                 64,
+		},
+	}
+	lTCP, _, err := buildListener(inTCP, users, certs)
+	if err != nil {
+		t.Fatalf("naive tcp listener: %v", err)
+	}
+	netTCP, _ := lTCP["network"].([]string)
+	if len(netTCP) != 1 || netTCP[0] != "tcp" {
+		t.Fatalf("expected [tcp], got %+v", lTCP["network"])
+	}
+	for _, quicKey := range []string{"congestion-controller", "bbr-profile", "cwnd"} {
+		if _, exists := lTCP[quicKey]; exists {
+			t.Fatalf("tcp-only naive listener must not emit %s: %+v", quicKey, lTCP)
+		}
+	}
+	pTCP := buildClientProxy("naive-tcp", node, inTCP, &user, certs)
+	if pTCP["protocol"] != "https" {
+		t.Fatalf("tcp-only naive client must force https, got %+v", pTCP)
+	}
+
+	// 4. Cleartext (security: none) -> network [tcp], no cert/ECH/mTLS, client http without sni/ca/ech-opts
+	inHTTP := &model.Inbound{
+		ID: 4, NodeID: 1, Name: "naive-http", Protocol: model.ProtoNaive,
+		Port: 8080, CertID: &selfID, Enabled: true,
+		Settings: model.InboundSettings{
+			Security:             "none",
+			NaiveNetwork:         "udp",
+			CongestionController: "bbr",
+			ECHKey:               "-----BEGIN ECH KEYS-----\ntest\n-----END ECH KEYS-----",
+			ECHEnable:            true,
+			ECHConfig:            "base64ech==",
+			ClientAuthType:       "require-and-verify",
+			ClientAuthCert:       "/etc/ssl/client-ca.pem",
+			NaiveCA:              "-----BEGIN CERTIFICATE-----\nignored\n-----END CERTIFICATE-----",
+		},
+	}
+	lHTTP, certHTTP, err := buildListener(inHTTP, users, certs)
+	if err != nil {
+		t.Fatalf("naive http listener: %v", err)
+	}
+	if certHTTP != nil {
+		t.Fatalf("cleartext naive must not bind cert: %+v", certHTTP)
+	}
+	netHTTP, _ := lHTTP["network"].([]string)
+	if len(netHTTP) != 1 || netHTTP[0] != "tcp" {
+		t.Fatalf("cleartext naive must use [tcp], got %+v", lHTTP["network"])
+	}
+	for _, tlsKey := range []string{"certificate", "private-key", "ech-key", "client-auth-type", "client-auth-cert", "congestion-controller"} {
+		if _, exists := lHTTP[tlsKey]; exists {
+			t.Fatalf("cleartext naive listener must not emit %s: %+v", tlsKey, lHTTP)
+		}
+	}
+	pHTTP := buildClientProxy("naive-http", node, inHTTP, &user, certs)
+	if pHTTP["protocol"] != "http" {
+		t.Fatalf("expected cleartext protocol http, got %+v", pHTTP)
+	}
+	for _, forbidden := range []string{"sni", "ca", "ech-opts"} {
+		if _, exists := pHTTP[forbidden]; exists {
+			t.Fatalf("cleartext naive client must not emit %s: %+v", forbidden, pHTTP)
+		}
+	}
+
+	// 5. TLS without cert -> error
+	if _, _, err := buildListener(&model.Inbound{
+		ID: 5, NodeID: 1, Name: "naive-nocert", Protocol: model.ProtoNaive,
+		Port: 443, Enabled: true,
+		Settings: model.InboundSettings{Security: "tls"},
+	}, users, certs); err == nil {
+		t.Fatalf("naive TLS without cert must fail")
+	}
+
+	// 6. Explicit NaiveUDPOverTCP=false omits udp / udp-over-tcp / udp-over-tcp-version
+	inNoUot := *inBoth
+	inNoUot.Settings.NaiveUDPOverTCP = &uotFalse
+	pNoUot := buildClientProxy("naive-no-uot", node, &inNoUot, &user, certs)
+	for _, key := range []string{"udp", "udp-over-tcp", "udp-over-tcp-version"} {
+		if _, exists := pNoUot[key]; exists {
+			t.Fatalf("expected %s omitted when UoT is false: %+v", key, pNoUot)
+		}
 	}
 }

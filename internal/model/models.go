@@ -17,6 +17,7 @@ const (
 	ProtoShadowsocks = "shadowsocks"
 	ProtoMieru       = "mieru"
 	ProtoTrustTunnel = "trusttunnel"
+	ProtoNaive       = "naive"
 	ProtoShadowQuic  = "shadowquic"
 	ProtoSnell       = "snell"
 	ProtoSudoku      = "sudoku"
@@ -35,6 +36,7 @@ var SupportedProtocols = []string{
 	ProtoShadowsocks,
 	ProtoMieru,
 	ProtoTrustTunnel,
+	ProtoNaive,
 	ProtoShadowQuic,
 	ProtoSnell,
 	ProtoSudoku,
@@ -410,6 +412,17 @@ type InboundSettings struct {
 	TrustTunnelMinStreams     int    `json:"trusttunnel_min_streams,omitempty"`
 	TrustTunnelMaxStreams     int    `json:"trusttunnel_max_streams,omitempty"`
 	NameCertVerify            string `json:"name_cert_verify,omitempty"`
+
+	// NaiveProxy
+	NaiveNetwork             string `json:"naive_network,omitempty"`              // "both" | "tcp" | "udp"
+	NaiveProtocol            string `json:"naive_protocol,omitempty"`             // "https" | "quic" (client preference when server is "both")
+	NaiveUDPOverTCP          *bool  `json:"naive_udp_over_tcp,omitempty"`         // pointer so explicit false survives omitempty
+	NaiveUDPOverTCPVersion   int    `json:"naive_udp_over_tcp_version,omitempty"` // 0 (default 1) | 1 | 2
+	NaiveInsecureConcurrency int    `json:"naive_insecure_concurrency,omitempty"` // 0..MaxInt32
+	NaiveExtraHeaders        string `json:"naive_extra_headers,omitempty"`
+	NaiveIdleTimeout         int    `json:"naive_idle_timeout,omitempty"`   // seconds, 0..MaxInt32
+	NaiveTunnelTimeout       int    `json:"naive_tunnel_timeout,omitempty"` // seconds, 0..MaxInt32
+	NaiveCA                  string `json:"naive_ca,omitempty"`             // PEM root CA bundle
 
 	// ShadowQUIC
 	ShadowQuicJLSAddr  string `json:"shadowquic_jls_addr,omitempty"` // e.g. "www.microsoft.com:443"

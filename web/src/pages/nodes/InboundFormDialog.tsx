@@ -117,6 +117,15 @@ const DEFAULT_VALUES: InboundFormValues = {
   trusttunnel_min_streams: 0,
   trusttunnel_max_streams: 0,
   name_cert_verify: "",
+  naive_network: "both",
+  naive_protocol: "https",
+  naive_udp_over_tcp: true,
+  naive_udp_over_tcp_version: 1,
+  naive_insecure_concurrency: 0,
+  naive_extra_headers: "",
+  naive_idle_timeout: 0,
+  naive_tunnel_timeout: 0,
+  naive_ca: "",
   shadowquic_jls_addr: "www.microsoft.com:443",
   shadowquic_jls_sni: "www.microsoft.com",
   shadowquic_jls_proxy: "",
@@ -262,6 +271,15 @@ function buildInboundPayload(v: InboundFormValues): Record<string, unknown> {
       trusttunnel_min_streams: v.trusttunnel_min_streams || 0,
       trusttunnel_max_streams: v.trusttunnel_max_streams || 0,
       name_cert_verify: v.name_cert_verify || "",
+      naive_network: v.naive_network || "both",
+      naive_protocol: v.naive_protocol || "https",
+      naive_udp_over_tcp: Boolean(v.naive_udp_over_tcp),
+      naive_udp_over_tcp_version: v.naive_udp_over_tcp_version || 1,
+      naive_insecure_concurrency: v.naive_insecure_concurrency || 0,
+      naive_extra_headers: v.naive_extra_headers || "",
+      naive_idle_timeout: v.naive_idle_timeout || 0,
+      naive_tunnel_timeout: v.naive_tunnel_timeout || 0,
+      naive_ca: v.naive_ca || "",
       shadowquic_jls_addr: v.shadowquic_jls_addr,
       shadowquic_jls_sni: v.shadowquic_jls_sni,
       shadowquic_jls_proxy: v.shadowquic_jls_proxy || "",
@@ -436,6 +454,15 @@ export function InboundFormView({
         trusttunnel_min_streams: s.trusttunnel_min_streams ?? 0,
         trusttunnel_max_streams: s.trusttunnel_max_streams ?? 0,
         name_cert_verify: s.name_cert_verify || "",
+        naive_network: s.naive_network || "both",
+        naive_protocol: s.naive_protocol || "https",
+        naive_udp_over_tcp: s.naive_udp_over_tcp ?? true,
+        naive_udp_over_tcp_version: s.naive_udp_over_tcp_version || 1,
+        naive_insecure_concurrency: s.naive_insecure_concurrency ?? 0,
+        naive_extra_headers: s.naive_extra_headers || "",
+        naive_idle_timeout: s.naive_idle_timeout ?? 0,
+        naive_tunnel_timeout: s.naive_tunnel_timeout ?? 0,
+        naive_ca: s.naive_ca || "",
         shadowquic_jls_addr: s.shadowquic_jls_addr || "www.microsoft.com:443",
         shadowquic_jls_sni: s.shadowquic_jls_sni || "www.microsoft.com",
         shadowquic_jls_proxy: s.shadowquic_jls_proxy || "",
@@ -532,7 +559,13 @@ export function InboundFormView({
   const handleInvalid = (errors: Record<string, unknown>) => {
     if (errors.name || errors.port || errors.protocol || errors.tag) {
       setActiveTab("basic")
-    } else if (errors.xhttp_max_receive_buffer_per_stream) {
+    } else if (
+      errors.xhttp_max_receive_buffer_per_stream ||
+      errors.naive_udp_over_tcp_version ||
+      errors.naive_insecure_concurrency ||
+      errors.naive_idle_timeout ||
+      errors.naive_tunnel_timeout
+    ) {
       setActiveTab("transport")
     } else if (errors.routing_mark || errors.extra_server_yaml || errors.extra_client_yaml) {
       setActiveTab("advanced")

@@ -8,6 +8,7 @@ export type Protocol =
   | "shadowsocks"
   | "mieru"
   | "trusttunnel"
+  | "naive"
   | "shadowquic"
   | "snell"
   | "sudoku"
@@ -25,6 +26,7 @@ export const PROTOCOL_LABELS: Record<Protocol, string> = {
   shadowsocks: "Shadowsocks",
   mieru: "Mieru",
   trusttunnel: "TrustTunnel",
+  naive: "NaiveProxy",
   shadowquic: "ShadowQUIC",
   snell: "Snell",
   sudoku: "Sudoku",
@@ -251,6 +253,15 @@ export interface InboundSettings {
   trusttunnel_min_streams?: number
   trusttunnel_max_streams?: number
   name_cert_verify?: string
+  naive_network?: string
+  naive_protocol?: string
+  naive_udp_over_tcp?: boolean
+  naive_udp_over_tcp_version?: number
+  naive_insecure_concurrency?: number
+  naive_extra_headers?: string
+  naive_idle_timeout?: number
+  naive_tunnel_timeout?: number
+  naive_ca?: string
   shadowquic_jls_addr?: string
   shadowquic_jls_sni?: string
   shadowquic_jls_proxy?: string

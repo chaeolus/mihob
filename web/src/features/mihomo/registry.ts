@@ -98,6 +98,18 @@ export const MIHOMO_PROTOCOLS: Record<Protocol, ProtocolSpec> = {
     supportsStreamTransport: false,
     supportsXhttp: false,
   },
+  naive: {
+    protocol: "naive",
+    category: "quic",
+    defaultSecurity: "tls",
+    supportsReality: false,
+    needsCertAlways: false,
+    supportsOptionalTls: true,
+    supportsAllowInsecure: false,
+    supportsClientEndpointOverride: false,
+    supportsStreamTransport: false,
+    supportsXhttp: false,
+  },
   shadowquic: {
     protocol: "shadowquic",
     category: "quic",

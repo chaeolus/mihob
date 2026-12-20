@@ -1,7 +1,7 @@
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { FormSwitchCard } from "@/components/common/FormControls"
-import { FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form"
+import { FormControl, FormDescription, FormField, FormItem, FormLabel } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -10,6 +10,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Textarea } from "@/components/ui/textarea"
 import type { Protocol } from "@/lib/types"
 import type { InboundFormValues } from "@/pages/nodes/inboundSchema"
 
@@ -21,6 +22,9 @@ export function QuicTransportSections({
   protocol: Protocol
 }) {
   const { t } = useTranslation()
+  const security = form.watch("security")
+  const naiveNetwork = form.watch("naive_network") || "both"
+  const naiveUot = Boolean(form.watch("naive_udp_over_tcp"))
 
   if (protocol === "hysteria2") {
     return (
@@ -358,6 +362,259 @@ export function QuicTransportSections({
               <FormControl>
                 <Input type="number" min={0} placeholder="0" className="tabular-nums" {...field} />
               </FormControl>
+            </FormItem>
+          )}
+        />
+      </div>
+    )
+  }
+
+  if (protocol === "naive") {
+    return (
+      <div className="space-y-4">
+        {security === "tls" ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <FormField
+              control={form.control}
+              name="naive_network"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t("nodes.inbound.fields.naiveNetwork")}</FormLabel>
+                  <Select value={field.value || "both"} onValueChange={field.onChange}>
+                    <FormControl>
+                      <SelectTrigger className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value="both">{t("nodes.inbound.fields.naiveBoth")}</SelectItem>
+                      <SelectItem value="tcp">TCP (HTTPS / H2)</SelectItem>
+                      <SelectItem value="udp">{t("nodes.inbound.fields.naiveUdp")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormItem>
+              )}
+            />
+            {naiveNetwork === "both" && (
+              <FormField
+                control={form.control}
+                name="naive_protocol"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t("nodes.inbound.fields.naiveProtocol")}</FormLabel>
+                    <Select value={field.value || "https"} onValueChange={field.onChange}>
+                      <FormControl>
+                        <SelectTrigger className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                      </FormControl>
+                      <SelectContent>
+                        <SelectItem value="https">HTTPS (HTTP/2)</SelectItem>
+                        <SelectItem value="quic">QUIC (HTTP/3)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </FormItem>
+                )}
+              />
+            )}
+            {naiveNetwork !== "tcp" && (
+              <>
+                <FormField
+                  control={form.control}
+                  name="congestion_controller"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.congestion")}</FormLabel>
+                      <Select value={field.value || "bbr"} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="bbr">
+                            {t("nodes.inbound.fields.bbrRecommended")}
+                          </SelectItem>
+                          <SelectItem value="cubic">Cubic</SelectItem>
+                          <SelectItem value="new_reno">New Reno</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="bbr_profile"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.bbrProfile")}</FormLabel>
+                      <Select
+                        value={field.value || "default"}
+                        onValueChange={(v) => field.onChange(v === "default" ? "" : v)}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="default">
+                            {t("nodes.inbound.fields.bbrDefault")}
+                          </SelectItem>
+                          <SelectItem value="standard">standard</SelectItem>
+                          <SelectItem value="conservative">conservative</SelectItem>
+                          <SelectItem value="aggressive">aggressive</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="cwnd"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.cwnd")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={0}
+                          placeholder="0"
+                          className="tabular-nums"
+                          {...field}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              </>
+            )}
+          </div>
+        ) : (
+          <p className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+            {t("nodes.inbound.fields.naiveCleartextTransportHint")}
+          </p>
+        )}
+
+        <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3">
+          <FormField
+            control={form.control}
+            name="naive_udp_over_tcp"
+            render={({ field }) => (
+              <FormItem>
+                <FormControl>
+                  <FormSwitchCard
+                    label={t("nodes.inbound.fields.naiveUot")}
+                    description={t("nodes.inbound.fields.naiveUotDesc")}
+                    checked={Boolean(field.value)}
+                    onCheckedChange={field.onChange}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+          {naiveUot && (
+            <FormField
+              control={form.control}
+              name="naive_udp_over_tcp_version"
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t("nodes.inbound.fields.naiveUotVersion")}</FormLabel>
+                  <Select
+                    value={String(field.value || 1)}
+                    onValueChange={(v) => field.onChange(Number(v))}
+                  >
+                    <FormControl>
+                      <SelectTrigger className="w-full bg-background">
+                        <SelectValue />
+                      </SelectTrigger>
+                    </FormControl>
+                    <SelectContent>
+                      <SelectItem value="1">{t("nodes.inbound.fields.naiveUotV1")}</SelectItem>
+                      <SelectItem value="2">v2</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </FormItem>
+              )}
+            />
+          )}
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <FormField
+            control={form.control}
+            name="naive_insecure_concurrency"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.naiveInsecureConcurrency")}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    placeholder="0"
+                    className="tabular-nums"
+                    {...field}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="naive_idle_timeout"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.naiveIdleTimeout")}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    placeholder="0"
+                    className="tabular-nums"
+                    {...field}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+          <FormField
+            control={form.control}
+            name="naive_tunnel_timeout"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.naiveTunnelTimeout")}</FormLabel>
+                <FormControl>
+                  <Input
+                    type="number"
+                    min={0}
+                    max={2147483647}
+                    placeholder="0"
+                    className="tabular-nums"
+                    {...field}
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+        </div>
+
+        <FormField
+          control={form.control}
+          name="naive_extra_headers"
+          render={({ field }) => (
+            <FormItem>
+              <FormLabel>{t("nodes.inbound.fields.naiveExtraHeaders")}</FormLabel>
+              <FormControl>
+                <Textarea
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder={t("nodes.inbound.fields.naiveExtraHeadersPlaceholder")}
+                  {...field}
+                />
+              </FormControl>
+              <FormDescription>{t("nodes.inbound.fields.naiveExtraHeadersDesc")}</FormDescription>
             </FormItem>
           )}
         />

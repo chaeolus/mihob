@@ -401,11 +401,13 @@ func buildClientProxy(
 		return nil
 	}
 	if in.Settings.ECHEnable || strings.TrimSpace(in.Settings.ECHConfig) != "" {
-		echOpts := map[string]any{"enable": true}
-		if cfg := strings.TrimSpace(in.Settings.ECHConfig); cfg != "" {
-			echOpts["config"] = cfg
+		if in.Protocol != model.ProtoNaive || p["protocol"] != "http" {
+			echOpts := map[string]any{"enable": true}
+			if cfg := strings.TrimSpace(in.Settings.ECHConfig); cfg != "" {
+				echOpts["config"] = cfg
+			}
+			p["ech-opts"] = echOpts
 		}
-		p["ech-opts"] = echOpts
 	}
 	_ = MergeExtraYAML(p, in.Settings.ExtraClientYAML, clientProtectedKeys)
 	return p
@@ -772,6 +774,66 @@ func buildClientProxyBase(
 			if in.Settings.BBRProfile != "" {
 				p["bbr-profile"] = in.Settings.BBRProfile
 			}
+		}
+		return p
+
+	case model.ProtoNaive:
+		var proto string
+		if in.Settings.Security == "none" && !in.Settings.ClientTLS {
+			proto = "http"
+		} else {
+			netMode := strings.ToLower(strings.TrimSpace(in.Settings.NaiveNetwork))
+			switch netMode {
+			case "tcp":
+				proto = "https"
+			case "udp", "quic":
+				proto = "quic"
+			default:
+				if strings.EqualFold(strings.TrimSpace(in.Settings.NaiveProtocol), "quic") {
+					proto = "quic"
+				} else {
+					proto = "https"
+				}
+			}
+		}
+		p := map[string]any{
+			"name":     name,
+			"type":     "naive",
+			"server":   clientServer,
+			"port":     clientPort,
+			"username": user.Username,
+			"password": user.Password,
+			"protocol": proto,
+		}
+		if proto != "http" {
+			if sni != "" {
+				p["sni"] = sni
+			}
+			if caPEM := strings.TrimSpace(in.Settings.NaiveCA); caPEM != "" {
+				p["ca"] = caPEM
+			} else if boundCert != nil && boundCert.Source == "self_signed" && isDirectBoundCert && strings.TrimSpace(boundCert.CertPEM) != "" {
+				p["ca"] = strings.TrimSpace(boundCert.CertPEM)
+			}
+		}
+		if in.Settings.NaiveUDPOverTCP != nil && *in.Settings.NaiveUDPOverTCP {
+			p["udp"] = true
+			p["udp-over-tcp"] = true
+			if in.Settings.NaiveUDPOverTCPVersion == 1 || in.Settings.NaiveUDPOverTCPVersion == 2 {
+				p["udp-over-tcp-version"] = in.Settings.NaiveUDPOverTCPVersion
+			}
+		}
+		if in.Settings.NaiveInsecureConcurrency > 0 && int64(in.Settings.NaiveInsecureConcurrency) <= math.MaxInt32 {
+			p["insecure-concurrency"] = in.Settings.NaiveInsecureConcurrency
+		}
+		if in.Settings.NaiveIdleTimeout > 0 && int64(in.Settings.NaiveIdleTimeout) <= math.MaxInt32 {
+			p["idle-timeout"] = in.Settings.NaiveIdleTimeout
+		}
+		if in.Settings.NaiveTunnelTimeout > 0 && int64(in.Settings.NaiveTunnelTimeout) <= math.MaxInt32 {
+			p["tunnel-timeout"] = in.Settings.NaiveTunnelTimeout
+		}
+		if rawHeaders := strings.TrimSpace(in.Settings.NaiveExtraHeaders); rawHeaders != "" {
+			normalized := strings.ReplaceAll(strings.ReplaceAll(rawHeaders, "\r\n", "\n"), "\n", "\r\n")
+			p["extra-headers"] = normalized
 		}
 		return p
 

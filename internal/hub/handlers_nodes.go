@@ -523,6 +523,22 @@ func (s *Server) handleReorderInbounds(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+func validateNaiveSettings(s *model.InboundSettings) error {
+	if s.NaiveInsecureConcurrency < 0 || int64(s.NaiveInsecureConcurrency) > math.MaxInt32 {
+		return fmt.Errorf("NaiveProxy insecure-concurrency 必须在 0 到 2147483647 之间")
+	}
+	if s.NaiveIdleTimeout < 0 || int64(s.NaiveIdleTimeout) > math.MaxInt32 {
+		return fmt.Errorf("NaiveProxy idle-timeout 必须在 0 到 2147483647 秒之间")
+	}
+	if s.NaiveTunnelTimeout < 0 || int64(s.NaiveTunnelTimeout) > math.MaxInt32 {
+		return fmt.Errorf("NaiveProxy tunnel-timeout 必须在 0 到 2147483647 秒之间")
+	}
+	if s.NaiveUDPOverTCPVersion != 0 && s.NaiveUDPOverTCPVersion != 1 && s.NaiveUDPOverTCPVersion != 2 {
+		return fmt.Errorf("NaiveProxy udp-over-tcp-version 仅支持 1 或 2")
+	}
+	return nil
+}
+
 func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	nodeID, err := parseIDParam(r, "id")
 	if err != nil {
@@ -570,6 +586,10 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Settings.XHTTPMaxReceiveBufferPerStream < 0 || int64(req.Settings.XHTTPMaxReceiveBufferPerStream) > math.MaxInt32 {
 		writeError(w, http.StatusBadRequest, "XHTTP 单流接收窗口必须在 0 到 2147483647 字节之间")
+		return
+	}
+	if err := validateNaiveSettings(&req.Settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Name) == "" {
@@ -673,6 +693,10 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Settings.XHTTPMaxReceiveBufferPerStream < 0 || int64(req.Settings.XHTTPMaxReceiveBufferPerStream) > math.MaxInt32 {
 		writeError(w, http.StatusBadRequest, "XHTTP 单流接收窗口必须在 0 到 2147483647 字节之间")
+		return
+	}
+	if err := validateNaiveSettings(&req.Settings); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if strings.TrimSpace(req.Name) != "" {

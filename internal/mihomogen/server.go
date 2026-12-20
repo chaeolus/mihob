@@ -604,6 +604,45 @@ func buildListener(
 			return nil, nil, err
 		}
 
+	case model.ProtoNaive:
+		uList := make([]map[string]any, 0, len(users))
+		for _, u := range users {
+			uList = append(uList, map[string]any{
+				"username": u.Username,
+				"password": u.Password,
+			})
+		}
+		l["users"] = uList
+		isCleartext := in.Settings.Security == "none" && !hasExtraCert
+		if isCleartext {
+			l["network"] = []string{"tcp"}
+		} else {
+			netMode := strings.ToLower(strings.TrimSpace(in.Settings.NaiveNetwork))
+			switch netMode {
+			case "tcp":
+				l["network"] = []string{"tcp"}
+			case "udp", "quic":
+				l["network"] = []string{"udp"}
+			default:
+				l["network"] = []string{"tcp", "udp"}
+			}
+			if netMode != "tcp" {
+				if in.Settings.CongestionController != "" {
+					l["congestion-controller"] = in.Settings.CongestionController
+				}
+				if in.Settings.CWND > 0 {
+					l["cwnd"] = in.Settings.CWND
+				}
+				if in.Settings.BBRProfile != "" {
+					l["bbr-profile"] = in.Settings.BBRProfile
+				}
+			}
+			if err := attachCertOrAllowInsecure(false, false); err != nil {
+				return nil, nil, err
+			}
+			delete(l, "alpn")
+		}
+
 	case model.ProtoShadowQuic:
 		addr := strings.TrimSpace(in.Settings.ShadowQuicJLSAddr)
 		if addr == "" {
