@@ -34,6 +34,7 @@ type Store interface {
 	UpdateRelayProviderSync(p *model.RelayProvider) error
 
 	ListRelayRoutes() ([]model.RelayRoute, error)
+	AddRelayRouteTraffic(id, up, down int64) error
 	HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID int64) (bool, error)
 }
 
@@ -196,6 +197,7 @@ func (s *Service) ValidateAndNormalizeRoute(r *model.RelayRoute, excludeID int64
 		return nil, fmt.Errorf("relay route is required")
 	}
 	r.Name = strings.TrimSpace(r.Name)
+	r.Tags = model.NormalizeTags(r.Tags)
 	r.Mode = model.NormalizeRelayRouteMode(r.Mode)
 	r.EntryHost = strings.TrimSpace(r.EntryHost)
 	r.ShareHost = strings.TrimSpace(r.ShareHost)
@@ -387,6 +389,9 @@ func (s *Service) ValidateAndNormalizeRoute(r *model.RelayRoute, excludeID int64
 			if err != nil || exitInb.NodeID != *r.ExitNodeID {
 				return nil, fmt.Errorf("exit_inbound_id not found on exit node")
 			}
+			if exitInb.ID == 0 || (IsLoopbackListen(exitInb.Listen) && strings.TrimSpace(exitInb.Settings.ClientServer) == "") {
+				return nil, fmt.Errorf("exit_inbound_id cannot be a loopback-only inbound")
+			}
 			if targetInbound != nil && exitInb.ID == targetInbound.ID {
 				return nil, fmt.Errorf("exit_inbound_id cannot be the same as target_inbound_id")
 			}
@@ -516,6 +521,12 @@ func (s *Service) ApplyTraffic(
 		if inDelta.InboundName == "" || (inDelta.Upload <= 0 && inDelta.Download <= 0) {
 			continue
 		}
+		if idStr, ok := strings.CutPrefix(inDelta.InboundName, "_mihob_relay_"); ok {
+			if routeID, err := strconv.ParseInt(idStr, 10, 64); err == nil && routeID > 0 {
+				_ = s.store.AddRelayRouteTraffic(routeID, inDelta.Upload, inDelta.Download)
+			}
+			continue
+		}
 		inb := inboundByName[inDelta.InboundName]
 		if inb == nil {
 			continue
@@ -615,6 +626,8 @@ func (s *Service) Tick(now time.Time, loc *time.Location) []int64 {
 }
 
 // TickProviders runs scheduled refreshes for enabled subscription providers whose update interval has elapsed.
+// Providers are refreshed with bounded concurrency and independent per-provider timeouts so one slow
+// upstream subscription cannot starve the remaining providers.
 func (s *Service) TickProviders(ctx context.Context, now time.Time) []int64 {
 	if s == nil {
 		return nil
@@ -623,30 +636,61 @@ func (s *Service) TickProviders(ctx context.Context, now time.Time) []int64 {
 	if err != nil {
 		return nil
 	}
-	routes, _ := s.store.ListRelayRoutes()
-	inbounds, _ := s.store.ListAllInbounds()
-
-	syncSeen := make(map[int64]bool)
-	var nodesToSync []int64
-
+	var dueProviders []int64
 	for i := range providers {
 		p := &providers[i]
 		if !p.Enabled || p.SourceType != model.RelayProviderSourceSubscription || p.UpdateInterval <= 0 {
 			continue
 		}
-		due := p.LastSyncAt == nil || now.Sub(*p.LastSyncAt) >= time.Duration(p.UpdateInterval)*time.Hour
-		if !due {
-			continue
-		}
-		if _, err := s.SyncProvider(ctx, p.ID); err != nil {
-			continue
-		}
-		for _, nid := range AffectedNodesForProvider(p.ID, routes, inbounds) {
-			if !syncSeen[nid] {
-				syncSeen[nid] = true
-				nodesToSync = append(nodesToSync, nid)
-			}
+		if p.LastSyncAt == nil || now.Sub(*p.LastSyncAt) >= time.Duration(p.UpdateInterval)*time.Hour {
+			dueProviders = append(dueProviders, p.ID)
 		}
 	}
+	if len(dueProviders) == 0 {
+		return nil
+	}
+
+	routes, _ := s.store.ListRelayRoutes()
+	inbounds, _ := s.store.ListAllInbounds()
+
+	const maxConcurrent = 4
+	sem := make(chan struct{}, maxConcurrent)
+	var (
+		wg          sync.WaitGroup
+		mu          sync.Mutex
+		syncSeen    = make(map[int64]bool)
+		nodesToSync []int64
+	)
+
+	for _, pid := range dueProviders {
+		if ctx.Err() != nil {
+			break
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(providerID int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			pCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			if _, syncErr := s.SyncProvider(pCtx, providerID); syncErr != nil {
+				return
+			}
+			affected := AffectedNodesForProvider(providerID, routes, inbounds)
+			if len(affected) == 0 {
+				return
+			}
+			mu.Lock()
+			for _, nid := range affected {
+				if !syncSeen[nid] {
+					syncSeen[nid] = true
+					nodesToSync = append(nodesToSync, nid)
+				}
+			}
+			mu.Unlock()
+		}(pid)
+	}
+	wg.Wait()
 	return nodesToSync
 }

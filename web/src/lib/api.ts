@@ -26,6 +26,7 @@ import type {
   NotificationLog,
   NotificationRules,
   NotificationSchedule,
+  ProxyDelayResult,
   PublicSiteMeta,
   PublicSubInfo,
   RelayPool,
@@ -331,6 +332,14 @@ export const api = {
     request<{ status: string }>(`/api/nodes/${id}/push-config`, { method: "POST" }),
   restartNode: (id: number) =>
     request<{ status: string }>(`/api/nodes/${id}/restart`, { method: "POST" }),
+  testNodeOutbounds: (
+    id: number,
+    body?: { names?: string[]; test_url?: string; timeout_ms?: number }
+  ) =>
+    request<{ results: Record<string, ProxyDelayResult> }>(`/api/nodes/${id}/outbounds/test`, {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    }),
   getLatestMihomo: (refresh = false) =>
     request<MihomoReleaseInfo>(`/api/mihomo/latest${refresh ? "?refresh=1" : ""}`),
   getNodeInstall: (id: number) => request<InstallCommands>(`/api/nodes/${id}/install`),
@@ -440,6 +449,8 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify({ enabled }),
     }),
+  resetRelayRouteTraffic: (id: number) =>
+    request<RelayRoute>(`/api/relay-routes/${id}/reset-traffic`, { method: "POST" }),
   deleteRelayRoute: (id: number) =>
     request<{ status: string }>(`/api/relay-routes/${id}`, { method: "DELETE" }),
   keygen: (
@@ -482,6 +493,14 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  fetchThemeUrl: (url: string) =>
+    request<{ content: string; content_type?: string; final_url?: string }>(
+      "/api/tools/fetch-theme",
+      {
+        method: "POST",
+        body: JSON.stringify({ url }),
+      }
+    ),
 
   // Certificates
   listCertificates: () => request<Certificate[]>("/api/certificates"),

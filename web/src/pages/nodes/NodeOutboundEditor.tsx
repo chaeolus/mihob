@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { useMutation } from "@tanstack/react-query"
+import { useMutation, useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { ChevronDown, Plus } from "lucide-react"
+import { Activity, ChevronDown, Loader2, Plus } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
@@ -13,7 +13,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { api } from "@/lib/api"
+import { api, queryKeys } from "@/lib/api"
 import type {
   Inbound,
   Node,
@@ -21,6 +21,7 @@ import type {
   NodeOutboundConfig,
   NodeOutboundRouting,
   OutboundType,
+  ProxyDelayResult,
 } from "@/lib/types"
 import { createDefaultOutbound, nextUniqueName } from "./outboundDefaults"
 import { type DialerCandidate, OutboundItemCard } from "./OutboundItemCard"
@@ -117,6 +118,34 @@ export function NodeOutboundEditor({
 
   const [expandedUid, setExpandedUid] = useState<string | null>(null)
   const [itemMeta, setItemMeta] = useState<Record<string, OutboundItemMeta>>({})
+  const [delayMap, setDelayMap] = useState<Record<string, ProxyDelayResult>>({})
+
+  const providersQuery = useQuery({
+    queryKey: queryKeys.relayProviders,
+    queryFn: api.listRelayProviders,
+    staleTime: 30_000,
+  })
+  const ruleSetsQuery = useQuery({
+    queryKey: queryKeys.ruleSets,
+    queryFn: api.listRuleSets,
+    staleTime: 30_000,
+  })
+  const providers = providersQuery.data ?? []
+  const compiledRuleSets = useMemo(
+    () => (ruleSetsQuery.data ?? []).filter((rs) => Boolean(rs.compiled_at && !rs.last_error)),
+    [ruleSetsQuery.data]
+  )
+
+  const probeMutation = useMutation({
+    mutationFn: (names?: string[]) => {
+      if (!excludeNodeId) throw new Error("node not saved")
+      return api.testNodeOutbounds(excludeNodeId, names ? { names } : undefined)
+    },
+    onSuccess: (res) => {
+      setDelayMap((prev) => ({ ...prev, ...(res.results ?? {}) }))
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
 
   const availableNodes = useMemo(
     () => nodes.filter((n) => n.enabled && n.id !== excludeNodeId),
@@ -197,8 +226,15 @@ export function NodeOutboundEditor({
       return item
     })
 
-    const nextRouting =
-      oldName && curRouting.target === oldName ? { ...curRouting, target: nextName } : curRouting
+    const nextRouting: NodeOutboundRouting = {
+      ...curRouting,
+      target: oldName && curRouting.target === oldName ? nextName : curRouting.target,
+      fallback_target:
+        oldName && curRouting.fallback_target === oldName ? nextName : curRouting.fallback_target,
+      rules: curRouting.rules?.map((g) =>
+        oldName && g.target === oldName ? { ...g, target: nextName } : g
+      ),
+    }
 
     onChangeRef.current({
       ...curVal,
@@ -249,12 +285,20 @@ export function NodeOutboundEditor({
         return item
       })
     const nextRouting = { ...routing }
+    const fallback = next.find((o) => o.enabled && o.name.trim())?.name ?? ""
     if (removedName && nextRouting.target === removedName) {
-      const fallback = next.find((o) => o.enabled && o.name.trim())?.name ?? ""
       nextRouting.target = fallback
-      if (!fallback && nextRouting.mode !== "none") {
+      if (!fallback && nextRouting.mode !== "none" && !nextRouting.rules?.length) {
         nextRouting.mode = "none"
       }
+    }
+    if (removedName && nextRouting.fallback_target === removedName) {
+      nextRouting.fallback_target = ""
+    }
+    if (removedName && nextRouting.rules?.length) {
+      nextRouting.rules = nextRouting.rules.map((g) =>
+        g.target === removedName ? { ...g, target: fallback || "DIRECT" } : g
+      )
     }
     onChange({
       ...value,
@@ -372,44 +416,65 @@ export function NodeOutboundEditor({
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-sm font-medium">{t("nodes.form.outbound.listTitle")}</div>
-          <DropdownMenu>
-            <DropdownMenuTrigger
-              render={
-                <Button type="button" variant="outline" size="sm">
-                  <Plus className="mr-1.5 size-3.5" />
-                  {t("nodes.form.outbound.addOutboundBtn")}
-                  <ChevronDown className="ml-1.5 size-3.5 text-muted-foreground" />
-                </Button>
-              }
-            />
-            <DropdownMenuContent align="end" className="w-56">
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t("nodes.form.outbound.menuGroupProxy")}</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => addOutbound("wireguard")}>
-                  {t("nodes.form.outbound.menuItemWireguard")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => addOutbound("masque")}>
-                  {t("nodes.form.outbound.menuItemMasque")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => addOutbound("socks5")}>
-                  {t("nodes.form.outbound.types.socks5")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => addOutbound("http")}>
-                  {t("nodes.form.outbound.types.http")}
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => addOutbound("custom")}>
-                  {t("nodes.form.outbound.types.custom")}
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-              <DropdownMenuSeparator />
-              <DropdownMenuGroup>
-                <DropdownMenuLabel>{t("nodes.form.outbound.menuGroupRelay")}</DropdownMenuLabel>
-                <DropdownMenuItem onClick={() => addOutbound("mihob-node")}>
-                  {t("nodes.form.outbound.types.mihob-node")}
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <div className="flex items-center gap-1.5">
+            {canRegisterViaAgent && enabledOutboundNames.length > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={probeMutation.isPending}
+                onClick={() => probeMutation.mutate(enabledOutboundNames)}
+              >
+                {probeMutation.isPending ? (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <Activity className="mr-1.5 size-3.5" />
+                )}
+                {t("nodes.form.outbound.probeAllBtn")}
+              </Button>
+            )}
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button type="button" variant="outline" size="sm">
+                    <Plus className="mr-1.5 size-3.5" />
+                    {t("nodes.form.outbound.addOutboundBtn")}
+                    <ChevronDown className="ml-1.5 size-3.5 text-muted-foreground" />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end" className="w-56">
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t("nodes.form.outbound.menuGroupProxy")}</DropdownMenuLabel>
+                  <DropdownMenuItem onClick={() => addOutbound("wireguard")}>
+                    {t("nodes.form.outbound.menuItemWireguard")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addOutbound("masque")}>
+                    {t("nodes.form.outbound.menuItemMasque")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addOutbound("socks5")}>
+                    {t("nodes.form.outbound.types.socks5")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addOutbound("http")}>
+                    {t("nodes.form.outbound.types.http")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addOutbound("custom")}>
+                    {t("nodes.form.outbound.types.custom")}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{t("nodes.form.outbound.menuGroupRelay")}</DropdownMenuLabel>
+                  <DropdownMenuItem onClick={() => addOutbound("mihob-node")}>
+                    {t("nodes.form.outbound.types.mihob-node")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => addOutbound("relay-provider")}>
+                    {t("nodes.form.outbound.types.relay-provider")}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </div>
 
         {outbounds.length === 0 ? (
@@ -434,9 +499,20 @@ export function NodeOutboundEditor({
                   key={uid}
                   item={item}
                   meta={itemMeta[uid]}
+                  delayResult={item.name.trim() ? delayMap[item.name.trim()] : undefined}
+                  canProbe={canRegisterViaAgent && item.enabled && Boolean(item.name.trim())}
+                  isProbing={
+                    probeMutation.isPending &&
+                    (!probeMutation.variables || probeMutation.variables.includes(item.name.trim()))
+                  }
+                  onProbe={() => {
+                    const n = item.name.trim()
+                    if (n) probeMutation.mutate([n])
+                  }}
                   isExpanded={expandedUid === uid}
                   availableNodes={availableNodes}
                   inbounds={inbounds}
+                  providers={providers}
                   dialerCandidates={dialerCandidates}
                   canRegisterViaAgent={canRegisterViaAgent}
                   registerSource={registerSource}
@@ -468,6 +544,7 @@ export function NodeOutboundEditor({
       <OutboundRoutingSection
         routing={routing}
         enabledOutboundNames={enabledOutboundNames}
+        ruleSets={compiledRuleSets}
         onUpdateRouting={updateRouting}
       />
 

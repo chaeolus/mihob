@@ -2005,3 +2005,127 @@ func TestNaiveProtocolModes(t *testing.T) {
 		}
 	}
 }
+
+func TestMultiRuleOutboundProviderDegradationAndRouteTags(t *testing.T) {
+	now := time.Now().UTC()
+	provID := int64(7)
+	expiredAt := now.Add(-time.Hour)
+
+	relayUser := &model.User{
+		Username: model.RelayUsername, UUID: crypto.NewUUID(), Password: "rp",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32), Enabled: true,
+	}
+	nodeA := model.Node{
+		ID: 1, Name: "JP-01", Host: "jp.example.com", Enabled: true,
+		OutboundConfig: model.NodeOutboundConfig{
+			Outbounds: []model.NodeOutbound{
+				{
+					Name: "UP-POOL", Type: model.OutboundTypeProvider, Enabled: true,
+					ProviderID: &provID, ProviderFilter: "^HK-", ProviderStrategy: model.ChainStrategyURLTest,
+				},
+				{
+					Name: "DEAD-PEER", Type: model.OutboundTypeNode, Enabled: true,
+					NodeRef: "2",
+				},
+			},
+			Routing: model.NodeOutboundRouting{
+				Mode:           model.OutboundRouteSplit,
+				FallbackTarget: "DIRECT",
+				Rules: []model.NodeOutboundRuleGroup{
+					{
+						Target:   "UP-POOL",
+						RuleSets: []string{"streaming"},
+						GeoSites: []string{"openai"},
+					},
+					{
+						Target:        "DEAD-PEER",
+						CustomDomains: []string{"bank.example.com"},
+					},
+				},
+			},
+		},
+	}
+	expiredPeer := model.Node{
+		ID: 2, Name: "EXPIRED-US", Host: "us.example.com", Enabled: true,
+		ExpireAt: &expiredAt,
+	}
+	inbounds := []model.Inbound{
+		{ID: 10, NodeID: 1, Name: "mixed-a", Protocol: model.ProtoMixed, Port: 1080, Enabled: true, Settings: model.InboundSettings{Security: "none"}},
+	}
+	alice := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "pw",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32), Enabled: true,
+		AccessPolicy: model.AccessPolicy{
+			NodeMode:    model.AccessModeRule,
+			NodeTags:    []string{"STD"},
+			InboundMode: model.AccessModeAll,
+		},
+	}
+	opts := &ServerGenOptions{
+		AllNodes:     []model.Node{nodeA, expiredPeer},
+		AllInbounds:  inbounds,
+		HubPublicURL: "https://hub.example.com",
+		RuleSets:     []model.RuleSet{{Name: "streaming", Behavior: "domain"}},
+		AllRelayProviders: []model.RelayProvider{
+			{
+				ID: provID, Name: "Airport", Enabled: true,
+				ProxiesJSON: `[{"name":"HK-1","type":"ss","server":"hk1.example.net","port":443,"cipher":"aes-128-gcm","password":"p"},{"name":"HK-2","type":"ss","server":"hk2.example.net","port":443,"cipher":"aes-128-gcm","password":"p"}]`,
+			},
+		},
+		RelayUser: relayUser,
+	}
+
+	bundle, err := GenerateServerConfig(&nodeA, inbounds, []model.User{alice}, map[int64]*model.Certificate{}, "", opts, now)
+	if err != nil {
+		t.Fatalf("GenerateServerConfig should degrade expired mihob-node gracefully, got err: %v", err)
+	}
+	var doc map[string]any
+	if err := yaml.Unmarshal([]byte(bundle.ConfigYAML), &doc); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	// DEAD-PEER degraded to reject, UP-POOL expanded to proxy-group + 2 isolated proxies
+	groups, _ := doc["proxy-groups"].([]any)
+	if len(groups) != 1 || groups[0].(map[string]any)["name"] != "UP-POOL" {
+		t.Fatalf("expected UP-POOL proxy-group, got %+v", doc["proxy-groups"])
+	}
+	rp, _ := doc["rule-providers"].(map[string]any)
+	if rp["streaming"] == nil {
+		t.Fatalf("expected Hub MRS rule-provider 'streaming', got %+v", doc["rule-providers"])
+	}
+	foundReject := false
+	for _, raw := range doc["proxies"].([]any) {
+		m := raw.(map[string]any)
+		if m["name"] == "DEAD-PEER" && m["type"] == "reject" {
+			foundReject = true
+		}
+	}
+	if !foundReject {
+		t.Fatalf("expected expired mihob-node to degrade to reject proxy, got %+v", doc["proxies"])
+	}
+
+	// Route tags filtering: VIP route excluded for STD-only user, untagged route included
+	nodeA.Tags = []string{"STD"}
+	inID := int64(10)
+	routes := []model.RelayRoute{
+		{ID: 1, Name: "VIP-Route", Tags: []string{"VIP"}, Enabled: true, Mode: model.RelayRouteModeExternal, EntryHost: "vip.example.net", EntryPort: 20001, TargetInboundID: &inID},
+		{ID: 2, Name: "Public-Route", Enabled: true, Mode: model.RelayRouteModeExternal, EntryHost: "pub.example.net", EntryPort: 20002, TargetInboundID: &inID},
+	}
+	subYAML, err := RenderUserSubscriptionComplete(&alice, []NodeWithInbounds{{Node: nodeA, Inbounds: inbounds}}, []model.Node{nodeA}, nil, nil, routes, map[int64]*model.Certificate{}, db.DefaultMihomoTemplate, nil)
+	if err != nil {
+		t.Fatalf("RenderUserSubscriptionComplete: %v", err)
+	}
+	var subDoc map[string]any
+	if err := yaml.Unmarshal([]byte(subYAML), &subDoc); err != nil {
+		t.Fatalf("unmarshal sub: %v", err)
+	}
+	names := map[string]bool{}
+	for _, raw := range subDoc["proxies"].([]any) {
+		names[raw.(map[string]any)["name"].(string)] = true
+	}
+	if names["VIP-Route"] {
+		t.Fatalf("STD user must not receive VIP-tagged relay route: %+v", names)
+	}
+	if !names["Public-Route"] {
+		t.Fatalf("STD user should receive untagged relay route: %+v", names)
+	}
+}

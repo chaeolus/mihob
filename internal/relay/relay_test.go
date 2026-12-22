@@ -16,6 +16,7 @@ type stubStore struct {
 	providers      map[int64]model.RelayProvider
 	routes         []model.RelayRoute
 	inboundTraffic map[int64][2]int64
+	routeTraffic   map[int64][2]int64
 	poolTraffic    map[int64][3]int64
 	resetPools     []int64
 }
@@ -27,6 +28,7 @@ func newStubStore() *stubStore {
 		pools:          make(map[int64]model.RelayPool),
 		providers:      make(map[int64]model.RelayProvider),
 		inboundTraffic: make(map[int64][2]int64),
+		routeTraffic:   make(map[int64][2]int64),
 		poolTraffic:    make(map[int64][3]int64),
 	}
 }
@@ -156,6 +158,14 @@ func (s *stubStore) ListRelayRoutes() ([]model.RelayRoute, error) {
 	out := make([]model.RelayRoute, len(s.routes))
 	copy(out, s.routes)
 	return out, nil
+}
+
+func (s *stubStore) AddRelayRouteTraffic(id, up, down int64) error {
+	cur := s.routeTraffic[id]
+	cur[0] += up
+	cur[1] += down
+	s.routeTraffic[id] = cur
+	return nil
 }
 
 func (s *stubStore) HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID int64) (bool, error) {
@@ -544,5 +554,35 @@ func TestValidateAndNormalizeChainRoute(t *testing.T) {
 	}
 	if okRoute.EntryPort != 0 || okRoute.ChainStrategy != model.ChainStrategyURLTest || len(okRoute.ChainProxies) != 1 {
 		t.Fatalf("unexpected normalized chain route: %+v", okRoute)
+	}
+}
+
+func TestApplyTrafficRecordsL4RelayRouteTrafficAndSkipsLoopbackExit(t *testing.T) {
+	store := newStubStore()
+	svc := NewService(store)
+
+	// Verify _mihob_relay_{id} deltas are persisted per route
+	svc.ApplyTraffic(1, &protocol.TrafficReportPayload{
+		Inbounds: []protocol.InboundTrafficDelta{
+			{InboundName: "_mihob_relay_42", Upload: 1200, Download: 3400},
+		},
+	}, map[string]*model.Inbound{
+		"regular-in": {ID: 1, NodeID: 1, Name: "regular-in"},
+	}, time.Now().UTC())
+
+	if got := store.routeTraffic[42]; got != [2]int64{1200, 3400} {
+		t.Fatalf("expected route 42 traffic [1200, 3400], got %v", got)
+	}
+
+	// Verify ResolveExitInbound skips loopback-only inbound during auto-selection
+	exitID := int64(2)
+	r := &model.RelayRoute{ID: 1, Enabled: true, ExitNodeID: &exitID}
+	inbounds := []model.Inbound{
+		{ID: 10, NodeID: exitID, Name: "cf-loop", Listen: "127.0.0.1", Port: 10086, Enabled: true},
+		{ID: 11, NodeID: exitID, Name: "pub-ss", Listen: "0.0.0.0", Port: 8443, Enabled: true},
+	}
+	picked := ResolveExitInbound(r, exitID, 0, inbounds)
+	if picked == nil || picked.ID != 11 {
+		t.Fatalf("expected non-loopback inbound 11, got %+v", picked)
 	}
 }

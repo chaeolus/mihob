@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { z } from "zod"
+import { TagInput } from "@/components/common/TagInput"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -105,6 +106,7 @@ const UDP_LANDING_PROTOCOLS = new Set(["hysteria2", "tuic", "shadowquic"])
 
 type RouteFormValues = {
   name: string
+  tags: string[]
   enabled: boolean
   mode: RelayRouteMode
   pool_id: string
@@ -185,6 +187,7 @@ export function RelayRouteDialog({
       z
         .object({
           name: z.string().trim(),
+          tags: z.array(z.string()),
           enabled: z.boolean(),
           mode: z.enum(["node", "external", "chain"]),
           pool_id: z.string(),
@@ -298,6 +301,7 @@ export function RelayRouteDialog({
     resolver: zodResolver(schema),
     defaultValues: {
       name: "",
+      tags: [],
       enabled: true,
       mode: "node",
       pool_id: "none",
@@ -359,6 +363,7 @@ export function RelayRouteDialog({
 
       form.reset({
         name: route.name || "",
+        tags: route.tags ?? [],
         enabled: route.enabled,
         mode: route.mode || "node",
         pool_id: route.pool_id ? String(route.pool_id) : "none",
@@ -394,6 +399,7 @@ export function RelayRouteDialog({
       setAdvancedOpen(isLoopback)
       form.reset({
         name: "",
+        tags: [],
         enabled: true,
         mode: "node",
         pool_id: "none",
@@ -431,6 +437,7 @@ export function RelayRouteDialog({
     setAdvancedOpen(false)
     form.reset({
       name: "",
+      tags: [],
       enabled: true,
       mode: "node",
       pool_id: pools[0] ? String(pools[0].id) : "none",
@@ -681,6 +688,7 @@ export function RelayRouteDialog({
       const chain = values.mode === "chain"
       const payload: RelayRouteInput = {
         name: values.name.trim(),
+        tags: values.tags,
         enabled: values.enabled,
         mode: values.mode,
         pool_id:
@@ -1727,6 +1735,26 @@ export function RelayRouteDialog({
                   )}
                 />
               )}
+
+              <FormField
+                control={form.control}
+                name="tags"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t("relays.routeForm.tagsLabel")}</FormLabel>
+                    <FormControl>
+                      <TagInput
+                        value={field.value}
+                        onChange={field.onChange}
+                        placeholder={t("relays.routeForm.tagsPlaceholder")}
+                      />
+                    </FormControl>
+                    <FormDescription className="text-xs">
+                      {t("relays.routeForm.tagsDesc")}
+                    </FormDescription>
+                  </FormItem>
+                )}
+              />
 
               <FormField
                 control={form.control}

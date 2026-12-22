@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -506,4 +507,82 @@ func (s *MihomoSupervisor) DialConnectionsWS(ctx context.Context, intervalMs int
 	header.Set("Authorization", "Bearer "+s.secret)
 	conn, _, err := s.wsDialer.DialContext(ctx, url, header)
 	return conn, err
+}
+
+// ProbeProxyDelays tests latency for each named outbound proxy via Mihomo's controller API.
+func (s *MihomoSupervisor) ProbeProxyDelays(ctx context.Context, proxyNames []string, testURL string, timeoutMs int) map[string]protocol.ProxyDelayResult {
+	results := make(map[string]protocol.ProxyDelayResult, len(proxyNames))
+	if len(proxyNames) == 0 {
+		return results
+	}
+	testURL = strings.TrimSpace(testURL)
+	if testURL == "" {
+		testURL = "https://www.gstatic.com/generate_204"
+	}
+	if timeoutMs <= 0 || timeoutMs > 15000 {
+		timeoutMs = 5000
+	}
+
+	var (
+		wg sync.WaitGroup
+		mu sync.Mutex
+	)
+	sem := make(chan struct{}, 6)
+	for _, rawName := range proxyNames {
+		name := strings.TrimSpace(rawName)
+		if name == "" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(proxyName string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+
+			path := fmt.Sprintf("/proxies/%s/delay?url=%s&timeout=%d",
+				url.PathEscape(proxyName),
+				url.QueryEscape(testURL),
+				timeoutMs,
+			)
+			reqCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutMs+2000)*time.Millisecond)
+			defer cancel()
+
+			req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, s.apiBaseURL()+path, nil)
+			if err != nil {
+				mu.Lock()
+				results[proxyName] = protocol.ProxyDelayResult{Error: err.Error()}
+				mu.Unlock()
+				return
+			}
+			req.Header.Set("Authorization", "Bearer "+s.secret)
+			resp, err := s.httpClient.Do(req)
+			if err != nil {
+				mu.Lock()
+				results[proxyName] = protocol.ProxyDelayResult{Error: err.Error()}
+				mu.Unlock()
+				return
+			}
+			defer resp.Body.Close()
+
+			var body struct {
+				Delay   int    `json:"delay"`
+				Message string `json:"message"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
+			res := protocol.ProxyDelayResult{Delay: body.Delay}
+			if resp.StatusCode >= 300 || body.Delay <= 0 {
+				if strings.TrimSpace(body.Message) != "" {
+					res.Error = strings.TrimSpace(body.Message)
+				} else {
+					res.Error = fmt.Sprintf("probe failed (HTTP %d)", resp.StatusCode)
+				}
+				res.Delay = 0
+			}
+			mu.Lock()
+			results[proxyName] = res
+			mu.Unlock()
+		}(name)
+	}
+	wg.Wait()
+	return results
 }

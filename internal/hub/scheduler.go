@@ -276,7 +276,7 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 			if err := s.store.ResetNodeTraffic(n.ID); err == nil {
 				log.Printf("[scheduler] monthly reset traffic for node #%d (%s)", n.ID, n.Name)
 				if wasExceeded && s.ws != nil {
-					_ = s.ws.PushConfigToNode(n.ID)
+					s.ws.PushConfigToNodes([]int64{n.ID})
 				}
 			}
 		}
@@ -297,7 +297,7 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 			go func(tickTime time.Time) {
 				defer s.wg.Done()
 				defer s.providerSyncing.Store(false)
-				ctx, cancel := context.WithTimeout(parentCtx, 60*time.Second)
+				ctx, cancel := context.WithTimeout(parentCtx, 5*time.Minute)
 				defer cancel()
 				if nids := s.relay.TickProviders(ctx, tickTime); len(nids) > 0 && s.ws != nil {
 					s.ws.PushConfigToNodes(nids)

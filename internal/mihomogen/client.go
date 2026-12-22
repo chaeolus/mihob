@@ -155,6 +155,9 @@ func RenderUserSubscriptionComplete(
 			}
 
 			for _, entry := range relay.PlanClientEntries(&nw.Node, &in, baseName, relayState, now) {
+				if !user.AccessPolicy.MatchRouteTags(entry.RouteTags) {
+					continue
+				}
 				finalName := uniqueName(entry.Name)
 
 				if entry.DialerProxy != "" {

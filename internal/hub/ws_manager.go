@@ -114,6 +114,7 @@ type WSManager struct {
 	mu            sync.RWMutex
 	conns         map[int64]*AgentConn
 	pendingWARP   map[string]chan protocol.WARPRegisterAckPayload
+	pendingDelay  map[string]chan protocol.ProxyDelayAckPayload
 	pushLocksMu   sync.Mutex
 	nodePushLocks map[int64]*sync.Mutex
 
@@ -130,6 +131,7 @@ func NewWSManager(store *db.Store, notifySvc *notify.Service, relaySvc *relay.Se
 		relay:         relaySvc,
 		conns:         make(map[int64]*AgentConn),
 		pendingWARP:   make(map[string]chan protocol.WARPRegisterAckPayload),
+		pendingDelay:  make(map[string]chan protocol.ProxyDelayAckPayload),
 		nodePushLocks: make(map[int64]*sync.Mutex),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 * 1024,
@@ -392,6 +394,23 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 				}
 			}
 		}
+
+	case protocol.MsgProxyDelayAck:
+		var p protocol.ProxyDelayAckPayload
+		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
+			m.mu.Lock()
+			ch, ok := m.pendingDelay[env.RequestID]
+			if ok {
+				delete(m.pendingDelay, env.RequestID)
+			}
+			m.mu.Unlock()
+			if ok {
+				select {
+				case ch <- p:
+				default:
+				}
+			}
+		}
 	}
 }
 
@@ -555,14 +574,16 @@ func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficR
 		affectedNodes[nodeID] = struct{}{}
 	}
 
-	if len(kickIdentifiers) > 0 {
+	if len(affectedNodes) > 0 {
+		ids := make([]int64, 0, len(affectedNodes))
 		for nid := range affectedNodes {
-			_ = m.PushConfigToNode(nid)
-			_ = m.KickUsersOnNode(nid, kickIdentifiers)
+			ids = append(ids, nid)
 		}
-	} else if len(affectedNodes) > 0 {
-		for nid := range affectedNodes {
-			_ = m.PushConfigToNode(nid)
+		m.PushConfigToNodes(ids)
+		if len(kickIdentifiers) > 0 {
+			for _, nid := range ids {
+				_ = m.KickUsersOnNode(nid, kickIdentifiers)
+			}
 		}
 	}
 }
@@ -614,6 +635,12 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 		return defaultServerYAML
 	}
 
+	ruleSets, _ := m.store.ListRuleSets()
+	var hubPublicURL string
+	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
+		hubPublicURL = strings.TrimRight(strings.TrimSpace(st.HubPublicURL), "/")
+	}
+
 	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allPools, allRoutes, resolveTmpl)
 	opts := &mihomogen.ServerGenOptions{
 		AllNodes:          allNodes,
@@ -621,6 +648,8 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 		AllRelayPools:     allPools,
 		AllRelayProviders: allProviders,
 		AllRelayRoutes:    allRoutes,
+		RuleSets:          ruleSets,
+		HubPublicURL:      hubPublicURL,
 		RelayUser:         relayUser,
 		RelayInboundIDs:   graph.RelayInboundIDs,
 	}
@@ -887,5 +916,59 @@ func (m *WSManager) RegisterWARPOnNode(ctx context.Context, nodeID int64, protoc
 		return ack.Result, nil
 	case <-ctx.Done():
 		return nil, fmt.Errorf("timed out waiting for agent WARP registration (upgrade agent to v1.5+ if unsupported)")
+	}
+}
+
+func (m *WSManager) ProbeNodeOutbounds(ctx context.Context, nodeID int64, proxyNames []string, testURL string, timeoutMs int) (map[string]protocol.ProxyDelayResult, error) {
+	if m == nil {
+		return nil, fmt.Errorf("agent websocket manager unavailable")
+	}
+	if len(proxyNames) == 0 {
+		return map[string]protocol.ProxyDelayResult{}, nil
+	}
+	reqID := crypto.RandomHex(8)
+	ch := make(chan protocol.ProxyDelayAckPayload, 1)
+
+	m.mu.Lock()
+	ac, online := m.conns[nodeID]
+	if !online {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("node is offline")
+	}
+	m.pendingDelay[reqID] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingDelay, reqID)
+		m.mu.Unlock()
+	}()
+
+	env, err := protocol.NewEnvelope(protocol.MsgProxyDelay, reqID, protocol.ProxyDelayPayload{
+		ProxyNames: proxyNames,
+		TestURL:    testURL,
+		TimeoutMs:  timeoutMs,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := ac.Send(env); err != nil {
+		return nil, fmt.Errorf("send proxy_delay to agent: %w", err)
+	}
+
+	select {
+	case ack := <-ch:
+		if !ack.Success {
+			if ack.Error != "" {
+				return nil, fmt.Errorf("%s", ack.Error)
+			}
+			return nil, fmt.Errorf("agent outbound probe failed")
+		}
+		if ack.Results == nil {
+			return map[string]protocol.ProxyDelayResult{}, nil
+		}
+		return ack.Results, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("timed out waiting for agent outbound probe (upgrade agent if unsupported)")
 	}
 }

@@ -305,7 +305,7 @@ export function TemplatesPage() {
       <Dialog open={Boolean(previewTmpl)} onOpenChange={(o) => !o && setPreviewTmpl(null)}>
         <DialogContent
           expandable
-          className="flex h-[min(760px,90vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
+          className="flex h-[min(780px,90vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl"
         >
           <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pr-20 pb-4">
             <DialogTitle>
@@ -393,7 +393,7 @@ export function TemplatesPage() {
           </div>
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-6 py-4">
             {renderedYAML ? (
-              <YamlCodeBlock value={renderedYAML} className="min-h-0 flex-1" />
+              <YamlCodeBlock value={renderedYAML} className="min-h-0 w-full flex-1" />
             ) : (
               <div className="flex flex-1 items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground">
                 {isPreviewServer ? t("templates.previewServerDesc") : t("templates.previewDesc")}

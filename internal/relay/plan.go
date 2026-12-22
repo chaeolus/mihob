@@ -44,6 +44,7 @@ type ClientEntry struct {
 	Server        string
 	Port          int
 	DialerProxy   string
+	RouteTags     []string
 	HiddenProxies []map[string]any
 	HiddenGroups  []map[string]any
 }
@@ -104,16 +105,23 @@ func nonEmpty(values ...string) string {
 }
 
 // ResolveExitInbound picks the enabled inbound on exitNodeID used as the tunnel hop,
-// excluding targetInboundID when exitNodeID equals the landing node.
+// excluding targetInboundID when exitNodeID equals the landing node and skipping loopback-only
+// listeners without a ClientServer override during auto-selection.
 func ResolveExitInbound(r *model.RelayRoute, exitNodeID, targetInboundID int64, inbounds []model.Inbound) *model.Inbound {
 	if r == nil || exitNodeID <= 0 {
 		return nil
+	}
+	isReachable := func(in *model.Inbound) bool {
+		return !IsLoopbackListen(in.Listen) || strings.TrimSpace(in.Settings.ClientServer) != ""
 	}
 	if r.ExitInboundID != nil {
 		for i := range inbounds {
 			in := &inbounds[i]
 			if in.ID == *r.ExitInboundID && in.NodeID == exitNodeID && in.Enabled {
 				if targetInboundID > 0 && in.ID == targetInboundID {
+					return nil
+				}
+				if !isReachable(in) {
 					return nil
 				}
 				return in
@@ -123,7 +131,7 @@ func ResolveExitInbound(r *model.RelayRoute, exitNodeID, targetInboundID int64, 
 	}
 	for i := range inbounds {
 		in := &inbounds[i]
-		if in.NodeID == exitNodeID && in.Enabled {
+		if in.NodeID == exitNodeID && in.Enabled && isReachable(in) {
 			if targetInboundID > 0 && in.ID == targetInboundID {
 				continue
 			}
@@ -135,12 +143,16 @@ func ResolveExitInbound(r *model.RelayRoute, exitNodeID, targetInboundID int64, 
 
 // ResolveRouteRuntime resolves the target host:port and optional encrypted exit hop for a managed node route.
 func ResolveRouteRuntime(r *model.RelayRoute, nodes []model.Node, inbounds []model.Inbound) (targetAddr string, exitNode *model.Node, exitInbound *model.Inbound, ok bool) {
+	return ResolveRouteRuntimeAt(r, nodes, inbounds, time.Now().UTC())
+}
+
+// ResolveRouteRuntimeAt resolves the target host:port and optional encrypted exit hop at time now.
+func ResolveRouteRuntimeAt(r *model.RelayRoute, nodes []model.Node, inbounds []model.Inbound, now time.Time) (targetAddr string, exitNode *model.Node, exitInbound *model.Inbound, ok bool) {
 	if r == nil || !r.Enabled || r.IsExternal() || r.EntryNodeID == nil || *r.EntryNodeID <= 0 || r.EntryPort < 1 || r.EntryPort > 65535 {
 		return "", nil, nil, false
 	}
 	entryNodeID := *r.EntryNodeID
 
-	now := time.Now().UTC()
 	var targetInbound *model.Inbound
 	var targetNode *model.Node
 	var targetInboundID int64
@@ -298,7 +310,7 @@ func PlanNodeServer(node *model.Node, state ClusterState, now time.Time) ServerP
 		if !r.Enabled || r.IsExternal() || r.IsChain() || r.EntryNodeID == nil || *r.EntryNodeID != node.ID {
 			continue
 		}
-		targetAddr, exitNode, exitInbound, ok := ResolveRouteRuntime(r, state.Nodes, state.Inbounds)
+		targetAddr, exitNode, exitInbound, ok := ResolveRouteRuntimeAt(r, state.Nodes, state.Inbounds, now)
 		if !ok {
 			continue
 		}
@@ -382,6 +394,7 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 				entries = append(entries, ClientEntry{
 					Name:          displayName,
 					DialerProxy:   proxyNames[0],
+					RouteTags:     r.Tags,
 					HiddenProxies: []map[string]any{isolated[0]},
 				})
 				continue
@@ -419,6 +432,7 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 			entries = append(entries, ClientEntry{
 				Name:          displayName,
 				DialerProxy:   groupName,
+				RouteTags:     r.Tags,
 				HiddenProxies: isolated,
 				HiddenGroups:  []map[string]any{group},
 			})
@@ -471,9 +485,10 @@ func PlanClientEntries(node *model.Node, inbound *model.Inbound, baseName string
 
 		name := nonEmpty(r.Name, fmt.Sprintf("%s → %s", labelPrefix, baseName))
 		entries = append(entries, ClientEntry{
-			Name:   name,
-			Server: serverHost,
-			Port:   r.EntryPort,
+			Name:      name,
+			Server:    serverHost,
+			Port:      r.EntryPort,
+			RouteTags: r.Tags,
 		})
 	}
 	return entries

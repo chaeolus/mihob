@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/base64"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,7 @@ const (
 	OutboundTypeSocks5    = "socks5"
 	OutboundTypeHTTP      = "http"
 	OutboundTypeNode      = "mihob-node"
+	OutboundTypeProvider  = "relay-provider"
 	OutboundTypeCustom    = "custom"
 )
 
@@ -77,6 +79,15 @@ type NodeOutbound struct {
 	NodeRef    string `json:"node_ref,omitempty"`
 	InboundRef string `json:"inbound_ref,omitempty"`
 
+	// Upstream relay provider reference (type: "relay-provider")
+	ProviderID        *int64   `json:"provider_id,omitempty"`
+	ProviderProxies   []string `json:"provider_proxies,omitempty"`
+	ProviderFilter    string   `json:"provider_filter,omitempty"`
+	ProviderStrategy  string   `json:"provider_strategy,omitempty"` // "single" | "url-test" | "fallback" | "select"
+	ProviderTestURL   string   `json:"provider_test_url,omitempty"`
+	ProviderInterval  int      `json:"provider_interval,omitempty"`
+	ProviderTolerance int      `json:"provider_tolerance,omitempty"`
+
 	// Custom Mihomo proxy YAML snippet (type: "custom")
 	CustomYAML string `json:"custom_yaml,omitempty"`
 
@@ -85,11 +96,39 @@ type NodeOutbound struct {
 	DialerProxy string `json:"dialer_proxy,omitempty"`
 }
 
-type NodeOutboundRouting struct {
-	Mode          string   `json:"mode,omitempty"`           // "" | "none" | "split" | "global"
-	Target        string   `json:"target,omitempty"`         // Target outbound name
-	RulePresets   []string `json:"rule_presets,omitempty"`   // "ai" | "netflix" | "disney" | "youtube" | "tiktok" | "spotify" | "google"
+type NodeOutboundRuleGroup struct {
+	Target        string   `json:"target"`
+	RulePresets   []string `json:"rule_presets,omitempty"`
+	RuleSets      []string `json:"rule_sets,omitempty"`      // Hub managed MRS rule-set names
+	GeoSites      []string `json:"geo_sites,omitempty"`      // GEOSITE tags (e.g. "openai", "netflix")
 	CustomDomains []string `json:"custom_domains,omitempty"` // Domain suffixes or raw Mihomo rule lines
+}
+
+type NodeOutboundRouting struct {
+	Mode           string                  `json:"mode,omitempty"`            // "" | "none" | "split" | "global"
+	Target         string                  `json:"target,omitempty"`          // Target outbound name (global mode or legacy single split group)
+	RulePresets    []string                `json:"rule_presets,omitempty"`    // Legacy single split group presets
+	CustomDomains  []string                `json:"custom_domains,omitempty"`  // Legacy single split group custom domains
+	Rules          []NodeOutboundRuleGroup `json:"rules,omitempty"`           // Multi-target split rule groups
+	FallbackTarget string                  `json:"fallback_target,omitempty"` // Default MATCH target in split mode (empty => DIRECT)
+}
+
+// EffectiveRuleGroups returns structured split rule groups, falling back to legacy single-target
+// routing fields when Rules is empty.
+func (r NodeOutboundRouting) EffectiveRuleGroups() []NodeOutboundRuleGroup {
+	if len(r.Rules) > 0 {
+		return r.Rules
+	}
+	if r.Target != "" && (len(r.RulePresets) > 0 || len(r.CustomDomains) > 0) {
+		return []NodeOutboundRuleGroup{
+			{
+				Target:        r.Target,
+				RulePresets:   r.RulePresets,
+				CustomDomains: r.CustomDomains,
+			},
+		}
+	}
+	return nil
 }
 
 var reservedOutboundNames = map[string]bool{
@@ -102,7 +141,7 @@ var reservedOutboundNames = map[string]bool{
 
 func IsValidOutboundType(t string) bool {
 	switch t {
-	case OutboundTypeWireGuard, OutboundTypeMASQUE, OutboundTypeSocks5, OutboundTypeHTTP, OutboundTypeNode, OutboundTypeCustom:
+	case OutboundTypeWireGuard, OutboundTypeMASQUE, OutboundTypeSocks5, OutboundTypeHTTP, OutboundTypeNode, OutboundTypeProvider, OutboundTypeCustom:
 		return true
 	default:
 		return false
@@ -245,6 +284,31 @@ func (c *NodeOutboundConfig) Normalize() {
 		o.CongestionController = strings.ToLower(strings.TrimSpace(o.CongestionController))
 		o.NodeRef = strings.TrimSpace(o.NodeRef)
 		o.InboundRef = strings.TrimSpace(o.InboundRef)
+		o.ProviderFilter = strings.TrimSpace(o.ProviderFilter)
+		o.ProviderTestURL = strings.TrimSpace(o.ProviderTestURL)
+		if o.Type == OutboundTypeProvider {
+			o.ProviderStrategy = NormalizeChainStrategy(o.ProviderStrategy)
+		} else {
+			o.ProviderStrategy = strings.TrimSpace(o.ProviderStrategy)
+		}
+		if o.ProviderInterval < 0 {
+			o.ProviderInterval = 0
+		}
+		if o.ProviderTolerance < 0 {
+			o.ProviderTolerance = 0
+		}
+		if len(o.ProviderProxies) > 0 {
+			seen := map[string]bool{}
+			cleaned := make([]string, 0, len(o.ProviderProxies))
+			for _, p := range o.ProviderProxies {
+				p = strings.TrimSpace(p)
+				if p != "" && !seen[p] {
+					seen[p] = true
+					cleaned = append(cleaned, p)
+				}
+			}
+			o.ProviderProxies = cleaned
+		}
 		o.CustomYAML = strings.TrimSpace(o.CustomYAML)
 		o.IPVersion = strings.ToLower(strings.TrimSpace(o.IPVersion))
 		o.DialerProxy = strings.TrimSpace(o.DialerProxy)
@@ -264,30 +328,47 @@ func (c *NodeOutboundConfig) Normalize() {
 		c.Routing.Mode = OutboundRouteNone
 	}
 	c.Routing.Target = strings.TrimSpace(c.Routing.Target)
-	if len(c.Routing.RulePresets) > 0 {
-		seen := map[string]bool{}
-		cleaned := make([]string, 0, len(c.Routing.RulePresets))
-		for _, p := range c.Routing.RulePresets {
-			p = strings.ToLower(strings.TrimSpace(p))
-			if p != "" && !seen[p] {
-				seen[p] = true
-				cleaned = append(cleaned, p)
+	c.Routing.FallbackTarget = strings.TrimSpace(c.Routing.FallbackTarget)
+	c.Routing.RulePresets = dedupCleanStrings(c.Routing.RulePresets, true)
+	c.Routing.CustomDomains = dedupCleanStrings(c.Routing.CustomDomains, false)
+
+	if len(c.Routing.Rules) > 0 {
+		cleanedRules := make([]NodeOutboundRuleGroup, 0, len(c.Routing.Rules))
+		for _, g := range c.Routing.Rules {
+			g.Target = strings.TrimSpace(g.Target)
+			g.RulePresets = dedupCleanStrings(g.RulePresets, true)
+			g.RuleSets = dedupCleanStrings(g.RuleSets, false)
+			g.GeoSites = dedupCleanStrings(g.GeoSites, true)
+			g.CustomDomains = dedupCleanStrings(g.CustomDomains, false)
+			if g.Target == "" && len(g.RulePresets) == 0 && len(g.RuleSets) == 0 && len(g.GeoSites) == 0 && len(g.CustomDomains) == 0 {
+				continue
 			}
+			cleanedRules = append(cleanedRules, g)
 		}
-		c.Routing.RulePresets = cleaned
-	}
-	if len(c.Routing.CustomDomains) > 0 {
-		seen := map[string]bool{}
-		cleaned := make([]string, 0, len(c.Routing.CustomDomains))
-		for _, d := range c.Routing.CustomDomains {
-			d = strings.TrimSpace(d)
-			if d != "" && !seen[d] {
-				seen[d] = true
-				cleaned = append(cleaned, d)
-			}
+		c.Routing.Rules = cleanedRules
+		if c.Routing.Mode == OutboundRouteSplit && c.Routing.Target == "" && len(c.Routing.Rules) > 0 {
+			c.Routing.Target = c.Routing.Rules[0].Target
 		}
-		c.Routing.CustomDomains = cleaned
 	}
+}
+
+func dedupCleanStrings(items []string, lower bool) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	cleaned := make([]string, 0, len(items))
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if lower {
+			s = strings.ToLower(s)
+		}
+		if s != "" && !seen[s] {
+			seen[s] = true
+			cleaned = append(cleaned, s)
+		}
+	}
+	return cleaned
 }
 
 func (c *NodeOutboundConfig) Validate() error {
@@ -367,6 +448,15 @@ func (c *NodeOutboundConfig) Validate() error {
 			if o.NodeRef == "" {
 				return fmt.Errorf("outbound %q: target node reference is required", o.Name)
 			}
+		case OutboundTypeProvider:
+			if o.ProviderID == nil || *o.ProviderID <= 0 {
+				return fmt.Errorf("outbound %q: relay provider is required", o.Name)
+			}
+			if o.ProviderFilter != "" {
+				if _, err := regexp.Compile("(?i)" + o.ProviderFilter); err != nil {
+					return fmt.Errorf("outbound %q: invalid provider filter regex: %w", o.Name, err)
+				}
+			}
 		case OutboundTypeCustom:
 			if _, err := ParseCustomOutboundYAML(o.CustomYAML); err != nil {
 				return fmt.Errorf("outbound %q: %w", o.Name, err)
@@ -374,12 +464,23 @@ func (c *NodeOutboundConfig) Validate() error {
 		}
 	}
 
-	// Validate dialer_proxy references: prevent self-reference and circular chains
+	// Track enabled/disabled state for defined outbounds to prevent dangling disabled references
+	definedEnabled := make(map[string]bool, len(c.Outbounds))
+	for _, o := range c.Outbounds {
+		definedEnabled[strings.ToLower(o.Name)] = o.Enabled
+	}
+
+	// Validate dialer_proxy references: prevent self-reference, disabled target, and circular chains
 	dialerByKey := make(map[string]string, len(c.Outbounds))
 	for _, o := range c.Outbounds {
 		if o.DialerProxy != "" {
 			if strings.EqualFold(o.Name, o.DialerProxy) {
 				return fmt.Errorf("outbound %q: dialer_proxy cannot reference itself", o.Name)
+			}
+			if o.Enabled {
+				if en, exists := definedEnabled[strings.ToLower(o.DialerProxy)]; exists && !en {
+					return fmt.Errorf("outbound %q: dialer_proxy %q is disabled", o.Name, o.DialerProxy)
+				}
 			}
 			dialerByKey[strings.ToLower(o.Name)] = strings.ToLower(o.DialerProxy)
 		}
@@ -402,8 +503,41 @@ func (c *NodeOutboundConfig) Validate() error {
 	if !IsValidOutboundRouteMode(c.Routing.Mode) {
 		return fmt.Errorf("invalid outbound routing mode %q", c.Routing.Mode)
 	}
-	if (c.Routing.Mode == OutboundRouteSplit || c.Routing.Mode == OutboundRouteGlobal) && c.Routing.Target == "" {
-		return fmt.Errorf("outbound routing target is required for mode %q", c.Routing.Mode)
+	checkTargetEnabled := func(target, ctxLabel string) error {
+		if target == "" {
+			return nil
+		}
+		if en, exists := definedEnabled[strings.ToLower(target)]; exists && !en {
+			return fmt.Errorf("%s target %q is disabled", ctxLabel, target)
+		}
+		return nil
+	}
+	switch c.Routing.Mode {
+	case OutboundRouteGlobal:
+		if c.Routing.Target == "" {
+			return fmt.Errorf("outbound routing target is required for mode %q", c.Routing.Mode)
+		}
+		if err := checkTargetEnabled(c.Routing.Target, "outbound routing"); err != nil {
+			return err
+		}
+	case OutboundRouteSplit:
+		if len(c.Routing.Rules) > 0 {
+			for i, g := range c.Routing.Rules {
+				if g.Target == "" {
+					return fmt.Errorf("outbound routing rule group[%d]: target is required", i)
+				}
+				if err := checkTargetEnabled(g.Target, fmt.Sprintf("outbound routing rule group[%d]", i)); err != nil {
+					return err
+				}
+			}
+		} else if c.Routing.Target == "" {
+			return fmt.Errorf("outbound routing target is required for mode %q", c.Routing.Mode)
+		} else if err := checkTargetEnabled(c.Routing.Target, "outbound routing"); err != nil {
+			return err
+		}
+		if err := checkTargetEnabled(c.Routing.FallbackTarget, "outbound routing fallback"); err != nil {
+			return err
+		}
 	}
 	return nil
 }

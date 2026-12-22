@@ -390,6 +390,7 @@ CREATE TABLE IF NOT EXISTS relay_providers (
 CREATE TABLE IF NOT EXISTS relay_routes (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	name TEXT NOT NULL DEFAULT '',
+	tags TEXT NOT NULL DEFAULT '[]',
 	enabled INTEGER NOT NULL DEFAULT 1,
 	mode TEXT NOT NULL DEFAULT 'node',
 	pool_id INTEGER,
@@ -411,6 +412,9 @@ CREATE TABLE IF NOT EXISTS relay_routes (
 	chain_interval INTEGER NOT NULL DEFAULT 0,
 	chain_tolerance INTEGER NOT NULL DEFAULT 0,
 	chain_expose_group INTEGER NOT NULL DEFAULT 0,
+	traffic_used INTEGER NOT NULL DEFAULT 0,
+	upload_used INTEGER NOT NULL DEFAULT 0,
+	download_used INTEGER NOT NULL DEFAULT 0,
 	sort_order INTEGER NOT NULL DEFAULT 0,
 	created_at DATETIME NOT NULL,
 	updated_at DATETIME NOT NULL,
@@ -538,6 +542,18 @@ DROP INDEX IF EXISTS idx_traffic_domain_daily_day;
 		return err
 	}
 	if err := s.ensureColumn("relay_routes", "chain_expose_group", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "tags", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "traffic_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "upload_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("relay_routes", "download_used", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return err
 	}
 	if err := s.ensureColumn("users", "traffic_reset_cycle", "TEXT NOT NULL DEFAULT ''"); err != nil {

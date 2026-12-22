@@ -339,6 +339,26 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 				}
 				_ = sendEnv(protocol.MsgWARPRegisterAck, id, ack)
 			}(p, reqID)
+
+		case protocol.MsgProxyDelay:
+			var p protocol.ProxyDelayPayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				_ = sendEnv(protocol.MsgProxyDelayAck, env.RequestID, protocol.ProxyDelayAckPayload{
+					Success: false,
+					Error:   "invalid proxy_delay payload",
+				})
+				continue
+			}
+			reqID := env.RequestID
+			go func(payload protocol.ProxyDelayPayload, id string) {
+				probeCtx, probeCancel := context.WithTimeout(sessionCtx, 20*time.Second)
+				defer probeCancel()
+				results := a.sup.ProbeProxyDelays(probeCtx, payload.ProxyNames, payload.TestURL, payload.TimeoutMs)
+				_ = sendEnv(protocol.MsgProxyDelayAck, id, protocol.ProxyDelayAckPayload{
+					Success: true,
+					Results: results,
+				})
+			}(p, reqID)
 		}
 	}
 }

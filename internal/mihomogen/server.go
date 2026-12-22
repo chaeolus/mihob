@@ -98,7 +98,8 @@ func GenerateServerConfig(
 				if opts == nil || opts.RelayUser == nil {
 					continue
 				}
-				p := buildClientProxy(relay.ProxyName(t.RouteID), t.ExitNode, t.ExitInbound, opts.RelayUser, certs)
+				cleanExitInb := cleanServerPeerInbound(t.ExitInbound)
+				p := buildClientProxy(relay.ProxyName(t.RouteID), t.ExitNode, &cleanExitInb, opts.RelayUser, certs)
 				if p == nil {
 					continue
 				}
@@ -128,7 +129,7 @@ func GenerateServerConfig(
 			return nil, fmt.Errorf("server template YAML: %w", err)
 		}
 	}
-	if err := ApplyNodeOutboundConfig(cfg, &node.OutboundConfig); err != nil {
+	if err := ApplyNodeOutboundConfigWithOptions(cfg, &node.OutboundConfig, opts); err != nil {
 		return nil, fmt.Errorf("node outbound config: %w", err)
 	}
 	if strings.TrimSpace(node.ExtraServerYAML) != "" {
@@ -142,7 +143,7 @@ func GenerateServerConfig(
 	if node.ServerIPv6 != nil {
 		cfg["ipv6"] = *node.ServerIPv6
 	}
-	if err := ExpandServerProxyRefs(node, cfg, certs, opts); err != nil {
+	if err := ExpandServerProxyRefs(node, cfg, certs, opts, now); err != nil {
 		return nil, err
 	}
 	if len(relayProxies) > 0 {

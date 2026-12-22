@@ -296,6 +296,28 @@ func (s *Server) handleCreateRelayProvider(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusCreated, provider)
 }
 
+func (s *Server) affectedNodesForProviderAll(providerID int64) []int64 {
+	ids := s.relay.AffectedNodesForProvider(providerID)
+	seen := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		seen[id] = true
+	}
+	if nodes, err := s.store.ListNodes(); err == nil {
+		for _, n := range nodes {
+			for _, ob := range n.OutboundConfig.Outbounds {
+				if ob.Enabled && ob.Type == model.OutboundTypeProvider && ob.ProviderID != nil && *ob.ProviderID == providerID {
+					if !seen[n.ID] {
+						seen[n.ID] = true
+						ids = append(ids, n.ID)
+					}
+					break
+				}
+			}
+		}
+	}
+	return ids
+}
+
 func (s *Server) handleUpdateRelayProvider(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -350,7 +372,7 @@ func (s *Server) handleUpdateRelayProvider(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(existing.ID))
+	s.ws.PushConfigToNodes(s.affectedNodesForProviderAll(existing.ID))
 	writeJSON(w, http.StatusOK, existing)
 }
 
@@ -377,7 +399,7 @@ func (s *Server) handleSetRelayProviderEnabled(w http.ResponseWriter, r *http.Re
 		return
 	}
 	existing.Enabled = *req.Enabled
-	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(id))
+	s.ws.PushConfigToNodes(s.affectedNodesForProviderAll(id))
 	writeJSON(w, http.StatusOK, existing)
 }
 
@@ -396,7 +418,7 @@ func (s *Server) handleSyncRelayProvider(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusBadGateway, syncErr.Error())
 		return
 	}
-	s.ws.PushConfigToNodes(s.relay.AffectedNodesForProvider(id))
+	s.ws.PushConfigToNodes(s.affectedNodesForProviderAll(id))
 	writeJSON(w, http.StatusOK, synced)
 }
 
@@ -410,7 +432,7 @@ func (s *Server) handleDeleteRelayProvider(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusNotFound, "relay provider not found")
 		return
 	}
-	affected := s.relay.AffectedNodesForProvider(id)
+	affected := s.affectedNodesForProviderAll(id)
 	if err := s.store.DeleteRelayProvider(id); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -423,6 +445,7 @@ func (s *Server) handleDeleteRelayProvider(w http.ResponseWriter, r *http.Reques
 
 type relayRouteUpsertRequest struct {
 	Name             string   `json:"name"`
+	Tags             []string `json:"tags"`
 	Enabled          *bool    `json:"enabled"`
 	Mode             string   `json:"mode"`
 	PoolID           *int64   `json:"pool_id"`
@@ -482,6 +505,7 @@ func (s *Server) handleCreateRelayRoute(w http.ResponseWriter, r *http.Request) 
 	}
 	route := &model.RelayRoute{
 		Name:             req.Name,
+		Tags:             model.NormalizeTags(req.Tags),
 		Enabled:          enabled,
 		Mode:             model.NormalizeRelayRouteMode(req.Mode),
 		PoolID:           req.PoolID,
@@ -536,6 +560,9 @@ func (s *Server) handleUpdateRelayRoute(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	existing.Name = req.Name
+	if req.Tags != nil {
+		existing.Tags = model.NormalizeTags(req.Tags)
+	}
 	if req.Enabled != nil {
 		existing.Enabled = *req.Enabled
 	}
@@ -620,4 +647,25 @@ func (s *Server) handleDeleteRelayRoute(w http.ResponseWriter, r *http.Request) 
 	}
 	s.ws.PushConfigToNodes(affected)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
+}
+
+func (s *Server) handleResetRelayRouteTraffic(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid relay route id")
+		return
+	}
+	if _, err := s.store.GetRelayRoute(id); err != nil {
+		writeError(w, http.StatusNotFound, "relay route not found")
+		return
+	}
+	if err := s.store.ResetRelayRouteTraffic(id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if reloaded, err := s.store.GetRelayRoute(id); err == nil {
+		writeJSON(w, http.StatusOK, reloaded)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }

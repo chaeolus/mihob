@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ChevronDown, ChevronUp, Trash2 } from "lucide-react"
+import { Activity, ChevronDown, ChevronUp, Loader2, Trash2 } from "lucide-react"
 import { FormSwitchCard, PasswordInput } from "@/components/common/FormControls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -15,7 +15,16 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { Inbound, Node, NodeOutbound, OutboundIPVersion, OutboundType } from "@/lib/types"
+import type {
+  ChainStrategy,
+  Inbound,
+  Node,
+  NodeOutbound,
+  OutboundIPVersion,
+  OutboundType,
+  ProxyDelayResult,
+  RelayProvider,
+} from "@/lib/types"
 import { OutboundCustomFields } from "./OutboundCustomFields"
 import { OUTBOUND_TYPES, summarizeOutbound } from "./outboundDefaults"
 import { type OutboundItemMeta, OutboundTunnelFields } from "./OutboundTunnelFields"
@@ -33,9 +42,14 @@ export interface DialerCandidate {
 export function OutboundItemCard({
   item,
   meta,
+  delayResult,
+  canProbe = false,
+  isProbing = false,
+  onProbe,
   isExpanded,
   availableNodes,
   inbounds,
+  providers = [],
   dialerCandidates,
   canRegisterViaAgent,
   registerSource,
@@ -53,9 +67,14 @@ export function OutboundItemCard({
 }: {
   item: NodeOutbound
   meta?: OutboundItemMeta
+  delayResult?: ProxyDelayResult
+  canProbe?: boolean
+  isProbing?: boolean
+  onProbe?: () => void
   isExpanded: boolean
   availableNodes: Node[]
   inbounds: Inbound[]
+  providers?: RelayProvider[]
   dialerCandidates: DialerCandidate[]
   canRegisterViaAgent: boolean
   registerSource: "agent" | "hub"
@@ -90,11 +109,31 @@ export function OutboundItemCard({
   const isTunnelType = item.type === "wireguard" || item.type === "masque"
   const targetNodeObj =
     item.type === "mihob-node"
-      ? availableNodes.find((n) => n.name === item.node_ref || String(n.id) === item.node_ref)
+      ? availableNodes.find((n) => String(n.id) === item.node_ref || n.name === item.node_ref)
       : undefined
   const targetInbounds = targetNodeObj
-    ? inbounds.filter((inb) => inb.node_id === targetNodeObj.id && inb.enabled)
+    ? inbounds.filter(
+        (inb) =>
+          inb.node_id === targetNodeObj.id &&
+          inb.enabled &&
+          (!(inb.listen === "127.0.0.1" || inb.listen === "::1" || inb.listen === "localhost") ||
+            Boolean(inb.settings?.client_server?.trim()))
+      )
     : []
+  const targetInboundObj =
+    item.type === "mihob-node" && item.inbound_ref
+      ? targetInbounds.find(
+          (inb) => String(inb.id) === item.inbound_ref || inb.name === item.inbound_ref
+        )
+      : undefined
+  const selectedNodeValue = targetNodeObj ? String(targetNodeObj.id) : item.node_ref || ""
+  const selectedInboundValue = targetInboundObj
+    ? String(targetInboundObj.id)
+    : item.inbound_ref || "auto"
+  const selectedProviderObj =
+    item.type === "relay-provider" && item.provider_id
+      ? providers.find((p) => p.id === item.provider_id)
+      : undefined
 
   return (
     <div className="rounded-md border border-border bg-card">
@@ -131,11 +170,70 @@ export function OutboundItemCard({
               </Badge>
             )}
             <span className="hidden truncate font-mono text-xs text-muted-foreground sm:inline">
-              {summarizeOutbound(item, t("nodes.form.outbound.unconfigured"))}
+              {summarizeOutbound(item, t("nodes.form.outbound.unconfigured"), {
+                nodes: availableNodes,
+                inbounds,
+                providers,
+              })}
             </span>
           </button>
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
+          {delayResult &&
+            (delayResult.delay > 0 ? (
+              <Badge
+                variant="secondary"
+                className={
+                  delayResult.delay < 150
+                    ? "bg-success/15 font-mono text-[11px] font-normal text-success tabular-nums"
+                    : delayResult.delay < 400
+                      ? "bg-warning/15 font-mono text-[11px] font-normal text-warning tabular-nums"
+                      : "bg-destructive/15 font-mono text-[11px] font-normal text-destructive tabular-nums"
+                }
+              >
+                {delayResult.delay} ms
+              </Badge>
+            ) : (
+              <Tooltip>
+                <TooltipTrigger
+                  render={
+                    <Badge
+                      variant="secondary"
+                      className="bg-destructive/15 text-[11px] font-normal text-destructive"
+                    >
+                      {t("nodes.form.outbound.probeFailed")}
+                    </Badge>
+                  }
+                />
+                <TooltipContent className="max-w-xs break-all text-xs">
+                  {delayResult.error || t("nodes.form.outbound.probeFailed")}
+                </TooltipContent>
+              </Tooltip>
+            ))}
+          {canProbe && onProbe && (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-7 text-muted-foreground hover:text-foreground"
+                    disabled={isProbing}
+                    aria-label={t("nodes.form.outbound.probeAria")}
+                    onClick={onProbe}
+                  >
+                    {isProbing ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : (
+                      <Activity className="size-3.5" />
+                    )}
+                  </Button>
+                }
+              />
+              <TooltipContent>{t("nodes.form.outbound.probeTooltip")}</TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger
               render={
@@ -399,7 +497,7 @@ export function OutboundItemCard({
               <div className="space-y-1">
                 <Label className="text-xs">{t("nodes.form.outbound.targetNode")}</Label>
                 <Select
-                  value={item.node_ref || ""}
+                  value={selectedNodeValue}
                   onValueChange={(v) => onPatch({ node_ref: v ?? "", inbound_ref: "" })}
                 >
                   <SelectTrigger className="h-8 w-full bg-background text-xs">
@@ -407,7 +505,7 @@ export function OutboundItemCard({
                   </SelectTrigger>
                   <SelectContent>
                     {availableNodes.map((n) => (
-                      <SelectItem key={n.id} value={n.name}>
+                      <SelectItem key={n.id} value={String(n.id)}>
                         {n.name}
                       </SelectItem>
                     ))}
@@ -417,7 +515,7 @@ export function OutboundItemCard({
               <div className="space-y-1">
                 <Label className="text-xs">{t("nodes.form.outbound.targetInbound")}</Label>
                 <Select
-                  value={item.inbound_ref || "auto"}
+                  value={selectedInboundValue}
                   onValueChange={(v) =>
                     onPatch({
                       inbound_ref: v && v !== "auto" ? v : "",
@@ -430,12 +528,82 @@ export function OutboundItemCard({
                   <SelectContent>
                     <SelectItem value="auto">{t("templates.form.refInboundAuto")}</SelectItem>
                     {targetInbounds.map((inb) => (
-                      <SelectItem key={inb.id} value={inb.name}>
+                      <SelectItem key={inb.id} value={String(inb.id)}>
                         {inb.name} ({inb.protocol}:{inb.port})
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
+              </div>
+            </div>
+          )}
+
+          {item.type === "relay-provider" && (
+            <div className="space-y-3">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("relays.routeForm.provider")}</Label>
+                  <Select
+                    value={item.provider_id ? String(item.provider_id) : ""}
+                    onValueChange={(v) =>
+                      onPatch({
+                        provider_id: v ? Number(v) : null,
+                        provider_proxies: [],
+                      })
+                    }
+                  >
+                    <SelectTrigger className="h-8 w-full bg-background text-xs">
+                      <SelectValue placeholder={t("relays.routeForm.selectProvider")} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {providers.map((p) => (
+                        <SelectItem key={p.id} value={String(p.id)}>
+                          {p.name} ({p.proxy_count})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs">{t("relays.routeForm.chainStrategy")}</Label>
+                  <Select
+                    value={(item.provider_strategy as ChainStrategy) || "url-test"}
+                    onValueChange={(v) =>
+                      onPatch({ provider_strategy: (v as ChainStrategy) || "url-test" })
+                    }
+                  >
+                    <SelectTrigger className="h-8 w-full bg-background text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="url-test">
+                        {t("relays.chainStrategies.url-test")}
+                      </SelectItem>
+                      <SelectItem value="fallback">
+                        {t("relays.chainStrategies.fallback")}
+                      </SelectItem>
+                      <SelectItem value="select">{t("relays.chainStrategies.select")}</SelectItem>
+                      <SelectItem value="single">{t("relays.chainStrategies.single")}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">{t("relays.routeForm.chainFilter")}</Label>
+                <Input
+                  value={item.provider_filter ?? ""}
+                  onChange={(e) => onPatch({ provider_filter: e.target.value })}
+                  placeholder={t("relays.routeForm.chainFilterPlaceholder")}
+                  className="h-8 bg-background font-mono text-xs"
+                />
+                {selectedProviderObj && (
+                  <p className="text-[11px] text-muted-foreground tabular-nums">
+                    {t("nodes.form.outbound.providerSummaryHint", {
+                      name: selectedProviderObj.name,
+                      count: selectedProviderObj.proxy_count,
+                    })}
+                  </p>
+                )}
               </div>
             </div>
           )}

@@ -292,6 +292,26 @@ func (p AccessPolicy) Allows(node *Node, in *Inbound) bool {
 	return p.MatchNode(node) && p.MatchInbound(in)
 }
 
+// MatchRouteTags evaluates whether a tagged relay route should be included for a user.
+// Untagged routes are always included when the user already has access to the landing inbound.
+func (p AccessPolicy) MatchRouteTags(routeTags []string) bool {
+	norm := NormalizeTags(routeTags)
+	if len(norm) == 0 {
+		return true
+	}
+	p.Normalize()
+	if p.NodeMode == AccessModeAll && p.InboundMode == AccessModeAll {
+		return true
+	}
+	if len(p.NodeTags) > 0 && anyTagOverlap(p.NodeTags, norm) {
+		return true
+	}
+	if len(p.InboundTags) > 0 && anyTagOverlap(p.InboundTags, norm) {
+		return true
+	}
+	return false
+}
+
 func removeIDFromSlice(list []int64, target int64) ([]int64, bool) {
 	if len(list) == 0 {
 		return list, false

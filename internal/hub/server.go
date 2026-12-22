@@ -254,6 +254,7 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/nodes/{id}/regenerate-token", s.handleRegenerateNodeToken)
 			pr.Post("/nodes/{id}/push-config", s.handlePushNodeConfig)
 			pr.Post("/nodes/{id}/restart", s.handleRestartNode)
+			pr.Post("/nodes/{id}/outbounds/test", s.handleTestNodeOutbounds)
 			pr.Get("/nodes/{id}/install", s.handleNodeInstallCommands)
 			pr.Get("/mihomo/latest", s.handleLatestMihomo)
 
@@ -269,6 +270,7 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/tools/keygen", s.handleKeygen)
 			pr.Post("/tools/warp-register", s.handleWARPRegister)
 			pr.Post("/tools/cf-endpoints/test", s.handleTestClientEndpointAPI)
+			pr.Post("/tools/fetch-theme", s.handleFetchThemeURL)
 			pr.Post("/cloudflare/inspect", s.handleCloudflareInspect)
 			pr.Post("/cloudflare/tunnels/provision", s.handleCloudflareProvisionTunnel)
 
@@ -294,6 +296,7 @@ func (s *Server) Router() http.Handler {
 			pr.Put("/relay-routes/reorder", s.handleReorderRelayRoutes)
 			pr.Put("/relay-routes/{id}", s.handleUpdateRelayRoute)
 			pr.Patch("/relay-routes/{id}/enabled", s.handleSetRelayRouteEnabled)
+			pr.Post("/relay-routes/{id}/reset-traffic", s.handleResetRelayRouteTraffic)
 			pr.Delete("/relay-routes/{id}", s.handleDeleteRelayRoute)
 
 			// Certificates

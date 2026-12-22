@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
+import { useMutation } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { AlertCircle, CheckCircle2, Sparkles } from "lucide-react"
+import { AlertCircle, CheckCircle2, Download, Link2, Loader2, Sparkles } from "lucide-react"
 import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,10 +17,13 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { api } from "@/lib/api"
 import {
   exportThemeAsCSS,
+  extractThemeUrlFromInput,
   getThemePreviewColors,
   parseThemeInput,
+  prettifyThemeName,
   slugifyThemeId,
 } from "@/lib/theme-engine"
 import type { CustomTheme } from "@/lib/types"
@@ -29,6 +33,22 @@ interface ThemeImportDialogProps {
   onOpenChange: (open: boolean) => void
   editingTheme: CustomTheme | null
   onSubmit: (theme: CustomTheme, activateImmediately: boolean) => void
+}
+
+function guessNameFromUrl(rawUrl: string): string | undefined {
+  try {
+    const u = new URL(rawUrl)
+    const seg = u.pathname
+      .split("/")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .pop()
+    if (!seg) return undefined
+    const cleaned = seg.replace(/\.(json|css)$/i, "")
+    return cleaned ? prettifyThemeName(cleaned) : undefined
+  } catch {
+    return undefined
+  }
 }
 
 function MiniThemeMockup({
@@ -108,6 +128,7 @@ export function ThemeImportDialog({
 }: ThemeImportDialogProps) {
   const { t } = useTranslation()
   const [name, setName] = useState("")
+  const [sourceUrl, setSourceUrl] = useState("")
   const [rawInput, setRawInput] = useState("")
   const [activateNow, setActivateNow] = useState(true)
 
@@ -115,14 +136,62 @@ export function ThemeImportDialog({
     if (!open) return
     if (editingTheme) {
       setName(editingTheme.name)
+      setSourceUrl(editingTheme.source_url || "")
       setRawInput(exportThemeAsCSS(editingTheme))
       setActivateNow(false)
     } else {
       setName("")
+      setSourceUrl("")
       setRawInput("")
       setActivateNow(true)
     }
   }, [open, editingTheme])
+
+  const fetchThemeMutation = useMutation({
+    mutationFn: async (input: string) => {
+      const targetUrl = extractThemeUrlFromInput(input)
+      if (!targetUrl) {
+        throw new Error(t("settings.appearance.invalidUrlError"))
+      }
+      try {
+        const res = await api.fetchThemeUrl(targetUrl)
+        return { content: res.content, url: res.final_url || targetUrl }
+      } catch (hubErr) {
+        // Fallback to direct browser fetch (works for CORS-enabled registries like tweakcn.com)
+        try {
+          const direct = await fetch(targetUrl, {
+            headers: { Accept: "application/json, text/css, text/plain, */*" },
+          })
+          if (!direct.ok) throw hubErr
+          const text = await direct.text()
+          return { content: text, url: targetUrl }
+        } catch {
+          throw hubErr
+        }
+      }
+    },
+    onSuccess: ({ content, url }) => {
+      setSourceUrl(url)
+      setRawInput(content)
+      try {
+        const parsed = parseThemeInput(content)
+        const suggested = parsed.suggestedName || guessNameFromUrl(url)
+        if (!name.trim() && suggested) {
+          setName(suggested)
+        }
+        toast.success(t("settings.appearance.fetchUrlSuccess"))
+      } catch {
+        toast.warning(t("settings.appearance.parseErrorNoVars"))
+      }
+    },
+    onError: (err: Error) => toast.error(err.message),
+  })
+
+  const detectedUrlInCode = useMemo(() => {
+    const trimmed = rawInput.trim()
+    if (!trimmed || trimmed.startsWith("{") || trimmed.includes("--")) return null
+    return extractThemeUrlFromInput(trimmed)
+  }, [rawInput])
 
   const parseState = useMemo(() => {
     if (!rawInput.trim()) return { status: "empty" as const }
@@ -140,26 +209,34 @@ export function ThemeImportDialog({
     return {
       id: editingTheme?.id || "preview",
       name: name.trim() || parseState.parsed.suggestedName || t("settings.appearance.untitled"),
+      source_url: sourceUrl.trim() || undefined,
       theme: Object.keys(parseState.parsed.theme).length > 0 ? parseState.parsed.theme : undefined,
       light: parseState.parsed.light,
       dark: parseState.parsed.dark,
     }
-  }, [parseState, editingTheme?.id, name, t])
+  }, [parseState, editingTheme?.id, name, sourceUrl, t])
 
   const handleSave = () => {
     if (parseState.status !== "ok") {
       toast.error(t("settings.appearance.parseErrorNoVars"))
       return
     }
-    const finalName = (name.trim() || parseState.parsed.suggestedName || "").trim()
+    const finalName = (
+      name.trim() ||
+      parseState.parsed.suggestedName ||
+      guessNameFromUrl(sourceUrl) ||
+      ""
+    ).trim()
     if (!finalName) {
       toast.error(t("settings.appearance.nameRequired"))
       return
     }
     const nowIso = new Date().toISOString()
+    const cleanUrl = extractThemeUrlFromInput(sourceUrl) ?? undefined
     const nextTheme: CustomTheme = {
       id: editingTheme?.id || slugifyThemeId(finalName),
       name: finalName,
+      source_url: cleanUrl,
       theme: Object.keys(parseState.parsed.theme).length > 0 ? parseState.parsed.theme : undefined,
       light: parseState.parsed.light,
       dark: parseState.parsed.dark,
@@ -196,6 +273,47 @@ export function ThemeImportDialog({
         </DialogHeader>
 
         <div className="flex-1 space-y-4 overflow-y-auto px-6 py-4">
+          {/* Quick URL Import Bar (tweakcn / shadcn Registry JSON / CSS URL) */}
+          <div className="space-y-1.5 rounded-lg border border-border bg-muted/25 p-3">
+            <Label htmlFor="theme-url-input" className="flex items-center gap-1.5 text-xs">
+              <Link2 className="size-3.5 text-muted-foreground" />
+              {t("settings.appearance.urlImportLabel")}
+            </Label>
+            <div className="flex items-center gap-2">
+              <Input
+                id="theme-url-input"
+                value={sourceUrl}
+                onChange={(e) => setSourceUrl(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && sourceUrl.trim()) {
+                    e.preventDefault()
+                    fetchThemeMutation.mutate(sourceUrl)
+                  }
+                }}
+                placeholder="https://tweakcn.com/r/themes/sunset-horizon.json"
+                className="h-8 bg-background font-mono text-xs"
+              />
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                className="h-8 shrink-0 px-3 text-xs"
+                disabled={!sourceUrl.trim() || fetchThemeMutation.isPending}
+                onClick={() => fetchThemeMutation.mutate(sourceUrl)}
+              >
+                {fetchThemeMutation.isPending ? (
+                  <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                ) : (
+                  <Download className="mr-1.5 size-3.5" />
+                )}
+                {t("settings.appearance.fetchUrlBtn")}
+              </Button>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {t("settings.appearance.urlImportHint")}
+            </p>
+          </div>
+
           <div className="space-y-1.5">
             <Label htmlFor="theme-name-input">{t("settings.appearance.themeName")}</Label>
             <Input
@@ -225,13 +343,34 @@ export function ThemeImportDialog({
                 }
               }}
               placeholder={t("settings.appearance.codePlaceholder")}
-              className="h-44 resize-none font-mono text-xs leading-relaxed"
+              className="field-sizing-fixed h-44 resize-none font-mono text-xs leading-relaxed"
             />
-            <p className="text-xs text-muted-foreground">{t("settings.appearance.codeHint")}</p>
+            {detectedUrlInCode ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                <span className="truncate font-mono text-foreground">{detectedUrlInCode}</span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  className="h-7 shrink-0 px-2.5 text-xs"
+                  disabled={fetchThemeMutation.isPending}
+                  onClick={() => fetchThemeMutation.mutate(detectedUrlInCode)}
+                >
+                  {fetchThemeMutation.isPending ? (
+                    <Loader2 className="mr-1 size-3 animate-spin" />
+                  ) : (
+                    <Download className="mr-1 size-3" />
+                  )}
+                  {t("settings.appearance.fetchDetectedUrlBtn")}
+                </Button>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">{t("settings.appearance.codeHint")}</p>
+            )}
           </div>
 
           {/* Live parse feedback + preview */}
-          {parseState.status === "error" && (
+          {parseState.status === "error" && !detectedUrlInCode && (
             <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-xs text-destructive">
               <AlertCircle className="mt-0.5 size-4 shrink-0" />
               <span>

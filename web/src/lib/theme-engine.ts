@@ -196,9 +196,15 @@ export function sanitizeCustomTheme(raw: unknown): CustomTheme | null {
     return null
   }
 
+  const sourceUrl =
+    typeof item.source_url === "string" && /^https?:\/\/[^\s"'<>]+$/i.test(item.source_url.trim())
+      ? item.source_url.trim().slice(0, 500)
+      : undefined
+
   return {
     id,
     name,
+    source_url: sourceUrl,
     theme: Object.keys(shared).length > 0 ? shared : undefined,
     light,
     dark,

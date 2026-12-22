@@ -2,6 +2,7 @@ package mihomogen
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/mihob/mihob/internal/model"
@@ -249,6 +250,33 @@ func buildNodeOutboundProxy(o model.NodeOutbound) (map[string]any, error) {
 		}
 		return attachCommon(p), nil
 
+	case model.OutboundTypeProvider:
+		if o.ProviderID == nil || *o.ProviderID <= 0 {
+			return nil, fmt.Errorf("outbound %q: relay provider is required", o.Name)
+		}
+		p := map[string]any{
+			"name":        o.Name,
+			"type":        ProxyTypeMihobProvider,
+			"provider_id": *o.ProviderID,
+			"strategy":    model.NormalizeChainStrategy(o.ProviderStrategy),
+		}
+		if len(o.ProviderProxies) > 0 {
+			p["proxies"] = o.ProviderProxies
+		}
+		if o.ProviderFilter != "" {
+			p["filter"] = o.ProviderFilter
+		}
+		if o.ProviderTestURL != "" {
+			p["test_url"] = o.ProviderTestURL
+		}
+		if o.ProviderInterval > 0 {
+			p["interval"] = o.ProviderInterval
+		}
+		if o.ProviderTolerance > 0 {
+			p["tolerance"] = o.ProviderTolerance
+		}
+		return attachCommon(p), nil
+
 	case model.OutboundTypeCustom:
 		p, err := model.ParseCustomOutboundYAML(o.CustomYAML)
 		if err != nil {
@@ -332,6 +360,12 @@ func isMatchRule(rule any) bool {
 
 // ApplyNodeOutboundConfig merges structured node outbounds and optional routing rules into cfg.
 func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) error {
+	return ApplyNodeOutboundConfigWithOptions(cfg, oc, nil)
+}
+
+// ApplyNodeOutboundConfigWithOptions merges structured node outbounds and routing rules into cfg,
+// optionally wiring Hub-hosted MRS rule-providers from opts.
+func ApplyNodeOutboundConfigWithOptions(cfg map[string]any, oc *model.NodeOutboundConfig, opts *ServerGenOptions) error {
 	if oc == nil {
 		return nil
 	}
@@ -356,12 +390,9 @@ func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) e
 	}
 
 	mode := copyCfg.Routing.Mode
-	target := copyCfg.Routing.Target
-	if target == "" || (mode != model.OutboundRouteSplit && mode != model.OutboundRouteGlobal) {
+	if mode != model.OutboundRouteSplit && mode != model.OutboundRouteGlobal {
 		return nil
 	}
-
-	cfg["mode"] = "rule"
 
 	var existingRules []any
 	if rawRules, ok := cfg["rules"].([]any); ok {
@@ -371,6 +402,11 @@ func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) e
 
 	switch mode {
 	case model.OutboundRouteGlobal:
+		target := copyCfg.Routing.Target
+		if target == "" {
+			return nil
+		}
+		cfg["mode"] = "rule"
 		filtered := make([]any, 0, len(existingRules)+1)
 		for _, r := range existingRules {
 			if !isMatchRule(r) {
@@ -381,11 +417,21 @@ func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) e
 		cfg["rules"] = filtered
 
 	case model.OutboundRouteSplit:
-		if _, hasSniffer := cfg["sniffer"]; !hasSniffer {
-			cfg["sniffer"] = defaultSnifferConfig()
+		groups := copyCfg.Routing.EffectiveRuleGroups()
+		fallbackTarget := strings.TrimSpace(copyCfg.Routing.FallbackTarget)
+
+		ruleSetByName := make(map[string]model.RuleSet)
+		var hubBaseURL string
+		if opts != nil {
+			hubBaseURL = strings.TrimRight(strings.TrimSpace(opts.HubPublicURL), "/")
+			for _, rs := range opts.RuleSets {
+				ruleSetByName[rs.Name] = rs
+			}
 		}
+
 		seenRules := make(map[string]bool)
 		var splitRules []any
+		neededRuleProviders := make(map[string]map[string]any)
 		addRule := func(r string) {
 			if r == "" || seenRules[r] {
 				return
@@ -393,16 +439,77 @@ func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) e
 			seenRules[r] = true
 			splitRules = append(splitRules, r)
 		}
-		for _, preset := range copyCfg.Routing.RulePresets {
-			for _, domain := range outboundRulePresetDomains[preset] {
-				addRule(fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", domain, target))
+
+		for _, g := range groups {
+			target := strings.TrimSpace(g.Target)
+			if target == "" {
+				continue
+			}
+			for _, preset := range g.RulePresets {
+				for _, domain := range outboundRulePresetDomains[preset] {
+					addRule(fmt.Sprintf("DOMAIN-SUFFIX,%s,%s", domain, target))
+				}
+			}
+			for _, rsName := range g.RuleSets {
+				rsName = strings.TrimSpace(rsName)
+				if rsName == "" {
+					continue
+				}
+				behavior := "domain"
+				if rs, ok := ruleSetByName[rsName]; ok && rs.Behavior != "" {
+					behavior = rs.Behavior
+				}
+				if behavior == "ipcidr" {
+					addRule(fmt.Sprintf("RULE-SET,%s,%s,no-resolve", rsName, target))
+				} else {
+					addRule(fmt.Sprintf("RULE-SET,%s,%s", rsName, target))
+				}
+				if hubBaseURL != "" {
+					neededRuleProviders[rsName] = map[string]any{
+						"type":     "http",
+						"behavior": behavior,
+						"format":   "mrs",
+						"url":      fmt.Sprintf("%s/api/public/rules/%s.mrs", hubBaseURL, url.PathEscape(rsName)),
+						"path":     fmt.Sprintf("./ruleset/%s.mrs", rsName),
+						"interval": 86400,
+					}
+				}
+			}
+			for _, gs := range g.GeoSites {
+				gs = strings.TrimSpace(gs)
+				if gs != "" {
+					addRule(fmt.Sprintf("GEOSITE,%s,%s", gs, target))
+				}
+			}
+			for _, custom := range g.CustomDomains {
+				addRule(formatCustomOutboundRule(custom, target))
 			}
 		}
-		for _, custom := range copyCfg.Routing.CustomDomains {
-			addRule(formatCustomOutboundRule(custom, target))
+
+		if len(splitRules) == 0 && fallbackTarget == "" {
+			return nil
 		}
 
-		// Preserve non-MATCH rules from template, insert split rules before MATCH, ensure MATCH fallback exists
+		cfg["mode"] = "rule"
+		if len(splitRules) > 0 {
+			if _, hasSniffer := cfg["sniffer"]; !hasSniffer {
+				cfg["sniffer"] = defaultSnifferConfig()
+			}
+		}
+		if len(neededRuleProviders) > 0 {
+			rpMap, ok := cfg["rule-providers"].(map[string]any)
+			if !ok || rpMap == nil {
+				rpMap = make(map[string]any, len(neededRuleProviders))
+			}
+			for name, spec := range neededRuleProviders {
+				if _, exists := rpMap[name]; !exists {
+					rpMap[name] = spec
+				}
+			}
+			cfg["rule-providers"] = rpMap
+		}
+
+		// Preserve non-MATCH rules from template (e.g. anti-abuse REJECT rules), insert split rules before MATCH
 		nonMatch := make([]any, 0, len(existingRules))
 		var matchRules []any
 		for _, r := range existingRules {
@@ -415,7 +522,9 @@ func ApplyNodeOutboundConfig(cfg map[string]any, oc *model.NodeOutboundConfig) e
 		merged := make([]any, 0, len(nonMatch)+len(splitRules)+max(len(matchRules), 1))
 		merged = append(merged, nonMatch...)
 		merged = append(merged, splitRules...)
-		if len(matchRules) > 0 {
+		if fallbackTarget != "" {
+			merged = append(merged, "MATCH,"+fallbackTarget)
+		} else if len(matchRules) > 0 {
 			merged = append(merged, matchRules...)
 		} else {
 			merged = append(merged, "MATCH,DIRECT")

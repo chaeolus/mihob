@@ -42,7 +42,14 @@ export interface Admin {
   updated_at: string
 }
 
-export type OutboundType = "wireguard" | "masque" | "socks5" | "http" | "mihob-node" | "custom"
+export type OutboundType =
+  | "wireguard"
+  | "masque"
+  | "socks5"
+  | "http"
+  | "mihob-node"
+  | "relay-provider"
+  | "custom"
 export type OutboundRouteMode = "none" | "split" | "global"
 export type OutboundIPVersion = "" | "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer"
 export type MASQUENetwork = "" | "quic" | "h2" | "h3-l4proxy"
@@ -74,9 +81,21 @@ export interface NodeOutbound {
   congestion_controller?: string
   node_ref?: string
   inbound_ref?: string
+  provider_id?: number | null
+  provider_proxies?: string[]
+  provider_filter?: string
+  provider_strategy?: ChainStrategy | string
+  provider_test_url?: string
+  provider_interval?: number
+  provider_tolerance?: number
   custom_yaml?: string
   ip_version?: OutboundIPVersion
   dialer_proxy?: string
+}
+
+export interface ProxyDelayResult {
+  delay: number
+  error?: string
 }
 
 export interface WARPRegisterResult {
@@ -95,11 +114,21 @@ export interface WARPRegisterResult {
   registered_by?: "agent" | "hub"
 }
 
+export interface NodeOutboundRuleGroup {
+  target: string
+  rule_presets?: string[]
+  rule_sets?: string[]
+  geo_sites?: string[]
+  custom_domains?: string[]
+}
+
 export interface NodeOutboundRouting {
   mode?: OutboundRouteMode
   target?: string
   rule_presets?: string[]
   custom_domains?: string[]
+  rules?: NodeOutboundRuleGroup[]
+  fallback_target?: string
 }
 
 export interface NodeOutboundConfig {
@@ -396,6 +425,7 @@ export interface RelayPoolInput {
 export interface RelayRoute {
   id: number
   name: string
+  tags: string[]
   enabled: boolean
   mode: RelayRouteMode
   pool_id: number | null
@@ -417,6 +447,9 @@ export interface RelayRoute {
   chain_interval: number
   chain_tolerance: number
   chain_expose_group: boolean
+  traffic_used: number
+  upload_used: number
+  download_used: number
   sort_order: number
   created_at: string
   updated_at: string
@@ -424,6 +457,7 @@ export interface RelayRoute {
 
 export interface RelayRouteInput {
   name: string
+  tags?: string[]
   enabled: boolean
   mode: RelayRouteMode
   pool_id: number | null

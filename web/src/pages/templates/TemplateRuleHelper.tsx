@@ -1,8 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
 import { useTranslation } from "react-i18next"
-import { Globe2, GripVertical, ListPlus, Plus, Search, Sparkles, Trash2, X } from "lucide-react"
+import {
+  CheckSquare,
+  Eye,
+  Globe2,
+  GripVertical,
+  ListPlus,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react"
 import { toast } from "sonner"
+import { CopyButton } from "@/components/common/CommonUI"
+import { YamlCodeBlock } from "@/components/common/YamlEditor"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -42,14 +55,24 @@ import {
 
 type RuleInsertMode = "geosite" | "geoip" | "ruleset"
 type RuleSetSourceMode = "hub" | "metacubex"
+type RightPaneTab = "queue" | "preview"
 
 interface StagedRuleItem {
   id: number
-  rule: string
+  prefix: string // e.g. "GEOSITE" | "GEOIP" | "RULE-SET"
+  value: string // tag or provider name
+  policy: string
+  noResolve: boolean
   provider?: RuleProviderSpec
 }
 
 const METACUBEX_MRS_BASE = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+
+function formatStagedRule(item: StagedRuleItem): string {
+  return item.noResolve
+    ? `${item.prefix},${item.value},${item.policy},no-resolve`
+    : `${item.prefix},${item.value},${item.policy}`
+}
 
 export function TemplateRuleHelper({
   yamlValue,
@@ -65,6 +88,7 @@ export function TemplateRuleHelper({
   const [mode, setMode] = useState<RuleInsertMode>("geosite")
   const [rsSource, setRsSource] = useState<RuleSetSourceMode>("metacubex")
   const [mrsGeoKind, setMrsGeoKind] = useState<"geosite" | "geoip">("geosite")
+  const [rightTab, setRightTab] = useState<RightPaneTab>("queue")
   const [search, setSearch] = useState("")
   const [selectedTags, setSelectedTags] = useState<string[]>([])
   const [selectedHubSets, setSelectedHubSets] = useState<string[]>([])
@@ -105,7 +129,7 @@ export function TemplateRuleHelper({
 
   const tagsQuery = useQuery({
     queryKey: queryKeys.geodataTags(activeGeoKind, debouncedSearch),
-    queryFn: ({ signal }) => api.searchGeoDataTags(activeGeoKind, debouncedSearch, 80, signal),
+    queryFn: ({ signal }) => api.searchGeoDataTags(activeGeoKind, debouncedSearch, 120, signal),
     enabled: open && (mode !== "ruleset" || rsSource === "metacubex"),
     staleTime: 30_000,
     placeholderData: (prev) => prev,
@@ -134,10 +158,41 @@ export function TemplateRuleHelper({
     )
   }
 
-  const pendingPickCount =
-    mode === "ruleset" && rsSource === "hub"
-      ? selectedHubSets.length
-      : selectedTags.length + (customTag.trim() && !selectedTags.includes(customTag.trim()) ? 1 : 0)
+  const hubRuleSets = useMemo(() => {
+    const list = (ruleSetsQuery.data ?? []).filter((rs) =>
+      Boolean(rs.compiled_at && !rs.last_error)
+    )
+    const q = search.trim().toLowerCase()
+    if (!q) return list
+    return list.filter(
+      (rs) => rs.name.toLowerCase().includes(q) || rs.description.toLowerCase().includes(q)
+    )
+  }, [ruleSetsQuery.data, search])
+
+  const visibleTags = tagsQuery.data?.tags ?? []
+  const isHubMode = mode === "ruleset" && rsSource === "hub"
+
+  const pendingPickCount = isHubMode
+    ? selectedHubSets.length
+    : selectedTags.length + (customTag.trim() && !selectedTags.includes(customTag.trim()) ? 1 : 0)
+
+  const handleSelectAllVisible = () => {
+    if (isHubMode) {
+      setSelectedHubSets(hubRuleSets.map((rs) => rs.name))
+    } else {
+      setSelectedTags((prev) => {
+        const set = new Set(prev)
+        for (const item of visibleTags) set.add(item.tag)
+        return Array.from(set)
+      })
+    }
+  }
+
+  const handleClearSelection = () => {
+    setSelectedTags([])
+    setSelectedHubSets([])
+    setCustomTag("")
+  }
 
   const handleAddToQueue = () => {
     const policy = targetPolicy.trim() || "DIRECT"
@@ -152,13 +207,15 @@ export function TemplateRuleHelper({
         toast.warning(t("templates.geoHelper.selectAtLeastOne"))
         return
       }
-      const rulePrefix = mode === "geosite" ? "GEOSITE" : "GEOIP"
+      const prefix = mode === "geosite" ? "GEOSITE" : "GEOIP"
       for (const tag of tags) {
-        const rule =
-          mode === "geoip" && noResolve
-            ? `${rulePrefix},${tag},${policy},no-resolve`
-            : `${rulePrefix},${tag},${policy}`
-        additions.push({ id: nextIdRef.current++, rule })
+        additions.push({
+          id: nextIdRef.current++,
+          prefix,
+          value: tag,
+          policy,
+          noResolve: mode === "geoip" && noResolve,
+        })
       }
     } else if (rsSource === "hub") {
       const baseOrigin = (
@@ -168,10 +225,12 @@ export function TemplateRuleHelper({
       for (const name of selectedHubSets) {
         const rs = mapByName.get(name)
         if (!rs) continue
-        const suffix = rs.behavior === "ipcidr" && noResolve ? ",no-resolve" : ""
         additions.push({
           id: nextIdRef.current++,
-          rule: `RULE-SET,${rs.name},${policy}${suffix}`,
+          prefix: "RULE-SET",
+          value: rs.name,
+          policy,
+          noResolve: rs.behavior === "ipcidr" && noResolve,
           provider: {
             name: rs.name,
             behavior: rs.behavior,
@@ -188,10 +247,12 @@ export function TemplateRuleHelper({
         const tag = rawTag.toLowerCase()
         const providerName = `${mrsGeoKind}-${tag.replace(/[^a-zA-Z0-9._-]/g, "-")}`
         const behavior: "domain" | "ipcidr" = mrsGeoKind === "geoip" ? "ipcidr" : "domain"
-        const suffix = behavior === "ipcidr" && noResolve ? ",no-resolve" : ""
         additions.push({
           id: nextIdRef.current++,
-          rule: `RULE-SET,${providerName},${policy}${suffix}`,
+          prefix: "RULE-SET",
+          value: providerName,
+          policy,
+          noResolve: behavior === "ipcidr" && noResolve,
           provider: {
             name: providerName,
             behavior,
@@ -207,8 +268,8 @@ export function TemplateRuleHelper({
     }
 
     setStaged((prev) => {
-      const existing = new Set(prev.map((item) => item.rule))
-      const unique = additions.filter((item) => !existing.has(item.rule))
+      const existing = new Set(prev.map(formatStagedRule))
+      const unique = additions.filter((item) => !existing.has(formatStagedRule(item)))
       return [...prev, ...unique]
     })
     setSelectedTags([])
@@ -216,11 +277,8 @@ export function TemplateRuleHelper({
     setCustomTag("")
   }
 
-  const handleCommitQueue = () => {
-    if (staged.length === 0) {
-      toast.warning(t("templates.geoHelper.queueEmptyWarn"))
-      return
-    }
+  const previewResultYAML = useMemo(() => {
+    if (staged.length === 0) return yamlValue
     const providers = staged
       .map((item) => item.provider)
       .filter((p): p is RuleProviderSpec => Boolean(p))
@@ -228,17 +286,22 @@ export function TemplateRuleHelper({
     if (providers.length > 0) {
       next = insertRuleProviders(next, providers)
     }
-    next = insertRulesAtPosition(
-      next,
-      staged.map((item) => item.rule),
-      insertPos
-    )
-    onChange(next)
+    return insertRulesAtPosition(next, staged.map(formatStagedRule), insertPos)
+  }, [staged, yamlValue, insertPos])
+
+  const handleCommitQueue = () => {
+    if (staged.length === 0) {
+      toast.warning(t("templates.geoHelper.queueEmptyWarn"))
+      return
+    }
+    const providerCount = staged.filter((item) => Boolean(item.provider)).length
+    onChange(previewResultYAML)
     const count = staged.length
     setStaged([])
+    setRightTab("queue")
     setOpen(false)
     toast.success(
-      providers.length > 0
+      providerCount > 0
         ? t("templates.geoHelper.insertedRuleSetCount", { count })
         : t("templates.geoHelper.insertedCount", { count })
     )
@@ -249,17 +312,6 @@ export function TemplateRuleHelper({
     onChange(upsertGeoXURLBlock(yamlValue, geox))
     toast.success(t("templates.geoHelper.geoxInserted"))
   }
-
-  const hubRuleSets = useMemo(() => {
-    const list = (ruleSetsQuery.data ?? []).filter((rs) =>
-      Boolean(rs.compiled_at && !rs.last_error)
-    )
-    const q = search.trim().toLowerCase()
-    if (!q) return list
-    return list.filter(
-      (rs) => rs.name.toLowerCase().includes(q) || rs.description.toLowerCase().includes(q)
-    )
-  }, [ruleSetsQuery.data, search])
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -286,16 +338,20 @@ export function TemplateRuleHelper({
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="flex h-[min(640px,88vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
-          <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pr-16 pb-3.5">
+        <DialogContent
+          expandable
+          className="flex h-[min(740px,90vh)] w-[min(1120px,94vw)] flex-col gap-0 overflow-hidden p-0 sm:max-w-5xl"
+        >
+          <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pr-20 pb-3.5">
             <DialogTitle>{t("templates.geoHelper.dialogTitle")}</DialogTitle>
             <DialogDescription>{t("templates.geoHelper.dialogDesc")}</DialogDescription>
           </DialogHeader>
 
-          <div className="grid min-h-0 flex-1 divide-y divide-border overflow-hidden sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
             {/* Left Pane: Rule Source Picker */}
-            <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden p-4">
+              {/* Rule Type & Source Controls */}
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
                 <Tabs
                   value={mode}
                   onValueChange={(v) => {
@@ -312,146 +368,205 @@ export function TemplateRuleHelper({
                   </TabsList>
                 </Tabs>
 
-                {(mode !== "ruleset" || rsSource === "metacubex") && tagsQuery.data && (
-                  <Badge
-                    variant="outline"
-                    className="font-mono text-[10px] font-normal tabular-nums"
-                  >
-                    {tagsQuery.data.source === "local"
-                      ? t("templates.geoHelper.sourceLocal", { count: tagsQuery.data.total })
-                      : t("templates.geoHelper.sourceBuiltin")}
-                  </Badge>
-                )}
-              </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {mode === "ruleset" && (
+                    <>
+                      <Tabs
+                        value={rsSource}
+                        onValueChange={(v) => {
+                          setRsSource((v as RuleSetSourceMode) || "metacubex")
+                          setSelectedTags([])
+                          setSelectedHubSets([])
+                          setSearch("")
+                        }}
+                      >
+                        <TabsList size="xs">
+                          <TabsTrigger value="metacubex">
+                            {t("templates.geoHelper.mrsOfficial")}
+                          </TabsTrigger>
+                          <TabsTrigger value="hub">{t("templates.geoHelper.mrsHub")}</TabsTrigger>
+                        </TabsList>
+                      </Tabs>
 
-              {mode === "ruleset" && (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <Tabs
-                    value={rsSource}
-                    onValueChange={(v) => {
-                      setRsSource((v as RuleSetSourceMode) || "metacubex")
-                      setSelectedTags([])
-                      setSelectedHubSets([])
-                      setSearch("")
-                    }}
-                  >
-                    <TabsList size="xs">
-                      <TabsTrigger value="metacubex">
-                        {t("templates.geoHelper.mrsOfficial")}
-                      </TabsTrigger>
-                      <TabsTrigger value="hub">{t("templates.geoHelper.mrsHub")}</TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                      {rsSource === "metacubex" && (
+                        <Tabs
+                          value={mrsGeoKind}
+                          onValueChange={(v) => {
+                            setMrsGeoKind((v as "geosite" | "geoip") || "geosite")
+                            setSelectedTags([])
+                          }}
+                        >
+                          <TabsList size="xs">
+                            <TabsTrigger value="geosite" className="font-mono">
+                              geosite
+                            </TabsTrigger>
+                            <TabsTrigger value="geoip" className="font-mono">
+                              geoip
+                            </TabsTrigger>
+                          </TabsList>
+                        </Tabs>
+                      )}
+                    </>
+                  )}
 
-                  {rsSource === "metacubex" && (
-                    <Tabs
-                      value={mrsGeoKind}
-                      onValueChange={(v) => {
-                        setMrsGeoKind((v as "geosite" | "geoip") || "geosite")
-                        setSelectedTags([])
-                      }}
+                  {!isHubMode && tagsQuery.data && (
+                    <Badge
+                      variant="outline"
+                      className="font-mono text-[10px] font-normal tabular-nums"
                     >
-                      <TabsList size="xs">
-                        <TabsTrigger value="geosite" className="font-mono">
-                          geosite
-                        </TabsTrigger>
-                        <TabsTrigger value="geoip" className="font-mono">
-                          geoip
-                        </TabsTrigger>
-                      </TabsList>
-                    </Tabs>
+                      {tagsQuery.data.source === "local"
+                        ? t("templates.geoHelper.sourceLocal", { count: tagsQuery.data.total })
+                        : t("templates.geoHelper.sourceBuiltin")}
+                    </Badge>
                   )}
                 </div>
-              )}
+              </div>
 
-              {/* Search */}
-              <div className="relative">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder={t("templates.geoHelper.searchPlaceholder")}
-                  className="h-8 pr-7 pl-8 text-xs"
-                />
-                {search && (
-                  <button
+              {/* Search + Batch Select Actions */}
+              <div className="flex shrink-0 items-center gap-2">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder={t("templates.geoHelper.searchPlaceholder")}
+                    className="h-8 pr-7 pl-8 text-xs"
+                  />
+                  {search && (
+                    <button
+                      type="button"
+                      onClick={() => setSearch("")}
+                      aria-label={t("common.clearSearch")}
+                      className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3" />
+                    </button>
+                  )}
+                </div>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-8 shrink-0 px-2 text-xs"
+                        onClick={handleSelectAllVisible}
+                        disabled={isHubMode ? hubRuleSets.length === 0 : visibleTags.length === 0}
+                      >
+                        <CheckSquare className="mr-1 size-3.5" />
+                        {t("templates.geoHelper.selectAllVisible")}
+                      </Button>
+                    }
+                  />
+                  <TooltipContent>{t("templates.geoHelper.selectAllVisible")}</TooltipContent>
+                </Tooltip>
+                {pendingPickCount > 0 && (
+                  <Button
                     type="button"
-                    onClick={() => setSearch("")}
-                    aria-label={t("common.clearSearch")}
-                    className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 shrink-0 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    onClick={handleClearSelection}
                   >
-                    <X className="size-3" />
-                  </button>
+                    {t("common.clear")}
+                  </Button>
                 )}
               </div>
 
-              {/* Tag / RuleSet Checklist */}
-              <div className="min-h-40 flex-1 space-y-0.5 overflow-y-auto rounded-md border border-border/80 bg-background p-1">
-                {mode === "ruleset" && rsSource === "hub" ? (
+              {/* Tag / RuleSet Multi-Column Checklist */}
+              <div className="min-h-40 flex-1 overflow-y-auto rounded-md border border-border/80 bg-background p-1.5">
+                {isHubMode ? (
                   hubRuleSets.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-muted-foreground">
+                    <div className="py-10 text-center text-xs text-muted-foreground">
                       {t("templates.geoHelper.noHubRuleSets")}
                     </div>
                   ) : (
-                    hubRuleSets.map((rs) => {
-                      const checked = selectedHubSets.includes(rs.name)
+                    <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 group-data-[expanded=true]/dialog:grid-cols-3">
+                      {hubRuleSets.map((rs) => {
+                        const checked = selectedHubSets.includes(rs.name)
+                        return (
+                          <label
+                            key={rs.id}
+                            className={cn(
+                              "flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors",
+                              checked
+                                ? "border-primary/40 bg-primary/5"
+                                : "border-transparent hover:bg-muted/60"
+                            )}
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={() => toggleHubSet(rs.name)}
+                              />
+                              <span className="truncate font-mono text-foreground">{rs.name}</span>
+                            </div>
+                            <Badge
+                              variant="outline"
+                              className="shrink-0 font-mono text-[10px] font-normal"
+                            >
+                              {rs.behavior}
+                            </Badge>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  )
+                ) : visibleTags.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {t("dashboard.trend.noMatchOptions")}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 group-data-[expanded=true]/dialog:grid-cols-3">
+                    {visibleTags.map((item) => {
+                      const checked = selectedTags.includes(item.tag)
                       return (
                         <label
-                          key={rs.id}
-                          className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs hover:bg-muted/60"
+                          key={item.tag}
+                          className={cn(
+                            "flex cursor-pointer items-center justify-between gap-2 rounded-md border px-2 py-1.5 text-xs transition-colors",
+                            checked
+                              ? "border-primary/40 bg-primary/5"
+                              : "border-transparent hover:bg-muted/60"
+                          )}
                         >
                           <div className="flex min-w-0 items-center gap-2">
                             <Checkbox
                               checked={checked}
-                              onCheckedChange={() => toggleHubSet(rs.name)}
+                              onCheckedChange={() => toggleTag(item.tag)}
                             />
-                            <span className="truncate font-mono text-foreground">{rs.name}</span>
+                            <span className="truncate font-mono text-foreground">{item.tag}</span>
                           </div>
-                          <Badge variant="outline" className="font-mono text-[10px] font-normal">
-                            {rs.behavior}
-                          </Badge>
+                          {item.count > 0 && (
+                            <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {item.count}
+                            </span>
+                          )}
                         </label>
                       )
-                    })
-                  )
-                ) : (tagsQuery.data?.tags ?? []).length === 0 ? (
-                  <div className="py-8 text-center text-xs text-muted-foreground">
-                    {t("dashboard.trend.noMatchOptions")}
+                    })}
                   </div>
-                ) : (
-                  (tagsQuery.data?.tags ?? []).map((item) => {
-                    const checked = selectedTags.includes(item.tag)
-                    return (
-                      <label
-                        key={item.tag}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded px-2 py-1.5 text-xs hover:bg-muted/60"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <Checkbox checked={checked} onCheckedChange={() => toggleTag(item.tag)} />
-                          <span className="truncate font-mono text-foreground">{item.tag}</span>
-                        </div>
-                        {item.count > 0 && (
-                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
-                            {item.count}
-                          </span>
-                        )}
-                      </label>
-                    )
-                  })
                 )}
               </div>
 
-              {(mode !== "ruleset" || rsSource === "metacubex") && (
+              {!isHubMode && (
                 <Input
                   value={customTag}
                   onChange={(e) => setCustomTag(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && customTag.trim()) {
+                      e.preventDefault()
+                      handleAddToQueue()
+                    }
+                  }}
                   placeholder={t("templates.geoHelper.customTagPlaceholder")}
-                  className="h-8 font-mono text-xs"
+                  className="h-8 shrink-0 font-mono text-xs"
                 />
               )}
 
-              {/* Unified-height Policy & no-resolve controls */}
-              <div className="space-y-2 border-t border-border/70 pt-2.5">
+              {/* Policy, no-resolve & Add-to-Queue Action Bar */}
+              <div className="shrink-0 space-y-2 border-t border-border/70 pt-3">
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">
@@ -521,100 +636,155 @@ export function TemplateRuleHelper({
               </div>
             </div>
 
-            {/* Right Pane: Drag-Reorderable Staged Rules Queue */}
-            <div className="flex min-h-0 flex-col gap-2.5 bg-muted/15 p-4">
-              <div className="flex items-center justify-between gap-2">
+            {/* Right Pane: Staged Rules Queue + Full-Width Live YAML Preview */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden bg-muted/15 p-4">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+                <Tabs
+                  value={rightTab}
+                  onValueChange={(v) => setRightTab((v as RightPaneTab) || "queue")}
+                >
+                  <TabsList size="xs">
+                    <TabsTrigger value="queue" className="gap-1.5">
+                      <span>{t("templates.geoHelper.queueTitle")}</span>
+                      <Badge
+                        variant="secondary"
+                        className="h-4 px-1 font-mono text-[10px] tabular-nums"
+                      >
+                        {staged.length}
+                      </Badge>
+                    </TabsTrigger>
+                    <TabsTrigger value="preview" className="gap-1">
+                      <Eye className="size-3" />
+                      <span>{t("templates.geoHelper.yamlPreviewTab")}</span>
+                    </TabsTrigger>
+                  </TabsList>
+                </Tabs>
+
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-medium text-foreground">
-                    {t("templates.geoHelper.queueTitle")}
-                  </span>
-                  <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
-                    {staged.length}
-                  </Badge>
-                </div>
-                {staged.length > 0 && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-destructive"
-                    onClick={() => setStaged([])}
-                  >
-                    <Trash2 className="mr-1 size-3" />
-                    {t("common.clear")}
-                  </Button>
-                )}
-              </div>
-
-              <div className="min-h-40 flex-1 space-y-1 overflow-y-auto rounded-md border border-border/80 bg-background p-1.5">
-                {staged.length === 0 ? (
-                  <div className="flex h-full min-h-36 flex-col items-center justify-center px-4 text-center text-xs text-muted-foreground">
-                    <ListPlus className="mb-1.5 size-4 opacity-50" />
-                    <span>{t("templates.geoHelper.queueEmpty")}</span>
-                  </div>
-                ) : (
-                  staged.map((item) => (
-                    <div
-                      key={item.id}
-                      {...getRowDragProps(item.id)}
-                      className={cn(
-                        "flex items-center justify-between gap-1.5 rounded-md border border-border/70 bg-card px-2 py-1.5 text-xs transition-colors",
-                        draggingId === item.id && "opacity-40",
-                        overId === item.id &&
-                          draggingId !== item.id &&
-                          "bg-accent/50 ring-1 ring-inset ring-primary/40"
-                      )}
+                  {rightTab === "preview" && (
+                    <CopyButton
+                      value={previewResultYAML}
+                      label={t("templates.copyYaml")}
+                      size="sm"
+                      variant="outline"
+                    />
+                  )}
+                  {rightTab === "queue" && staged.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="h-7 px-2 text-xs text-muted-foreground hover:text-destructive"
+                      onClick={() => setStaged([])}
                     >
-                      <div className="flex min-w-0 items-center gap-1.5">
-                        <span
-                          role="img"
-                          aria-label={t("common.dragToReorder")}
-                          className={cn(
-                            "shrink-0 text-muted-foreground/60",
-                            staged.length > 1
-                              ? "cursor-grab hover:text-foreground active:cursor-grabbing"
-                              : "opacity-30"
-                          )}
-                        >
-                          <GripVertical className="size-3.5" />
-                        </span>
-                        <code className="truncate font-mono text-[11px] text-foreground">
-                          {item.rule}
-                        </code>
-                        {item.provider && (
-                          <Badge
-                            variant="outline"
-                            className="shrink-0 px-1 py-0 font-mono text-[10px] font-normal"
-                          >
-                            MRS
-                          </Badge>
-                        )}
-                      </div>
-                      <Tooltip>
-                        <TooltipTrigger
-                          render={
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
-                              aria-label={t("templates.geoHelper.removeQueueItemAria")}
-                              onClick={() =>
-                                setStaged((prev) => prev.filter((x) => x.id !== item.id))
-                              }
-                            >
-                              <X className="size-3" />
-                            </Button>
-                          }
-                        />
-                        <TooltipContent>{t("common.delete")}</TooltipContent>
-                      </Tooltip>
-                    </div>
-                  ))
-                )}
+                      <Trash2 className="mr-1 size-3" />
+                      {t("common.clear")}
+                    </Button>
+                  )}
+                </div>
               </div>
 
-              <div className="space-y-1 border-t border-border/70 pt-2.5">
+              {rightTab === "queue" ? (
+                <div className="min-h-40 flex-1 space-y-1.5 overflow-y-auto rounded-md border border-border/80 bg-background p-2">
+                  {staged.length === 0 ? (
+                    <div className="flex h-full min-h-36 flex-col items-center justify-center px-4 text-center text-xs text-muted-foreground">
+                      <ListPlus className="mb-1.5 size-4 opacity-50" />
+                      <span>{t("templates.geoHelper.queueEmpty")}</span>
+                    </div>
+                  ) : (
+                    staged.map((item) => (
+                      <div
+                        key={item.id}
+                        {...getRowDragProps(item.id)}
+                        className={cn(
+                          "flex items-center justify-between gap-2 rounded-md border border-border/70 bg-card px-2.5 py-1.5 text-xs transition-colors",
+                          draggingId === item.id && "opacity-40",
+                          overId === item.id &&
+                            draggingId !== item.id &&
+                            "bg-accent/50 ring-1 ring-inset ring-primary/40"
+                        )}
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span
+                            role="img"
+                            aria-label={t("common.dragToReorder")}
+                            className={cn(
+                              "shrink-0 text-muted-foreground/60",
+                              staged.length > 1
+                                ? "cursor-grab hover:text-foreground active:cursor-grabbing"
+                                : "opacity-30"
+                            )}
+                          >
+                            <GripVertical className="size-3.5" />
+                          </span>
+                          <code className="truncate font-mono text-xs text-foreground">
+                            {formatStagedRule(item)}
+                          </code>
+                          {item.provider && (
+                            <Badge
+                              variant="outline"
+                              className="shrink-0 px-1 py-0 font-mono text-[10px] font-normal"
+                            >
+                              MRS
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Select
+                            value={item.policy}
+                            onValueChange={(nextPolicy) =>
+                              setStaged((prev) =>
+                                prev.map((x) =>
+                                  x.id === item.id ? { ...x, policy: nextPolicy ?? x.policy } : x
+                                )
+                              )
+                            }
+                          >
+                            <SelectTrigger className="h-6 w-28 bg-background px-2 font-mono text-[11px]">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {policyTargets.map((p) => (
+                                <SelectItem key={p} value={p} className="font-mono text-xs">
+                                  {p}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+
+                          <Tooltip>
+                            <TooltipTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="size-6 shrink-0 text-muted-foreground hover:text-destructive"
+                                  aria-label={t("templates.geoHelper.removeQueueItemAria")}
+                                  onClick={() =>
+                                    setStaged((prev) => prev.filter((x) => x.id !== item.id))
+                                  }
+                                >
+                                  <X className="size-3" />
+                                </Button>
+                              }
+                            />
+                            <TooltipContent>{t("common.delete")}</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : (
+                <YamlCodeBlock
+                  value={previewResultYAML}
+                  className="min-h-40 w-full flex-1 bg-background"
+                />
+              )}
+
+              <div className="shrink-0 space-y-1 border-t border-border/70 pt-3">
                 <Label className="text-xs text-muted-foreground">
                   {t("templates.geoHelper.insertPositionLabel")}
                 </Label>

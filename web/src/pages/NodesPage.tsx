@@ -591,9 +591,7 @@ export function NodesPage() {
                             const disabled = !canUpgradeNode(n) || !hasUpdate
                             const label = alreadyLatest
                               ? t("nodes.mihomo.alreadyLatest")
-                              : latestVersion
-                                ? t("nodes.mihomo.upgradeMenuWithVer", { version: latestVersion })
-                                : t("nodes.mihomo.upgradeMenu")
+                              : t("nodes.mihomo.upgradeMenu")
                             return (
                               <DropdownMenuItem
                                 disabled={disabled}

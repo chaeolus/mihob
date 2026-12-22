@@ -15,6 +15,8 @@ const (
 	MsgRestartMihomo   = "restart_mihomo"
 	MsgWARPRegister    = "warp_register"
 	MsgWARPRegisterAck = "warp_register_ack"
+	MsgProxyDelay      = "proxy_delay"
+	MsgProxyDelayAck   = "proxy_delay_ack"
 	MsgTrafficReport   = "traffic_report"
 	MsgCommandAck      = "command_ack"
 	MsgPing            = "ping"
@@ -140,4 +142,21 @@ type WARPRegisterAckPayload struct {
 	Success bool         `json:"success"`
 	Result  *warp.Result `json:"result,omitempty"`
 	Error   string       `json:"error,omitempty"`
+}
+
+type ProxyDelayPayload struct {
+	ProxyNames []string `json:"proxy_names"`
+	TestURL    string   `json:"test_url,omitempty"`
+	TimeoutMs  int      `json:"timeout_ms,omitempty"`
+}
+
+type ProxyDelayResult struct {
+	Delay int    `json:"delay"` // milliseconds; 0 when failed
+	Error string `json:"error,omitempty"`
+}
+
+type ProxyDelayAckPayload struct {
+	Success bool                        `json:"success"`
+	Results map[string]ProxyDelayResult `json:"results,omitempty"`
+	Error   string                      `json:"error,omitempty"`
 }

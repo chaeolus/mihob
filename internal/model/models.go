@@ -1143,6 +1143,7 @@ func (p *RelayPool) IsActive(now time.Time) bool {
 type RelayRoute struct {
 	ID               int64     `json:"id"`
 	Name             string    `json:"name"`
+	Tags             []string  `json:"tags"`
 	Enabled          bool      `json:"enabled"`
 	Mode             string    `json:"mode"` // "node" | "external" | "chain"
 	PoolID           *int64    `json:"pool_id"`
@@ -1164,6 +1165,9 @@ type RelayRoute struct {
 	ChainInterval    int       `json:"chain_interval"`
 	ChainTolerance   int       `json:"chain_tolerance"`
 	ChainExposeGroup bool      `json:"chain_expose_group"`
+	TrafficUsed      int64     `json:"traffic_used"`
+	UploadUsed       int64     `json:"upload_used"`
+	DownloadUsed     int64     `json:"download_used"`
 	SortOrder        int       `json:"sort_order"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`

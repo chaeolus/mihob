@@ -407,7 +407,7 @@ func (s *Store) ReorderRelayPools(ids []int64) error {
 
 // --- Relay Routes ---
 
-const relayRouteSelectCols = `id, name, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, sort_order, created_at, updated_at`
+const relayRouteSelectCols = `id, name, tags, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, traffic_used, upload_used, download_used, sort_order, created_at, updated_at`
 
 func encodeChainProxies(items []string) string {
 	if len(items) == 0 {
@@ -434,17 +434,19 @@ func decodeChainProxies(raw string) []string {
 func scanRelayRoute(row interface{ Scan(...any) error }) (*model.RelayRoute, error) {
 	var r model.RelayRoute
 	var enabled, exposeGroup int
-	var chainProxiesRaw string
+	var tagsRaw, chainProxiesRaw string
 	var poolID, providerID, entryNodeID, targetInboundID, exitNodeID, exitInboundID sql.NullInt64
 	err := row.Scan(
-		&r.ID, &r.Name, &enabled, &r.Mode, &poolID, &providerID, &entryNodeID, &r.EntryHost, &r.EntryListen, &r.EntryPort,
+		&r.ID, &r.Name, &tagsRaw, &enabled, &r.Mode, &poolID, &providerID, &entryNodeID, &r.EntryHost, &r.EntryListen, &r.EntryPort,
 		&r.ShareHost, &r.Network, &targetInboundID, &r.TargetAddr,
 		&exitNodeID, &exitInboundID, &chainProxiesRaw, &r.ChainFilter, &r.ChainStrategy,
-		&r.ChainTestURL, &r.ChainInterval, &r.ChainTolerance, &exposeGroup, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt,
+		&r.ChainTestURL, &r.ChainInterval, &r.ChainTolerance, &exposeGroup,
+		&r.TrafficUsed, &r.UploadUsed, &r.DownloadUsed, &r.SortOrder, &r.CreatedAt, &r.UpdatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
+	r.Tags = model.NormalizeTags(decodeChainProxies(tagsRaw))
 	r.Enabled = enabled == 1
 	r.ChainExposeGroup = exposeGroup == 1
 	r.Mode = model.NormalizeRelayRouteMode(r.Mode)
@@ -479,6 +481,7 @@ func scanRelayRoute(row interface{ Scan(...any) error }) (*model.RelayRoute, err
 
 func normalizeRelayRouteFields(r *model.RelayRoute) {
 	r.Name = strings.TrimSpace(r.Name)
+	r.Tags = model.NormalizeTags(r.Tags)
 	r.Mode = model.NormalizeRelayRouteMode(r.Mode)
 	r.EntryHost = strings.TrimSpace(r.EntryHost)
 	if strings.TrimSpace(r.EntryListen) == "" {
@@ -534,9 +537,9 @@ func (s *Store) CreateRelayRoute(r *model.RelayRoute) error {
 	r.SortOrder = maxSort + 1
 
 	res, err := s.db.Exec(
-		`INSERT INTO relay_routes(name, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, sort_order, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
+		`INSERT INTO relay_routes(name, tags, enabled, mode, pool_id, provider_id, entry_node_id, entry_host, entry_listen, entry_port, share_host, network, target_inbound_id, target_addr, exit_node_id, exit_inbound_id, chain_proxies, chain_filter, chain_strategy, chain_test_url, chain_interval, chain_tolerance, chain_expose_group, sort_order, created_at, updated_at)
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Name, encodeChainProxies(r.Tags), boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
 		r.ShareHost, r.Network, r.TargetInboundID, r.TargetAddr, r.ExitNodeID, r.ExitInboundID,
 		encodeChainProxies(r.ChainProxies), r.ChainFilter, r.ChainStrategy, r.ChainTestURL, r.ChainInterval, r.ChainTolerance, boolToInt(r.ChainExposeGroup),
 		r.SortOrder, now, now,
@@ -555,8 +558,8 @@ func (s *Store) UpdateRelayRoute(r *model.RelayRoute) error {
 	normalizeRelayRouteFields(r)
 
 	_, err := s.db.Exec(
-		`UPDATE relay_routes SET name=?, enabled=?, mode=?, pool_id=?, provider_id=?, entry_node_id=?, entry_host=?, entry_listen=?, entry_port=?, share_host=?, network=?, target_inbound_id=?, target_addr=?, exit_node_id=?, exit_inbound_id=?, chain_proxies=?, chain_filter=?, chain_strategy=?, chain_test_url=?, chain_interval=?, chain_tolerance=?, chain_expose_group=?, updated_at=? WHERE id=?`,
-		r.Name, boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
+		`UPDATE relay_routes SET name=?, tags=?, enabled=?, mode=?, pool_id=?, provider_id=?, entry_node_id=?, entry_host=?, entry_listen=?, entry_port=?, share_host=?, network=?, target_inbound_id=?, target_addr=?, exit_node_id=?, exit_inbound_id=?, chain_proxies=?, chain_filter=?, chain_strategy=?, chain_test_url=?, chain_interval=?, chain_tolerance=?, chain_expose_group=?, updated_at=? WHERE id=?`,
+		r.Name, encodeChainProxies(r.Tags), boolToInt(r.Enabled), r.Mode, r.PoolID, r.ProviderID, r.EntryNodeID, r.EntryHost, r.EntryListen, r.EntryPort,
 		r.ShareHost, r.Network, r.TargetInboundID, r.TargetAddr, r.ExitNodeID, r.ExitInboundID,
 		encodeChainProxies(r.ChainProxies), r.ChainFilter, r.ChainStrategy, r.ChainTestURL, r.ChainInterval, r.ChainTolerance, boolToInt(r.ChainExposeGroup),
 		now, r.ID,
@@ -564,6 +567,27 @@ func (s *Store) UpdateRelayRoute(r *model.RelayRoute) error {
 	if err == nil {
 		r.UpdatedAt = now
 	}
+	return err
+}
+
+func (s *Store) AddRelayRouteTraffic(id, up, down int64) error {
+	if id <= 0 || (up <= 0 && down <= 0) {
+		return nil
+	}
+	up = max(up, 0)
+	down = max(down, 0)
+	_, err := s.db.Exec(
+		`UPDATE relay_routes SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
+		up, down, up+down, time.Now().UTC(), id,
+	)
+	return err
+}
+
+func (s *Store) ResetRelayRouteTraffic(id int64) error {
+	_, err := s.db.Exec(
+		`UPDATE relay_routes SET traffic_used = 0, upload_used = 0, download_used = 0, updated_at = ? WHERE id = ?`,
+		time.Now().UTC(), id,
+	)
 	return err
 }
 

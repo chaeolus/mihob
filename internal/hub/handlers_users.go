@@ -17,6 +17,7 @@ import (
 	"github.com/mihob/mihob/internal/mihomogen"
 	"github.com/mihob/mihob/internal/model"
 	"github.com/mihob/mihob/internal/relay"
+	"github.com/mihob/mihob/internal/safenet"
 )
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
@@ -762,11 +763,13 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 		inboundsByNode[allInbounds[i].NodeID] = append(inboundsByNode[allInbounds[i].NodeID], allInbounds[i])
 	}
 	allPools, _ := s.store.ListRelayPools()
+	allProviders, _ := s.store.ListRelayProvidersRaw()
 	allRoutes, _ := s.store.ListRelayRoutes()
 	relayState := relay.ClusterState{
-		Nodes:  allNodes,
-		Pools:  allPools,
-		Routes: allRoutes,
+		Nodes:     allNodes,
+		Pools:     allPools,
+		Providers: allProviders,
+		Routes:    allRoutes,
 	}
 
 	nodesOut := make([]model.PublicSubNode, 0, len(allNodes))
@@ -784,9 +787,17 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			hasClientEndpointOverride := strings.TrimSpace(inb.Settings.ClientServer) != "" || len(inb.Settings.ClientEndpointAPIs) > 0
-			if (inb.Settings.RelayOnly || (mihomogen.IsLoopbackListen(inb.Listen) && !hasClientEndpointOverride)) &&
-				len(relay.PlanClientEntries(n, inb, n.Name, relayState, now)) == 0 {
-				continue
+			if inb.Settings.RelayOnly || (mihomogen.IsLoopbackListen(inb.Listen) && !hasClientEndpointOverride) {
+				hasAccessibleRelay := false
+				for _, entry := range relay.PlanClientEntries(n, inb, n.Name, relayState, now) {
+					if u.AccessPolicy.MatchRouteTags(entry.RouteTags) {
+						hasAccessibleRelay = true
+						break
+					}
+				}
+				if !hasAccessibleRelay {
+					continue
+				}
 			}
 			protoSeen[inb.Protocol] = true
 			protos = append(protos, inb.Protocol)
@@ -823,7 +834,7 @@ func (s *Server) handlePublicSubInfo(w http.ResponseWriter, r *http.Request) {
 
 	if u.IsActive(now) {
 		if tmpl, err := s.resolveUserTemplate(u); err == nil {
-			if rendered, err := s.renderSubscriptionForUserWithData(r.Context(), u, tmpl.Content, allNodes, inboundsByNode, allPools, allRoutes); err == nil {
+			if rendered, err := s.renderSubscriptionForUserWithData(r.Context(), u, tmpl.Content, allNodes, inboundsByNode, allPools, allProviders, allRoutes); err == nil {
 				info.YAML = rendered
 			}
 		}
@@ -910,8 +921,9 @@ func (s *Server) renderSubscriptionForUser(ctx context.Context, u *model.User, t
 		inboundsByNode[allInbounds[i].NodeID] = append(inboundsByNode[allInbounds[i].NodeID], allInbounds[i])
 	}
 	allPools, _ := s.store.ListRelayPools()
+	allProviders, _ := s.store.ListRelayProvidersRaw()
 	allRoutes, _ := s.store.ListRelayRoutes()
-	return s.renderSubscriptionForUserWithData(ctx, u, templateYAML, allNodes, inboundsByNode, allPools, allRoutes)
+	return s.renderSubscriptionForUserWithData(ctx, u, templateYAML, allNodes, inboundsByNode, allPools, allProviders, allRoutes)
 }
 
 func (s *Server) renderSubscriptionForUserWithData(
@@ -921,6 +933,7 @@ func (s *Server) renderSubscriptionForUserWithData(
 	allNodes []model.Node,
 	inboundsByNode map[int64][]model.Inbound,
 	allPools []model.RelayPool,
+	allProviders []model.RelayProvider,
 	allRoutes []model.RelayRoute,
 ) (string, error) {
 	certsList, err := s.store.ListCertificates()
@@ -953,13 +966,63 @@ func (s *Server) renderSubscriptionForUserWithData(
 			Inbounds: filtered,
 		})
 	}
-	allProviders, _ := s.store.ListRelayProvidersRaw()
 	resolved := s.endpoints.ResolveForInbounds(ctx, nodesWithInbounds)
 	rendered, err := mihomogen.RenderUserSubscriptionComplete(u, nodesWithInbounds, allNodes, allPools, allProviders, allRoutes, certsMap, templateYAML, resolved)
 	if err != nil {
 		return "", err
 	}
 	return rendered, nil
+}
+
+// handleFetchThemeURL proxies a public theme JSON/CSS URL (e.g. tweakcn/shadcn registry JSON)
+// through the Hub to avoid browser CORS restrictions while enforcing SSRF protection.
+func (s *Server) handleFetchThemeURL(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	u, err := safenet.ValidateHTTPURL(req.URL, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	client := safenet.NewHTTPClient(15*time.Second, 5)
+	httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, u.String(), nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	httpReq.Header.Set("User-Agent", "mihob-theme-fetcher")
+	httpReq.Header.Set("Accept", "application/json, text/css, text/plain, */*")
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "fetch theme failed: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		writeError(w, http.StatusBadGateway, fmt.Sprintf("remote server returned HTTP %d", resp.StatusCode))
+		return
+	}
+	const maxThemeBytes = 512 * 1024
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxThemeBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "read response failed: "+err.Error())
+		return
+	}
+	if len(data) > maxThemeBytes {
+		writeError(w, http.StatusBadRequest, "theme payload exceeds 512 KiB limit")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"content":      string(data),
+		"content_type": resp.Header.Get("Content-Type"),
+		"final_url":    resp.Request.URL.String(),
+	})
 }
 
 // --- Settings ---

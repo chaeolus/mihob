@@ -1,4 +1,4 @@
-import type { NodeOutbound, OutboundType } from "@/lib/types"
+import type { Inbound, Node, NodeOutbound, OutboundType, RelayProvider } from "@/lib/types"
 import { summarizeCustomOutboundYAML } from "./outboundCustom"
 
 export const DEFAULT_WARP_SERVER = "engage.cloudflareclient.com"
@@ -29,6 +29,7 @@ export const OUTBOUND_TYPES: OutboundType[] = [
   "http",
   "custom",
   "mihob-node",
+  "relay-provider",
 ]
 
 export const DEFAULT_OUTBOUND_NAMES: Record<OutboundType, string> = {
@@ -38,6 +39,7 @@ export const DEFAULT_OUTBOUND_NAMES: Record<OutboundType, string> = {
   http: "HTTP-OUT",
   custom: "PROXY-OUT",
   "mihob-node": "UNLOCK-NODE",
+  "relay-provider": "UPSTREAM-OUT",
 }
 
 export const WARP_WG_ENDPOINTS = [
@@ -130,16 +132,42 @@ export function createDefaultOutbound(type: OutboundType, existing: NodeOutbound
         node_ref: "",
         inbound_ref: "",
       }
+    case "relay-provider":
+      return {
+        name,
+        type: "relay-provider",
+        enabled: true,
+        provider_id: null,
+        provider_proxies: [],
+        provider_filter: "",
+        provider_strategy: "url-test",
+      }
   }
 }
 
-export function summarizeOutbound(o: NodeOutbound, unconfiguredLabel: string): string {
+export function summarizeOutbound(
+  o: NodeOutbound,
+  unconfiguredLabel: string,
+  ctx?: { nodes?: Node[]; inbounds?: Inbound[]; providers?: RelayProvider[] }
+): string {
   if (o.type === "mihob-node") {
-    return o.node_ref
-      ? o.inbound_ref
-        ? `${o.node_ref} / ${o.inbound_ref}`
-        : o.node_ref
-      : unconfiguredLabel
+    if (!o.node_ref) return unconfiguredLabel
+    const nodeObj = ctx?.nodes?.find((n) => String(n.id) === o.node_ref || n.name === o.node_ref)
+    const nodeLabel = nodeObj?.name || o.node_ref
+    if (!o.inbound_ref) return nodeLabel
+    const inbObj = ctx?.inbounds?.find(
+      (i) =>
+        (!nodeObj || i.node_id === nodeObj.id) &&
+        (String(i.id) === o.inbound_ref || i.name === o.inbound_ref)
+    )
+    return `${nodeLabel} / ${inbObj?.name || o.inbound_ref}`
+  }
+  if (o.type === "relay-provider") {
+    if (!o.provider_id) return unconfiguredLabel
+    const prov = ctx?.providers?.find((p) => p.id === o.provider_id)
+    const label = prov?.name || `#${o.provider_id}`
+    const strat = o.provider_strategy || "url-test"
+    return o.provider_filter ? `${label} /${o.provider_filter}/ · ${strat}` : `${label} · ${strat}`
   }
   if (o.type === "custom") {
     return summarizeCustomOutboundYAML(o.custom_yaml) || unconfiguredLabel

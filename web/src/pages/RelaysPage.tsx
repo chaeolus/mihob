@@ -78,6 +78,12 @@ function isNodeQuotaExceeded(n?: Node): boolean {
   return Boolean(n && n.traffic_limit > 0 && n.traffic_used >= n.traffic_limit)
 }
 
+function isNodeExpired(n?: Node): boolean {
+  if (!n?.expire_at) return false
+  const days = daysUntil(n.expire_at)
+  return days !== null && days <= 0
+}
+
 function isPoolQuotaExceeded(p?: RelayPool): boolean {
   return Boolean(p && p.traffic_limit > 0 && p.traffic_used >= p.traffic_limit)
 }
@@ -199,6 +205,17 @@ export function RelaysPage() {
       qc.invalidateQueries({ queryKey: queryKeys.relayRoutes })
       toast.error(t("common.reorderFailed"))
     },
+  })
+
+  const resetRouteTrafficMutation = useMutation({
+    mutationFn: (id: number) => api.resetRelayRouteTraffic(id),
+    onSuccess: (updated) => {
+      qc.setQueryData<RelayRoute[]>(queryKeys.relayRoutes, (prev) =>
+        prev?.map((r) => (r.id === updated.id ? updated : r))
+      )
+      toast.success(t("relays.routes.toastTrafficReset"))
+    },
+    onError: (err: Error) => toast.error(err.message),
   })
 
   const togglePoolMutation = useMutation({
@@ -409,7 +426,8 @@ export function RelaysPage() {
         entryName.toLowerCase().includes(q) ||
         poolName.toLowerCase().includes(q) ||
         providerName.toLowerCase().includes(q) ||
-        landingName.toLowerCase().includes(q)
+        landingName.toLowerCase().includes(q) ||
+        (rt.tags ?? []).some((tag) => tag.toLowerCase().includes(q))
       )
     })
   }, [allRoutes, modeFilter, sourceFilter, routeSearch, nodeMap, poolMap, providerMap, inboundMap])
@@ -487,7 +505,7 @@ export function RelaysPage() {
         const targetInb = inboundMap.get(rt.target_inbound_id)
         if (!targetInb?.enabled) return t("relays.issueTargetDisabled")
         const landing = nodeMap.get(targetInb.node_id)
-        if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
+        if (!landing?.enabled || isNodeQuotaExceeded(landing) || isNodeExpired(landing)) {
           return t("relays.issueTargetUnavailable")
         }
         if ((inboundDistinctPoolCount.get(rt.target_inbound_id) ?? 0) > 1) {
@@ -508,7 +526,7 @@ export function RelaysPage() {
         const targetInb = inboundMap.get(rt.target_inbound_id)
         if (!targetInb?.enabled) return t("relays.issueTargetDisabled")
         const landing = nodeMap.get(targetInb.node_id)
-        if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
+        if (!landing?.enabled || isNodeQuotaExceeded(landing) || isNodeExpired(landing)) {
           return t("relays.issueTargetUnavailable")
         }
         if ((inboundDistinctPoolCount.get(rt.target_inbound_id) ?? 0) > 1) {
@@ -521,13 +539,14 @@ export function RelaysPage() {
     const entry = rt.entry_node_id ? nodeMap.get(rt.entry_node_id) : undefined
     if (!entry) return t("relays.issueEntryMissing")
     if (!entry.enabled) return t("relays.issueEntryDisabled")
+    if (isNodeExpired(entry)) return t("relays.issueEntryExpired")
     if (isNodeQuotaExceeded(entry)) return t("relays.issueEntryQuota")
     if (!entry.online) return t("relays.issueEntryOffline")
 
     if (rt.exit_node_id) {
       const exitNode = nodeMap.get(rt.exit_node_id)
       if (!exitNode) return t("relays.issueExitMissing")
-      if (!exitNode.enabled || isNodeQuotaExceeded(exitNode)) {
+      if (!exitNode.enabled || isNodeQuotaExceeded(exitNode) || isNodeExpired(exitNode)) {
         return t("relays.issueExitUnavailable")
       }
     }
@@ -535,7 +554,7 @@ export function RelaysPage() {
       const targetInb = inboundMap.get(rt.target_inbound_id)
       if (!targetInb?.enabled) return t("relays.issueTargetDisabled")
       const landing = nodeMap.get(targetInb.node_id)
-      if (!landing?.enabled || isNodeQuotaExceeded(landing)) {
+      if (!landing?.enabled || isNodeQuotaExceeded(landing) || isNodeExpired(landing)) {
         return t("relays.issueTargetUnavailable")
       }
     }
@@ -797,25 +816,36 @@ export function RelaysPage() {
                         <TableCell>
                           <div className="space-y-1">
                             <div className="font-medium text-foreground">{formatRouteName(rt)}</div>
-                            {!rt.enabled ? (
-                              <Badge
-                                variant="outline"
-                                className="text-[11px] text-muted-foreground"
-                              >
-                                {t("common.disabled")}
-                              </Badge>
-                            ) : issue ? (
-                              <Badge variant="destructive" className="text-[11px] font-normal">
-                                {issue}
-                              </Badge>
-                            ) : (
-                              <Badge
-                                variant="secondary"
-                                className="bg-success/15 text-[11px] font-normal text-success"
-                              >
-                                {t("relays.statusActive")}
-                              </Badge>
-                            )}
+                            <div className="flex flex-wrap items-center gap-1">
+                              {!rt.enabled ? (
+                                <Badge
+                                  variant="outline"
+                                  className="text-[11px] text-muted-foreground"
+                                >
+                                  {t("common.disabled")}
+                                </Badge>
+                              ) : issue ? (
+                                <Badge variant="destructive" className="text-[11px] font-normal">
+                                  {issue}
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="secondary"
+                                  className="bg-success/15 text-[11px] font-normal text-success"
+                                >
+                                  {t("relays.statusActive")}
+                                </Badge>
+                              )}
+                              {(rt.tags ?? []).map((tag) => (
+                                <Badge
+                                  key={tag}
+                                  variant="outline"
+                                  className="text-[10px] font-normal text-muted-foreground"
+                                >
+                                  {tag}
+                                </Badge>
+                              ))}
+                            </div>
                           </div>
                         </TableCell>
 
@@ -924,6 +954,24 @@ export function RelaysPage() {
                                 >
                                   {rt.network.replace(",", "/")}
                                 </Badge>
+                                {rt.traffic_used > 0 && (
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={
+                                        <Badge
+                                          variant="outline"
+                                          className="font-mono text-[10px] font-normal text-muted-foreground tabular-nums"
+                                        >
+                                          {formatBytes(rt.traffic_used)}
+                                        </Badge>
+                                      }
+                                    />
+                                    <TooltipContent className="font-mono text-xs tabular-nums">
+                                      ↑ {formatBytes(rt.upload_used)} / ↓{" "}
+                                      {formatBytes(rt.download_used)}
+                                    </TooltipContent>
+                                  </Tooltip>
+                                )}
                               </>
                             )}
                           </div>
@@ -942,6 +990,26 @@ export function RelaysPage() {
 
                         <TableCell className="text-right">
                           <div className="inline-flex items-center justify-end gap-0.5">
+                            {rt.mode === "node" && rt.traffic_used > 0 && (
+                              <Tooltip>
+                                <TooltipTrigger
+                                  render={
+                                    <Button
+                                      variant="ghost"
+                                      size="icon-sm"
+                                      disabled={resetRouteTrafficMutation.isPending}
+                                      aria-label={t("relays.routes.resetTrafficAria")}
+                                      onClick={() => resetRouteTrafficMutation.mutate(rt.id)}
+                                    >
+                                      <RotateCcw className="size-3.5" />
+                                    </Button>
+                                  }
+                                />
+                                <TooltipContent>
+                                  {t("relays.routes.resetTrafficTooltip")}
+                                </TooltipContent>
+                              </Tooltip>
+                            )}
                             <Tooltip>
                               <TooltipTrigger
                                 render={

@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	_ "embed"
 	"fmt"
 	"math"
@@ -397,6 +398,55 @@ func (s *Server) handleRestartNode(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "restarting"})
 }
 
+func (s *Server) handleTestNodeOutbounds(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	node, err := s.store.GetNode(id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "node not found")
+		return
+	}
+	var req struct {
+		Names     []string `json:"names"`
+		TestURL   string   `json:"test_url"`
+		TimeoutMs int      `json:"timeout_ms"`
+	}
+	_ = decodeJSON(r, &req)
+
+	names := make([]string, 0, len(req.Names))
+	seen := make(map[string]bool)
+	for _, n := range req.Names {
+		n = strings.TrimSpace(n)
+		if n != "" && !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		for _, ob := range node.OutboundConfig.Outbounds {
+			if ob.Enabled && strings.TrimSpace(ob.Name) != "" && !seen[ob.Name] {
+				seen[ob.Name] = true
+				names = append(names, strings.TrimSpace(ob.Name))
+			}
+		}
+	}
+	if len(names) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"results": map[string]any{}})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 22*time.Second)
+	defer cancel()
+	results, err := s.ws.ProbeNodeOutbounds(ctx, id, names, req.TestURL, req.TimeoutMs)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results})
+}
+
 func (s *Server) handleNodeInstallCommands(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -740,11 +790,15 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	existing.Settings = req.Settings
 
+	var prevReferrers []int64
+	if _, g, err := s.ws.BuildServerGenOptions(); err == nil && g != nil {
+		prevReferrers = append(prevReferrers, g.ReferrersByNode[existing.NodeID]...)
+	}
 	if err := s.store.UpdateInbound(existing); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	s.ws.PushConfigToNodes([]int64{existing.NodeID})
+	s.ws.PushConfigToNodes(append([]int64{existing.NodeID}, prevReferrers...))
 	writeJSON(w, http.StatusOK, existing)
 }
 

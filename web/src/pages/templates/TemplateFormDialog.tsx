@@ -270,7 +270,7 @@ export function TemplateFormDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         expandable
-        className="flex h-[min(760px,90vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
+        className="flex h-[min(780px,90vh)] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl"
       >
         <DialogHeader className="shrink-0 border-b border-border px-6 pt-5 pr-20 pb-4">
           <DialogTitle>
@@ -414,7 +414,7 @@ export function TemplateFormDialog({
               control={form.control}
               name="content"
               render={({ field }) => (
-                <FormItem className="flex flex-1 flex-col">
+                <FormItem className="flex w-full min-w-0 flex-1 flex-col self-stretch">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <FormLabel>{t("templates.form.content")}</FormLabel>
                     <TemplateRuleHelper
@@ -434,7 +434,7 @@ export function TemplateFormDialog({
                       value={field.value}
                       onChange={field.onChange}
                       onBlur={field.onBlur}
-                      minHeightClass="min-h-[340px] flex-1"
+                      minHeightClass="min-h-[380px] flex-1"
                     />
                   </FormControl>
                   <FormMessage />
