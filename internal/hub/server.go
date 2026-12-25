@@ -255,6 +255,11 @@ func (s *Server) Router() http.Handler {
 			pr.Post("/nodes/{id}/push-config", s.handlePushNodeConfig)
 			pr.Post("/nodes/{id}/restart", s.handleRestartNode)
 			pr.Post("/nodes/{id}/outbounds/test", s.handleTestNodeOutbounds)
+			pr.Get("/nodes/{id}/connections", s.handleGetNodeConnections)
+			pr.Delete("/nodes/{id}/connections", s.handleCloseNodeConnection)
+			pr.Delete("/nodes/{id}/connections/{connID}", s.handleCloseNodeConnection)
+			pr.Get("/nodes/{id}/kernel", s.handleGetNodeKernelInfo)
+			pr.Get("/nodes/{id}/logs/stream", s.handleStreamNodeLogs)
 			pr.Get("/nodes/{id}/install", s.handleNodeInstallCommands)
 			pr.Get("/mihomo/latest", s.handleLatestMihomo)
 
@@ -575,8 +580,8 @@ func validateAgentImage(raw string) error {
 		return errors.New("invalid agent_image reference")
 	}
 	for _, r := range raw {
-		if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
-			r == '.' || r == '_' || r == '/' || r == ':' || r == '@' || r == '-') {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') &&
+			r != '.' && r != '_' && r != '/' && r != ':' && r != '@' && r != '-' {
 			return errors.New("invalid agent_image reference")
 		}
 	}

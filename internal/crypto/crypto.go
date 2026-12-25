@@ -3,6 +3,7 @@ package crypto
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -104,6 +105,53 @@ func GenerateMASQUEKeyPair() (privateKey string, publicKey string, err error) {
 	return base64.StdEncoding.EncodeToString(privDER),
 		base64.StdEncoding.EncodeToString(pubDER),
 		nil
+}
+
+// GenerateSudokuV2KeyPair generates an X25519 keypair encoded with RawURLEncoding,
+// matching MetaCubeX/mihomo `mihomo generate sudoku-v2-keypair`.
+func GenerateSudokuV2KeyPair() (privateKey string, publicKey string, err error) {
+	k, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return "", "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(k.Bytes()),
+		base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes()),
+		nil
+}
+
+func parseSudokuV2PrivateKey(priv string) (*ecdh.PrivateKey, error) {
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(priv))
+	if err != nil || len(b) != 32 {
+		return nil, errors.New("sudoku v2: malformed private key")
+	}
+	k, err := ecdh.X25519().NewPrivateKey(b)
+	if err != nil {
+		return nil, errors.New("sudoku v2: malformed private key")
+	}
+	return k, nil
+}
+
+// SudokuV2PublicKey derives the base64url-encoded X25519 public key from a Sudoku v2 private key.
+func SudokuV2PublicKey(priv string) (string, error) {
+	k, err := parseSudokuV2PrivateKey(priv)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(k.PublicKey().Bytes()), nil
+}
+
+// SudokuV2Credential returns the server-side user credential for a Sudoku v2 private key:
+// base64url(sha256(priv)[:8] || pub).
+func SudokuV2Credential(priv string) (string, error) {
+	k, err := parseSudokuV2PrivateKey(priv)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(k.Bytes())
+	cred := make([]byte, 0, 8+len(k.PublicKey().Bytes()))
+	cred = append(cred, sum[:8]...)
+	cred = append(cred, k.PublicKey().Bytes()...)
+	return base64.RawURLEncoding.EncodeToString(cred), nil
 }
 
 func generateX25519KeyPair() ([32]byte, []byte, error) {

@@ -30,23 +30,25 @@ type Config struct {
 }
 
 type Agent struct {
-	cfg       Config
-	sup       *MihomoSupervisor
-	cfSup     *CloudflaredSupervisor
-	collector *TrafficCollector
-	nic       *NICCollector
-	startedAt time.Time
+	cfg        Config
+	sup        *MihomoSupervisor
+	cfSup      *CloudflaredSupervisor
+	collector  *TrafficCollector
+	nic        *NICCollector
+	sysMetrics *SysMetricsCollector
+	startedAt  time.Time
 }
 
 func New(cfg Config) *Agent {
 	sup := NewMihomoSupervisor(cfg.MihomoBin, cfg.DataDir)
 	return &Agent{
-		cfg:       cfg,
-		sup:       sup,
-		cfSup:     NewCloudflaredSupervisor(cfg.Cloudflared),
-		collector: NewTrafficCollector(sup),
-		nic:       NewNICCollector(),
-		startedAt: time.Now(),
+		cfg:        cfg,
+		sup:        sup,
+		cfSup:      NewCloudflaredSupervisor(cfg.Cloudflared),
+		collector:  NewTrafficCollector(sup),
+		nic:        NewNICCollector(),
+		sysMetrics: NewSysMetricsCollector(),
+		startedAt:  time.Now(),
 	}
 }
 
@@ -64,6 +66,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.cfSup.Start(ctx)
 	a.collector.Start(ctx)
 	a.nic.Start(ctx)
+	a.sysMetrics.Start(ctx)
 
 	wsURL, err := buildAgentWSURL(a.cfg.HubURL)
 	if err != nil {
@@ -131,7 +134,10 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	header.Set("X-Node-Token", a.cfg.NodeToken)
 
 	dialer := websocket.Dialer{HandshakeTimeout: 15 * time.Second}
-	conn, _, err := dialer.DialContext(ctx, wsURL, header)
+	conn, resp, err := dialer.DialContext(ctx, wsURL, header)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	if err != nil {
 		return err
 	}
@@ -180,6 +186,36 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 	go func() {
 		<-sessionCtx.Done()
 		_ = conn.Close()
+	}()
+
+	const (
+		maxAgentLogSessions = 4
+		agentLogSessionTTL  = 15 * time.Minute
+	)
+	var logMu sync.Mutex
+	logCancels := make(map[string]context.CancelFunc)
+	stopLogSession := func(id string) {
+		logMu.Lock()
+		cancelFn, ok := logCancels[id]
+		if ok {
+			delete(logCancels, id)
+		}
+		logMu.Unlock()
+		if ok && cancelFn != nil {
+			cancelFn()
+		}
+	}
+	defer func() {
+		logMu.Lock()
+		fns := make([]context.CancelFunc, 0, len(logCancels))
+		for id, fn := range logCancels {
+			fns = append(fns, fn)
+			delete(logCancels, id)
+		}
+		logMu.Unlock()
+		for _, fn := range fns {
+			fn()
+		}
 	}()
 
 	// Dedicated serialized worker for applying pushed configs so slow validations
@@ -232,12 +268,16 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 				if running && mVer == "" {
 					a.sup.RefreshVersionAsync()
 				}
-				conns, upRate, downRate, memUsed := a.collector.SnapshotLive()
+				conns, upRate, downRate, mihomoMem := a.collector.SnapshotLive()
+				cpuPct, hostMemUsed, hostMemTotal := a.sysMetrics.Snapshot()
 				nicName, availIfaces, nicUpRate, nicDownRate := a.nic.SnapshotLive()
 				if err := sendEnv(protocol.MsgHeartbeat, "", protocol.HeartbeatPayload{
 					MihomoRunning:       running,
 					MihomoVersion:       mVer,
-					MemUsed:             memUsed,
+					CPUPercent:          cpuPct,
+					MemUsed:             hostMemUsed,
+					MemTotal:            hostMemTotal,
+					MihomoMemUsed:       mihomoMem,
 					ActiveConnections:   conns,
 					UpRate:              upRate,
 					DownRate:            downRate,
@@ -359,6 +399,120 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 					Results: results,
 				})
 			}(p, reqID)
+
+		case protocol.MsgGetConnections:
+			var p protocol.GetConnectionsPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			snap := a.collector.SnapshotConnections(p.Limit)
+			_ = sendEnv(protocol.MsgGetConnectionsAck, env.RequestID, snap)
+
+		case protocol.MsgCloseConnection:
+			var p protocol.CloseConnectionPayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil {
+				_ = sendEnv(protocol.MsgCloseConnectionAck, env.RequestID, protocol.CommandAckPayload{
+					Success: false,
+					Error:   "invalid close_connection payload",
+				})
+				continue
+			}
+			reqID := env.RequestID
+			go func(payload protocol.CloseConnectionPayload, id string) {
+				opCtx, opCancel := context.WithTimeout(sessionCtx, 8*time.Second)
+				defer opCancel()
+				err := a.sup.CloseConnection(opCtx, payload.ConnectionID, payload.All)
+				ack := protocol.CommandAckPayload{Success: err == nil}
+				if err != nil {
+					ack.Error = err.Error()
+				}
+				_ = sendEnv(protocol.MsgCloseConnectionAck, id, ack)
+			}(p, reqID)
+
+		case protocol.MsgGetKernelInfo:
+			var p protocol.GetKernelInfoPayload
+			_ = json.Unmarshal(env.Payload, &p)
+			reqID := env.RequestID
+			go func(payload protocol.GetKernelInfoPayload, id string) {
+				opCtx, opCancel := context.WithTimeout(sessionCtx, 10*time.Second)
+				defer opCancel()
+				info, err := a.sup.FetchKernelInfo(opCtx, payload.RuleLimit)
+				if err != nil {
+					_ = sendEnv(protocol.MsgGetKernelInfoAck, id, protocol.KernelInfoPayload{
+						Success: false,
+						Error:   err.Error(),
+					})
+					return
+				}
+				_ = sendEnv(protocol.MsgGetKernelInfoAck, id, info)
+			}(p, reqID)
+
+		case protocol.MsgLogSubscribe:
+			var p protocol.LogSubscribePayload
+			if err := json.Unmarshal(env.Payload, &p); err != nil || strings.TrimSpace(p.SessionID) == "" {
+				continue
+			}
+			sid := strings.TrimSpace(p.SessionID)
+			logMu.Lock()
+			if old, exists := logCancels[sid]; exists {
+				old()
+				delete(logCancels, sid)
+			}
+			if len(logCancels) >= maxAgentLogSessions {
+				logMu.Unlock()
+				_ = sendEnv(protocol.MsgLogEvent, "", protocol.LogEventPayload{
+					SessionID: sid,
+					Time:      time.Now().UTC().Format(time.RFC3339),
+					Level:     "error",
+					Payload:   "too many concurrent log streams on agent",
+				})
+				continue
+			}
+			logCtx, logCancel := context.WithTimeout(sessionCtx, agentLogSessionTTL)
+			logCancels[sid] = logCancel
+			logMu.Unlock()
+
+			go func(sessionID, level string, lCtx context.Context) {
+				defer stopLogSession(sessionID)
+				logConn, err := a.sup.DialLogsWS(lCtx, level)
+				if err != nil {
+					if lCtx.Err() == nil {
+						_ = sendEnv(protocol.MsgLogEvent, "", protocol.LogEventPayload{
+							SessionID: sessionID,
+							Time:      time.Now().UTC().Format(time.RFC3339),
+							Level:     "error",
+							Payload:   "failed to connect mihomo log stream: " + err.Error(),
+						})
+					}
+					return
+				}
+				defer logConn.Close()
+				go func() {
+					<-lCtx.Done()
+					_ = logConn.Close()
+				}()
+				for {
+					var entry struct {
+						Type    string `json:"type"`
+						Payload string `json:"payload"`
+					}
+					if err := logConn.ReadJSON(&entry); err != nil {
+						return
+					}
+					if err := sendEnv(protocol.MsgLogEvent, "", protocol.LogEventPayload{
+						SessionID: sessionID,
+						Time:      time.Now().UTC().Format(time.RFC3339),
+						Level:     entry.Type,
+						Payload:   entry.Payload,
+					}); err != nil {
+						return
+					}
+				}
+			}(sid, p.Level, logCtx)
+
+		case protocol.MsgLogUnsubscribe:
+			var p protocol.LogUnsubscribePayload
+			if err := json.Unmarshal(env.Payload, &p); err == nil && strings.TrimSpace(p.SessionID) != "" {
+				stopLogSession(strings.TrimSpace(p.SessionID))
+			}
 		}
 	}
 }

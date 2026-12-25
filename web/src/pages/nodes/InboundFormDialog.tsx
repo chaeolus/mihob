@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react"
+import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { ArrowLeft, Loader2 } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
 import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { zodResolver } from "@hookform/resolvers/zod"
-import { ArrowLeft, Loader2 } from "lucide-react"
 import { toast } from "sonner"
 import { TagInput } from "@/components/common/TagInput"
 import { Button } from "@/components/ui/button"
@@ -28,7 +28,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
-import { PROTOCOL_LABELS, type Inbound, type Protocol } from "@/lib/types"
+import { type Inbound, PROTOCOL_LABELS, type Protocol } from "@/lib/types"
 import { InboundAdvancedTab } from "./InboundAdvancedTab"
 import {
   InboundProtocolFields,
@@ -136,12 +136,17 @@ const DEFAULT_VALUES: InboundFormValues = {
   snell_v6_userkey: false,
   snell_obfs_mode: "",
   snell_obfs_host: "",
+  sudoku_version: 2,
   sudoku_key: "",
+  sudoku_server_public_key: "",
   sudoku_aead_method: "chacha20-poly1305",
   sudoku_table_type: "prefer_ascii",
   sudoku_custom_table: "",
   sudoku_multiplex: "",
-  sudoku_disable_http_mask: false,
+  sudoku_padding_rate: undefined,
+  sudoku_udp_mode: "on",
+  sudoku_conns: 0,
+  sudoku_disable_http_mask: true,
   sudoku_http_mask_mode: "legacy",
   sudoku_http_mask_tls: false,
   sudoku_http_mask_host: "",
@@ -290,12 +295,23 @@ function buildInboundPayload(v: InboundFormValues): Record<string, unknown> {
       snell_v6_userkey: Boolean(v.snell_v6_userkey),
       snell_obfs_mode: v.snell_obfs_mode,
       snell_obfs_host: v.snell_obfs_host,
+      sudoku_version: v.sudoku_version === 1 ? 1 : 2,
       sudoku_key: v.sudoku_key,
+      sudoku_server_public_key: v.sudoku_server_public_key || "",
       sudoku_aead_method: v.sudoku_aead_method,
       sudoku_table_type: v.sudoku_table_type,
       sudoku_custom_table: v.sudoku_custom_table || "",
       sudoku_multiplex: v.sudoku_multiplex || "",
-      sudoku_disable_http_mask: v.sudoku_disable_http_mask,
+      sudoku_padding_rate:
+        typeof v.sudoku_padding_rate === "number" && !Number.isNaN(v.sudoku_padding_rate)
+          ? v.sudoku_padding_rate
+          : undefined,
+      sudoku_udp_mode: v.sudoku_udp_mode || "on",
+      sudoku_conns: v.sudoku_conns || 0,
+      sudoku_disable_http_mask:
+        v.sudoku_version !== 1 && v.sudoku_udp_mode === "force"
+          ? true
+          : Boolean(v.sudoku_disable_http_mask),
       sudoku_http_mask_mode: v.sudoku_http_mask_mode,
       sudoku_http_mask_tls: Boolean(v.sudoku_http_mask_tls),
       sudoku_http_mask_host: v.sudoku_http_mask_host || "",
@@ -473,12 +489,17 @@ export function InboundFormView({
         snell_v6_userkey: Boolean(s.snell_v6_userkey),
         snell_obfs_mode: s.snell_obfs_mode || "",
         snell_obfs_host: s.snell_obfs_host || "",
+        sudoku_version: s.sudoku_version === 1 ? 1 : 2,
         sudoku_key: s.sudoku_key || "",
+        sudoku_server_public_key: s.sudoku_server_public_key || "",
         sudoku_aead_method: s.sudoku_aead_method || "chacha20-poly1305",
         sudoku_table_type: s.sudoku_table_type || "prefer_ascii",
         sudoku_custom_table: s.sudoku_custom_table || "",
         sudoku_multiplex: s.sudoku_multiplex || "",
-        sudoku_disable_http_mask: Boolean(s.sudoku_disable_http_mask),
+        sudoku_padding_rate: s.sudoku_padding_rate,
+        sudoku_udp_mode: s.sudoku_udp_mode || "on",
+        sudoku_conns: s.sudoku_conns ?? 0,
+        sudoku_disable_http_mask: s.sudoku_disable_http_mask ?? s.sudoku_version !== 1,
         sudoku_http_mask_mode: s.sudoku_http_mask_mode || "legacy",
         sudoku_http_mask_tls: Boolean(s.sudoku_http_mask_tls),
         sudoku_http_mask_host: s.sudoku_http_mask_host || "",
@@ -537,6 +558,20 @@ export function InboundFormView({
     }
   }
 
+  const generateSudokuV2 = async () => {
+    setKeygenLoading(true)
+    try {
+      const res = await api.keygen("sudoku_v2")
+      form.setValue("sudoku_key", res.private_key)
+      form.setValue("sudoku_server_public_key", res.public_key)
+      toast.success(t("nodes.inbound.toastSudokuV2Generated"))
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : t("nodes.inbound.toastKeygenFailed"))
+    } finally {
+      setKeygenLoading(false)
+    }
+  }
+
   const mutation = useMutation({
     mutationFn: (v: InboundFormValues) => {
       const payload = buildInboundPayload(v)
@@ -559,6 +594,8 @@ export function InboundFormView({
   const handleInvalid = (errors: Record<string, unknown>) => {
     if (errors.name || errors.port || errors.protocol || errors.tag) {
       setActiveTab("basic")
+    } else if (errors.sudoku_padding_rate || errors.sudoku_conns) {
+      setActiveTab("security")
     } else if (
       errors.xhttp_max_receive_buffer_per_stream ||
       errors.naive_udp_over_tcp_version ||
@@ -796,6 +833,7 @@ export function InboundFormView({
                     onGenerateReality={generateReality}
                     onGenerateSSKey={generateSSKey}
                     onGenerateSecret={generateSecret}
+                    onGenerateSudokuV2={generateSudokuV2}
                   />
                 </TabsContent>
 
@@ -808,6 +846,7 @@ export function InboundFormView({
                     onGenerateReality={generateReality}
                     onGenerateSSKey={generateSSKey}
                     onGenerateSecret={generateSecret}
+                    onGenerateSudokuV2={generateSudokuV2}
                   />
                 </TabsContent>
 

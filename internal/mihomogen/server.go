@@ -725,49 +725,80 @@ func buildListener(
 		if key == "" {
 			return nil, nil, fmt.Errorf("sudoku key is required")
 		}
-		l["key"] = key
-		if aead := strings.TrimSpace(in.Settings.SudokuAEADMethod); aead != "" {
-			l["aead-method"] = aead
+		ver := in.Settings.SudokuVersion
+		if ver != 1 {
+			ver = 2
 		}
-		if tt := strings.TrimSpace(in.Settings.SudokuTableType); tt != "" {
-			l["table-type"] = tt
-		}
-		if ct := strings.TrimSpace(in.Settings.SudokuCustomTable); ct != "" {
-			l["custom-table"] = ct
-		}
-		if mux := strings.TrimSpace(in.Settings.SudokuMultiplex); mux != "" {
-			l["multiplex"] = mux
-		}
-		if in.Settings.SudokuPaddingMin != nil {
-			l["padding-min"] = *in.Settings.SudokuPaddingMin
-		}
-		if in.Settings.SudokuPaddingMax != nil {
-			l["padding-max"] = *in.Settings.SudokuPaddingMax
-		}
-		if in.Settings.SudokuEnablePureDownlink != nil {
-			l["enable-pure-downlink"] = *in.Settings.SudokuEnablePureDownlink
-		}
-		httpMask := map[string]any{
-			"disable": in.Settings.SudokuDisableHTTPMask,
-		}
-		if !in.Settings.SudokuDisableHTTPMask {
-			if mode := strings.TrimSpace(in.Settings.SudokuHTTPMaskMode); mode != "" {
-				httpMask["mode"] = mode
+		if ver == 2 {
+			if _, err := crypto.SudokuV2PublicKey(key); err != nil {
+				return nil, nil, fmt.Errorf("invalid sudoku v2 server private key: %w", err)
 			}
-			if in.Settings.SudokuHTTPMaskTLS {
-				httpMask["tls"] = true
+			l["key"] = key
+			uList := make([]map[string]any, 0, len(users))
+			for _, u := range users {
+				cred, err := crypto.SudokuV2Credential(u.SudokuV2Key)
+				if err != nil {
+					return nil, nil, fmt.Errorf("invalid sudoku v2 key for user %q: %w", u.Username, err)
+				}
+				uList = append(uList, map[string]any{
+					"key":   cred,
+					"alias": u.Username,
+				})
 			}
-			if host := strings.TrimSpace(in.Settings.SudokuHTTPMaskHost); host != "" {
-				httpMask["host"] = host
+			l["users"] = uList
+			if in.Settings.SudokuPaddingRate != nil {
+				l["padding-rate"] = *in.Settings.SudokuPaddingRate
 			}
-			if pr := strings.TrimSpace(in.Settings.SudokuPathRoot); pr != "" {
-				httpMask["path-root"] = pr
+			udpMode := strings.ToLower(strings.TrimSpace(in.Settings.SudokuUDPMode))
+			if udpMode == "on" || udpMode == "off" || udpMode == "force" {
+				l["udp-mode"] = udpMode
+			}
+			if udpMode != "force" {
+				if !in.Settings.SudokuDisableHTTPMask {
+					l["httpmask"] = map[string]any{
+						"disable": false,
+					}
+				}
+				if fb := strings.TrimSpace(in.Settings.SudokuFallback); fb != "" {
+					l["fallback"] = fb
+				}
+			}
+		} else {
+			l["key"] = key
+			if aead := strings.TrimSpace(in.Settings.SudokuAEADMethod); aead != "" {
+				l["aead-method"] = aead
+			}
+			if tt := strings.TrimSpace(in.Settings.SudokuTableType); tt != "" {
+				l["table-type"] = tt
+			}
+			if ct := strings.TrimSpace(in.Settings.SudokuCustomTable); ct != "" {
+				l["custom-table"] = ct
+			}
+			if mux := strings.TrimSpace(in.Settings.SudokuMultiplex); mux != "" {
+				l["multiplex"] = mux
+			}
+			if in.Settings.SudokuPaddingRate != nil {
+				l["padding-rate"] = *in.Settings.SudokuPaddingRate
+			}
+			if in.Settings.SudokuEnablePureDownlink != nil {
+				l["enable-pure-downlink"] = *in.Settings.SudokuEnablePureDownlink
+			}
+			httpMask := map[string]any{
+				"disable": in.Settings.SudokuDisableHTTPMask,
+			}
+			if !in.Settings.SudokuDisableHTTPMask {
+				if mode := strings.TrimSpace(in.Settings.SudokuHTTPMaskMode); mode != "" {
+					httpMask["mode"] = mode
+				}
+				if pr := strings.TrimSpace(in.Settings.SudokuPathRoot); pr != "" {
+					httpMask["path-root"] = pr
+				}
+			}
+			l["httpmask"] = httpMask
+			if fb := strings.TrimSpace(in.Settings.SudokuFallback); fb != "" {
+				l["fallback"] = fb
 			}
 		}
-		if fb := strings.TrimSpace(in.Settings.SudokuFallback); fb != "" {
-			httpMask["fallback"] = fb
-		}
-		l["httpmask"] = httpMask
 
 	case model.ProtoHTTP, model.ProtoSocks, model.ProtoMixed:
 		uList := make([]map[string]any, 0, len(users))

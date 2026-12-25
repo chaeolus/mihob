@@ -288,9 +288,13 @@ type Node struct {
 	CPUPercent          float64  `json:"cpu_percent"`
 	MemUsed             uint64   `json:"mem_used"`
 	MemTotal            uint64   `json:"mem_total"`
+	MihomoMemUsed       uint64   `json:"mihomo_mem_used"`
 	ActiveConnections   int      `json:"active_connections"`
 	UpRate              int64    `json:"up_rate"`
 	DownRate            int64    `json:"down_rate"`
+	NicUpRate           int64    `json:"nic_up_rate"`
+	NicDownRate         int64    `json:"nic_down_rate"`
+	UptimeSec           int64    `json:"uptime_sec"`
 	DetectedInterface   string   `json:"detected_interface,omitempty"`
 	AvailableInterfaces []string `json:"available_interfaces,omitempty"`
 	InboundCount        int      `json:"inbound_count"`
@@ -438,21 +442,24 @@ type InboundSettings struct {
 	SnellObfsMode  string `json:"snell_obfs_mode,omitempty"`
 	SnellObfsHost  string `json:"snell_obfs_host,omitempty"`
 
-	// Sudoku (single-key)
-	SudokuKey                string `json:"sudoku_key,omitempty"`
-	SudokuAEADMethod         string `json:"sudoku_aead_method,omitempty"`
-	SudokuTableType          string `json:"sudoku_table_type,omitempty"`
-	SudokuCustomTable        string `json:"sudoku_custom_table,omitempty"`
-	SudokuMultiplex          string `json:"sudoku_multiplex,omitempty"`
-	SudokuPaddingMin         *int   `json:"sudoku_padding_min,omitempty"`
-	SudokuPaddingMax         *int   `json:"sudoku_padding_max,omitempty"`
-	SudokuEnablePureDownlink *bool  `json:"sudoku_enable_pure_downlink,omitempty"`
-	SudokuDisableHTTPMask    bool   `json:"sudoku_disable_http_mask,omitempty"`
-	SudokuHTTPMaskMode       string `json:"sudoku_http_mask_mode,omitempty"`
-	SudokuHTTPMaskTLS        bool   `json:"sudoku_http_mask_tls,omitempty"`
-	SudokuHTTPMaskHost       string `json:"sudoku_http_mask_host,omitempty"`
-	SudokuPathRoot           string `json:"sudoku_path_root,omitempty"`
-	SudokuFallback           string `json:"sudoku_fallback,omitempty"`
+	// Sudoku (v2 multi-user X25519 or v1 single-key)
+	SudokuVersion            int      `json:"sudoku_version,omitempty"` // 2 (default) | 1
+	SudokuKey                string   `json:"sudoku_key,omitempty"`
+	SudokuServerPublicKey    string   `json:"sudoku_server_public_key,omitempty"`
+	SudokuAEADMethod         string   `json:"sudoku_aead_method,omitempty"`
+	SudokuTableType          string   `json:"sudoku_table_type,omitempty"`
+	SudokuCustomTable        string   `json:"sudoku_custom_table,omitempty"`
+	SudokuMultiplex          string   `json:"sudoku_multiplex,omitempty"`
+	SudokuPaddingRate        *float64 `json:"sudoku_padding_rate,omitempty"` // [0, 1]
+	SudokuUDPMode            string   `json:"sudoku_udp_mode,omitempty"`     // v2: "on" | "off" | "force"
+	SudokuConns              int      `json:"sudoku_conns,omitempty"`        // v2 client session pool size
+	SudokuEnablePureDownlink *bool    `json:"sudoku_enable_pure_downlink,omitempty"`
+	SudokuDisableHTTPMask    bool     `json:"sudoku_disable_http_mask,omitempty"`
+	SudokuHTTPMaskMode       string   `json:"sudoku_http_mask_mode,omitempty"`
+	SudokuHTTPMaskTLS        bool     `json:"sudoku_http_mask_tls,omitempty"`
+	SudokuHTTPMaskHost       string   `json:"sudoku_http_mask_host,omitempty"`
+	SudokuPathRoot           string   `json:"sudoku_path_root,omitempty"`
+	SudokuFallback           string   `json:"sudoku_fallback,omitempty"`
 
 	// Advanced YAML Deep Merge Overrides
 	ExtraServerYAML string `json:"extra_server_yaml,omitempty"`
@@ -524,6 +531,7 @@ type User struct {
 	Password          string       `json:"password"`
 	SSKey16           string       `json:"ss_key_16"`
 	SSKey32           string       `json:"ss_key_32"`
+	SudokuV2Key       string       `json:"sudoku_v2_key"`
 	SubToken          string       `json:"sub_token"`
 	Enabled           bool         `json:"enabled"`
 	AccessPolicy      AccessPolicy `json:"access_policy"`

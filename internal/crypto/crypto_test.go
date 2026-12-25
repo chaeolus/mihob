@@ -40,6 +40,29 @@ func TestKeyPairGenerators(t *testing.T) {
 	if err != nil || mPriv == "" || mPub == "" {
 		t.Fatalf("unexpected MASQUE keypair: err=%v", err)
 	}
+
+	sPriv, sPub, err := GenerateSudokuV2KeyPair()
+	if err != nil || sPriv == "" || sPub == "" || sPriv == sPub {
+		t.Fatalf("unexpected Sudoku v2 keypair: priv=%q pub=%q err=%v", sPriv, sPub, err)
+	}
+	derivedPub, err := SudokuV2PublicKey(sPriv)
+	if err != nil || derivedPub != sPub {
+		t.Fatalf("SudokuV2PublicKey mismatch: got=%q want=%q err=%v", derivedPub, sPub, err)
+	}
+	cred, err := SudokuV2Credential(sPriv)
+	if err != nil {
+		t.Fatalf("SudokuV2Credential: %v", err)
+	}
+	credBytes, err := base64.RawURLEncoding.DecodeString(cred)
+	if err != nil || len(credBytes) != 40 {
+		t.Fatalf("expected 40-byte raw-url Sudoku v2 credential, got len=%d err=%v", len(credBytes), err)
+	}
+	if _, err := SudokuV2PublicKey("invalid"); err == nil {
+		t.Fatal("expected SudokuV2PublicKey to reject invalid key")
+	}
+	if _, err := SudokuV2Credential("invalid"); err == nil {
+		t.Fatal("expected SudokuV2Credential to reject invalid key")
+	}
 }
 
 func TestSelfSignedCertAndFingerprint(t *testing.T) {

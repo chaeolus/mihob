@@ -23,6 +23,8 @@ export function OtherTransportSections({
 }) {
   const { t } = useTranslation()
   const snellVersion = Number(form.watch("snell_version") || 4)
+  const sudokuVersion = form.watch("sudoku_version") === 1 ? 1 : 2
+  const sudokuUdpMode = form.watch("sudoku_udp_mode") || "on"
   const sudokuDisableMask = Boolean(form.watch("sudoku_disable_http_mask"))
 
   if (protocol === "anytls") {
@@ -147,6 +149,18 @@ export function OtherTransportSections({
               </FormItem>
             )}
           />
+          <FormField
+            control={form.control}
+            name="mieru_traffic_pattern"
+            render={({ field }) => (
+              <FormItem className="sm:col-span-2">
+                <FormLabel>{t("nodes.inbound.fields.mieruTrafficPattern")}</FormLabel>
+                <FormControl>
+                  <Input placeholder="CMgBEAE=" className="font-mono text-xs" {...field} />
+                </FormControl>
+              </FormItem>
+            )}
+          />
         </div>
         <FormField
           control={form.control}
@@ -234,6 +248,79 @@ export function OtherTransportSections({
   }
 
   if (protocol === "sudoku") {
+    if (sudokuVersion === 2) {
+      if (sudokuUdpMode === "force") {
+        return (
+          <p className="rounded-md border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+            {t("nodes.inbound.fields.sudokuV2ForceHint")}
+          </p>
+        )
+      }
+      return (
+        <div className="space-y-3">
+          <FormField
+            control={form.control}
+            name="sudoku_disable_http_mask"
+            render={({ field }) => (
+              <FormItem>
+                <FormControl>
+                  <FormSwitchCard
+                    label={t("nodes.inbound.fields.sudokuDisableMask")}
+                    checked={Boolean(field.value)}
+                    onCheckedChange={field.onChange}
+                    className="bg-muted/30"
+                  />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+          {!sudokuDisableMask && (
+            <div className="space-y-3">
+              <FormField
+                control={form.control}
+                name="sudoku_http_mask_host"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t("nodes.inbound.fields.sudokuMaskHost")}</FormLabel>
+                    <FormControl>
+                      <Input placeholder="example.com" className="font-mono text-xs" {...field} />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="sudoku_http_mask_tls"
+                render={({ field }) => (
+                  <FormItem>
+                    <FormControl>
+                      <FormSwitchCard
+                        label={t("nodes.inbound.fields.sudokuMaskTls")}
+                        checked={Boolean(field.value)}
+                        onCheckedChange={field.onChange}
+                        className="bg-muted/30"
+                      />
+                    </FormControl>
+                  </FormItem>
+                )}
+              />
+            </div>
+          )}
+          <FormField
+            control={form.control}
+            name="sudoku_fallback"
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t("nodes.inbound.fields.sudokuFallback")}</FormLabel>
+                <FormControl>
+                  <Input placeholder="127.0.0.1:80" {...field} />
+                </FormControl>
+              </FormItem>
+            )}
+          />
+        </div>
+      )
+    }
     return (
       <div className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">

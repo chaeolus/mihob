@@ -32,11 +32,13 @@ type NodeRuntime struct {
 	CPUPercent          float64
 	MemUsed             uint64
 	MemTotal            uint64
+	MihomoMemUsed       uint64
 	ActiveConnections   int
 	UpRate              int64
 	DownRate            int64
 	NicUpRate           int64
 	NicDownRate         int64
+	UptimeSec           int64
 	DetectedInterface   string
 	AvailableInterfaces []string
 	ConfigHash          string
@@ -107,6 +109,12 @@ func (a *AgentConn) Send(env *protocol.Envelope) error {
 	}
 }
 
+type logSession struct {
+	nodeID int64
+	ch     chan protocol.LogEventPayload
+	closed bool
+}
+
 type WSManager struct {
 	store         *db.Store
 	notify        *notify.Service
@@ -115,6 +123,10 @@ type WSManager struct {
 	conns         map[int64]*AgentConn
 	pendingWARP   map[string]chan protocol.WARPRegisterAckPayload
 	pendingDelay  map[string]chan protocol.ProxyDelayAckPayload
+	pendingConns  map[string]chan protocol.ConnectionsSnapshotPayload
+	pendingClose  map[string]chan protocol.CommandAckPayload
+	pendingKernel map[string]chan protocol.KernelInfoPayload
+	logSessions   map[string]*logSession
 	pushLocksMu   sync.Mutex
 	nodePushLocks map[int64]*sync.Mutex
 
@@ -132,6 +144,10 @@ func NewWSManager(store *db.Store, notifySvc *notify.Service, relaySvc *relay.Se
 		conns:         make(map[int64]*AgentConn),
 		pendingWARP:   make(map[string]chan protocol.WARPRegisterAckPayload),
 		pendingDelay:  make(map[string]chan protocol.ProxyDelayAckPayload),
+		pendingConns:  make(map[string]chan protocol.ConnectionsSnapshotPayload),
+		pendingClose:  make(map[string]chan protocol.CommandAckPayload),
+		pendingKernel: make(map[string]chan protocol.KernelInfoPayload),
+		logSessions:   make(map[string]*logSession),
 		nodePushLocks: make(map[int64]*sync.Mutex),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  16 * 1024,
@@ -170,7 +186,11 @@ func (m *WSManager) EnrichNode(n *model.Node) {
 	n.CPUPercent = rt.CPUPercent
 	n.MemUsed = rt.MemUsed
 	n.MemTotal = rt.MemTotal
+	n.MihomoMemUsed = rt.MihomoMemUsed
 	n.ActiveConnections = rt.ActiveConnections
+	n.NicUpRate = rt.NicUpRate
+	n.NicDownRate = rt.NicDownRate
+	n.UptimeSec = rt.UptimeSec
 	n.DetectedInterface = rt.DetectedInterface
 	n.AvailableInterfaces = rt.AvailableInterfaces
 
@@ -282,6 +302,15 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 			delete(m.conns, node.ID)
 			wasActive = true
 		}
+		for sid, ls := range m.logSessions {
+			if ls.nodeID == node.ID {
+				delete(m.logSessions, sid)
+				if !ls.closed {
+					ls.closed = true
+					close(ls.ch)
+				}
+			}
+		}
 		lastVer = ac.runtime.MihomoVersion
 		m.mu.Unlock()
 		ac.Close()
@@ -333,11 +362,13 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 			ac.runtime.CPUPercent = p.CPUPercent
 			ac.runtime.MemUsed = p.MemUsed
 			ac.runtime.MemTotal = p.MemTotal
+			ac.runtime.MihomoMemUsed = p.MihomoMemUsed
 			ac.runtime.ActiveConnections = p.ActiveConnections
 			ac.runtime.UpRate = p.UpRate
 			ac.runtime.DownRate = p.DownRate
 			ac.runtime.NicUpRate = p.NicUpRate
 			ac.runtime.NicDownRate = p.NicDownRate
+			ac.runtime.UptimeSec = p.UptimeSec
 			ac.runtime.DetectedInterface = p.NicName
 			ac.runtime.AvailableInterfaces = p.AvailableInterfaces
 			ac.runtime.ConfigHash = p.ConfigHash
@@ -410,6 +441,71 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 				default:
 				}
 			}
+		}
+
+	case protocol.MsgGetConnectionsAck:
+		var p protocol.ConnectionsSnapshotPayload
+		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
+			m.mu.Lock()
+			ch, ok := m.pendingConns[env.RequestID]
+			if ok {
+				delete(m.pendingConns, env.RequestID)
+			}
+			m.mu.Unlock()
+			if ok {
+				select {
+				case ch <- p:
+				default:
+				}
+			}
+		}
+
+	case protocol.MsgCloseConnectionAck:
+		var p protocol.CommandAckPayload
+		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
+			m.mu.Lock()
+			ch, ok := m.pendingClose[env.RequestID]
+			if ok {
+				delete(m.pendingClose, env.RequestID)
+			}
+			m.mu.Unlock()
+			if ok {
+				select {
+				case ch <- p:
+				default:
+				}
+			}
+		}
+
+	case protocol.MsgGetKernelInfoAck:
+		var p protocol.KernelInfoPayload
+		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
+			m.mu.Lock()
+			ch, ok := m.pendingKernel[env.RequestID]
+			if ok {
+				delete(m.pendingKernel, env.RequestID)
+			}
+			m.mu.Unlock()
+			if ok {
+				select {
+				case ch <- p:
+				default:
+				}
+			}
+		}
+
+	case protocol.MsgLogEvent:
+		var p protocol.LogEventPayload
+		if err := json.Unmarshal(env.Payload, &p); err == nil && p.SessionID != "" {
+			m.mu.RLock()
+			ls, ok := m.logSessions[p.SessionID]
+			if ok && !ls.closed && ls.nodeID == ac.NodeID {
+				select {
+				case ls.ch <- p:
+				default:
+				}
+			}
+			m.mu.RUnlock()
 		}
 	}
 }
@@ -971,4 +1067,238 @@ func (m *WSManager) ProbeNodeOutbounds(ctx context.Context, nodeID int64, proxyN
 	case <-ctx.Done():
 		return nil, fmt.Errorf("timed out waiting for agent outbound probe (upgrade agent if unsupported)")
 	}
+}
+
+func (m *WSManager) GetNodeConnections(ctx context.Context, nodeID int64, limit int) (*protocol.ConnectionsSnapshotPayload, error) {
+	if m == nil {
+		return nil, fmt.Errorf("agent websocket manager unavailable")
+	}
+	reqID := crypto.RandomHex(8)
+	ch := make(chan protocol.ConnectionsSnapshotPayload, 1)
+
+	m.mu.Lock()
+	ac, online := m.conns[nodeID]
+	if !online {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("node is offline")
+	}
+	m.pendingConns[reqID] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingConns, reqID)
+		m.mu.Unlock()
+	}()
+
+	env, err := protocol.NewEnvelope(protocol.MsgGetConnections, reqID, protocol.GetConnectionsPayload{Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	if err := ac.Send(env); err != nil {
+		return nil, fmt.Errorf("send get_connections to agent: %w", err)
+	}
+
+	select {
+	case ack := <-ch:
+		if !ack.Success {
+			if ack.Error != "" {
+				return nil, fmt.Errorf("%s", ack.Error)
+			}
+			return nil, fmt.Errorf("agent connections snapshot failed")
+		}
+		if ack.Connections == nil {
+			ack.Connections = []protocol.ConnectionItem{}
+		}
+		// Enrich inbound_user with Hub display name
+		if m.store != nil && len(ack.Connections) > 0 {
+			userDisplay := map[string]string{
+				model.RelayUsername: "Relay",
+			}
+			if users, err := m.store.ListUsers(); err == nil {
+				for i := range users {
+					dn := users[i].DisplayName()
+					userDisplay[users[i].Username] = dn
+					if users[i].UUID != "" {
+						userDisplay[users[i].UUID] = dn
+					}
+				}
+			}
+			for i := range ack.Connections {
+				iu := ack.Connections[i].InboundUser
+				if iu == "" {
+					continue
+				}
+				if dn, ok := userDisplay[iu]; ok {
+					ack.Connections[i].Username = dn
+				} else {
+					ack.Connections[i].Username = iu
+				}
+			}
+		}
+		return &ack, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("timed out waiting for agent connections (upgrade agent if unsupported)")
+	}
+}
+
+func (m *WSManager) CloseNodeConnection(ctx context.Context, nodeID int64, connID string, all bool) error {
+	if m == nil {
+		return fmt.Errorf("agent websocket manager unavailable")
+	}
+	reqID := crypto.RandomHex(8)
+	ch := make(chan protocol.CommandAckPayload, 1)
+
+	m.mu.Lock()
+	ac, online := m.conns[nodeID]
+	if !online {
+		m.mu.Unlock()
+		return fmt.Errorf("node is offline")
+	}
+	m.pendingClose[reqID] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingClose, reqID)
+		m.mu.Unlock()
+	}()
+
+	env, err := protocol.NewEnvelope(protocol.MsgCloseConnection, reqID, protocol.CloseConnectionPayload{
+		ConnectionID: connID,
+		All:          all,
+	})
+	if err != nil {
+		return err
+	}
+	if err := ac.Send(env); err != nil {
+		return fmt.Errorf("send close_connection to agent: %w", err)
+	}
+
+	select {
+	case ack := <-ch:
+		if !ack.Success {
+			if ack.Error != "" {
+				return fmt.Errorf("%s", ack.Error)
+			}
+			return fmt.Errorf("failed to close connection")
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("timed out waiting for agent close connection")
+	}
+}
+
+func (m *WSManager) GetNodeKernelInfo(ctx context.Context, nodeID int64, ruleLimit int) (*protocol.KernelInfoPayload, error) {
+	if m == nil {
+		return nil, fmt.Errorf("agent websocket manager unavailable")
+	}
+	reqID := crypto.RandomHex(8)
+	ch := make(chan protocol.KernelInfoPayload, 1)
+
+	m.mu.Lock()
+	ac, online := m.conns[nodeID]
+	if !online {
+		m.mu.Unlock()
+		return nil, fmt.Errorf("node is offline")
+	}
+	m.pendingKernel[reqID] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.pendingKernel, reqID)
+		m.mu.Unlock()
+	}()
+
+	env, err := protocol.NewEnvelope(protocol.MsgGetKernelInfo, reqID, protocol.GetKernelInfoPayload{RuleLimit: ruleLimit})
+	if err != nil {
+		return nil, err
+	}
+	if err := ac.Send(env); err != nil {
+		return nil, fmt.Errorf("send get_kernel_info to agent: %w", err)
+	}
+
+	select {
+	case ack := <-ch:
+		if !ack.Success {
+			if ack.Error != "" {
+				return nil, fmt.Errorf("%s", ack.Error)
+			}
+			return nil, fmt.Errorf("agent kernel info query failed")
+		}
+		if ack.Proxies == nil {
+			ack.Proxies = []protocol.KernelProxyInfo{}
+		}
+		if ack.Rules == nil {
+			ack.Rules = []protocol.KernelRuleInfo{}
+		}
+		if ack.RuleProviders == nil {
+			ack.RuleProviders = []protocol.KernelRuleProviderInfo{}
+		}
+		return &ack, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("timed out waiting for agent kernel info (upgrade agent if unsupported)")
+	}
+}
+
+func (m *WSManager) SubscribeNodeLogs(nodeID int64, level string) (<-chan protocol.LogEventPayload, func(), error) {
+	if m == nil {
+		return nil, nil, fmt.Errorf("agent websocket manager unavailable")
+	}
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug", "info", "warning", "error":
+		level = strings.ToLower(strings.TrimSpace(level))
+	default:
+		level = "info"
+	}
+	sessionID := crypto.RandomHex(8)
+	ls := &logSession{
+		nodeID: nodeID,
+		ch:     make(chan protocol.LogEventPayload, 256),
+	}
+
+	m.mu.Lock()
+	ac, online := m.conns[nodeID]
+	if !online {
+		m.mu.Unlock()
+		return nil, nil, fmt.Errorf("node is offline")
+	}
+	m.logSessions[sessionID] = ls
+	m.mu.Unlock()
+
+	var once sync.Once
+	unsubscribe := func() {
+		once.Do(func() {
+			m.mu.Lock()
+			if cur, ok := m.logSessions[sessionID]; ok && cur == ls {
+				delete(m.logSessions, sessionID)
+			}
+			if !ls.closed {
+				ls.closed = true
+				close(ls.ch)
+			}
+			curAC := m.conns[nodeID]
+			m.mu.Unlock()
+			if curAC != nil {
+				if env, err := protocol.NewEnvelope(protocol.MsgLogUnsubscribe, "", protocol.LogUnsubscribePayload{SessionID: sessionID}); err == nil {
+					_ = curAC.Send(env)
+				}
+			}
+		})
+	}
+
+	env, err := protocol.NewEnvelope(protocol.MsgLogSubscribe, "", protocol.LogSubscribePayload{
+		SessionID: sessionID,
+		Level:     level,
+	})
+	if err != nil {
+		unsubscribe()
+		return nil, nil, err
+	}
+	if err := ac.Send(env); err != nil {
+		unsubscribe()
+		return nil, nil, fmt.Errorf("send log_subscribe to agent: %w", err)
+	}
+	return ls.ch, unsubscribe, nil
 }

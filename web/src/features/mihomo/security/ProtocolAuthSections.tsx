@@ -1,9 +1,9 @@
+import { KeyRound } from "lucide-react"
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { KeyRound } from "lucide-react"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import { Button } from "@/components/ui/button"
-import { FormControl, FormField, FormItem, FormLabel } from "@/components/ui/form"
+import { FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -21,17 +21,20 @@ export function ProtocolAuthSections({
   keygenLoading,
   onGenerateSSKey,
   onGenerateSecret,
+  onGenerateSudokuV2,
 }: {
   form: UseFormReturn<InboundFormValues>
   protocol: Protocol
   keygenLoading: boolean
   onGenerateSSKey: () => void
   onGenerateSecret: (field: "snell_psk" | "sudoku_key") => void
+  onGenerateSudokuV2: () => void
 }) {
   const { t } = useTranslation()
   const ssCipher = form.watch("ss_cipher")
   const snellVersion = Number(form.watch("snell_version") || 4)
   const snellV6UserKey = Boolean(form.watch("snell_v6_userkey"))
+  const sudokuVersion = form.watch("sudoku_version") === 1 ? 1 : 2
 
   return (
     <>
@@ -332,119 +335,333 @@ export function ProtocolAuthSections({
         <div className="space-y-3 rounded-md border border-border bg-muted/30 p-3">
           <FormField
             control={form.control}
-            name="sudoku_key"
+            name="sudoku_version"
             render={({ field }) => (
               <FormItem>
-                <div className="flex items-center justify-between">
-                  <FormLabel>{t("nodes.inbound.fields.sudokuKey")}</FormLabel>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={keygenLoading}
-                    onClick={() => onGenerateSecret("sudoku_key")}
-                  >
-                    <KeyRound className="mr-1.5 size-3.5" />
-                    {t("nodes.inbound.fields.generateKey")}
-                  </Button>
-                </div>
-                <FormControl>
-                  <Input className="bg-background font-mono text-xs" {...field} />
-                </FormControl>
+                <FormLabel>{t("nodes.inbound.fields.sudokuVersion")}</FormLabel>
+                <Select
+                  value={String(field.value === 1 ? 1 : 2)}
+                  onValueChange={(v) => {
+                    const nextVer = Number(v) === 1 ? 1 : 2
+                    field.onChange(nextVer)
+                    form.setValue("sudoku_key", "")
+                    form.setValue("sudoku_server_public_key", "")
+                    form.setValue("sudoku_disable_http_mask", nextVer === 2)
+                    if (
+                      nextVer === 2 &&
+                      form.getValues("sudoku_table_type") !== "prefer_ascii" &&
+                      form.getValues("sudoku_table_type") !== "prefer_entropy"
+                    ) {
+                      form.setValue("sudoku_table_type", "prefer_ascii")
+                    }
+                  }}
+                >
+                  <FormControl>
+                    <SelectTrigger className="w-full bg-background">
+                      <SelectValue />
+                    </SelectTrigger>
+                  </FormControl>
+                  <SelectContent>
+                    <SelectItem value="2">{t("nodes.inbound.fields.sudokuVersionV2")}</SelectItem>
+                    <SelectItem value="1">{t("nodes.inbound.fields.sudokuVersionV1")}</SelectItem>
+                  </SelectContent>
+                </Select>
               </FormItem>
             )}
           />
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField
-              control={form.control}
-              name="sudoku_aead_method"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t("nodes.inbound.fields.sudokuAead")}</FormLabel>
-                  <Select value={field.value || "chacha20-poly1305"} onValueChange={field.onChange}>
+
+          {sudokuVersion === 2 ? (
+            <>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-foreground">
+                  {t("nodes.inbound.fields.sudokuV2KeysTitle")}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={keygenLoading}
+                  onClick={onGenerateSudokuV2}
+                >
+                  <KeyRound className="mr-1.5 size-3.5" />
+                  {t("nodes.inbound.fields.generateKeypair")}
+                </Button>
+              </div>
+              <div className="grid items-start gap-3 sm:grid-cols-2">
+                <FormField
+                  control={form.control}
+                  name="sudoku_key"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuV2PrivateKey")}</FormLabel>
+                      <FormControl>
+                        <Input className="bg-background font-mono text-xs" {...field} />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_server_public_key"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuV2PublicKey")}</FormLabel>
+                      <FormControl>
+                        <Input className="bg-background font-mono text-xs" readOnly {...field} />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+              </div>
+              <div className="grid items-start gap-3 sm:grid-cols-2">
+                <FormField
+                  control={form.control}
+                  name="sudoku_table_type"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuTableType")}</FormLabel>
+                      <Select value={field.value || "prefer_ascii"} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger className="w-full bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="prefer_ascii">prefer_ascii</SelectItem>
+                          <SelectItem value="prefer_entropy">prefer_entropy</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_udp_mode"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuUdpMode")}</FormLabel>
+                      <Select
+                        value={field.value || "on"}
+                        onValueChange={(v) => {
+                          field.onChange(v)
+                          if (v === "force") {
+                            form.setValue("sudoku_disable_http_mask", true)
+                          }
+                        }}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="on">on</SelectItem>
+                          <SelectItem value="off">off</SelectItem>
+                          <SelectItem value="force">force</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_padding_rate"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuPaddingRate")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          placeholder="0.3"
+                          className="bg-background tabular-nums"
+                          value={field.value ?? ""}
+                          onChange={(e) =>
+                            field.onChange(e.target.value === "" ? undefined : e.target.value)
+                          }
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_conns"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuConns")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={64}
+                          placeholder="2"
+                          className="bg-background tabular-nums"
+                          {...field}
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("nodes.inbound.fields.sudokuV2MultiUserHint")}
+              </p>
+            </>
+          ) : (
+            <>
+              <FormField
+                control={form.control}
+                name="sudoku_key"
+                render={({ field }) => (
+                  <FormItem>
+                    <div className="flex items-center justify-between">
+                      <FormLabel>{t("nodes.inbound.fields.sudokuKey")}</FormLabel>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={keygenLoading}
+                        onClick={() => onGenerateSecret("sudoku_key")}
+                      >
+                        <KeyRound className="mr-1.5 size-3.5" />
+                        {t("nodes.inbound.fields.generateKey")}
+                      </Button>
+                    </div>
                     <FormControl>
-                      <SelectTrigger className="w-full bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
+                      <Input className="bg-background font-mono text-xs" {...field} />
                     </FormControl>
-                    <SelectContent>
-                      <SelectItem value="chacha20-poly1305">chacha20-poly1305</SelectItem>
-                      <SelectItem value="aes-128-gcm">aes-128-gcm</SelectItem>
-                      <SelectItem value="none">none</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="sudoku_table_type"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t("nodes.inbound.fields.sudokuTableType")}</FormLabel>
-                  <Select value={field.value || "prefer_ascii"} onValueChange={field.onChange}>
-                    <FormControl>
-                      <SelectTrigger className="w-full bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="prefer_ascii">prefer_ascii</SelectItem>
-                      <SelectItem value="prefer_entropy">prefer_entropy</SelectItem>
-                      <SelectItem value="up_ascii_down_entropy">up_ascii_down_entropy</SelectItem>
-                      <SelectItem value="up_entropy_down_ascii">up_entropy_down_ascii</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="sudoku_custom_table"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t("nodes.inbound.fields.sudokuCustomTable")}</FormLabel>
-                  <FormControl>
-                    <Input
-                      placeholder="xpxvvpvv"
-                      className="bg-background font-mono text-xs"
-                      {...field}
-                    />
-                  </FormControl>
-                </FormItem>
-              )}
-            />
-            <FormField
-              control={form.control}
-              name="sudoku_multiplex"
-              render={({ field }) => (
-                <FormItem>
-                  <FormLabel>{t("nodes.inbound.fields.sudokuMultiplex")}</FormLabel>
-                  <Select
-                    value={field.value || "default"}
-                    onValueChange={(v) => field.onChange(v === "default" ? "" : v)}
-                  >
-                    <FormControl>
-                      <SelectTrigger className="w-full bg-background">
-                        <SelectValue />
-                      </SelectTrigger>
-                    </FormControl>
-                    <SelectContent>
-                      <SelectItem value="default">
-                        {t("nodes.inbound.fields.bbrDefault")}
-                      </SelectItem>
-                      <SelectItem value="off">off</SelectItem>
-                      <SelectItem value="auto">auto</SelectItem>
-                      <SelectItem value="on">on</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </FormItem>
-              )}
-            />
-          </div>
-          <p className="text-xs text-muted-foreground">
-            {t("nodes.inbound.fields.sharedSecretHint")}
-          </p>
+                  </FormItem>
+                )}
+              />
+              <div className="grid items-start gap-3 sm:grid-cols-2">
+                <FormField
+                  control={form.control}
+                  name="sudoku_aead_method"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuAead")}</FormLabel>
+                      <Select
+                        value={field.value || "chacha20-poly1305"}
+                        onValueChange={field.onChange}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="chacha20-poly1305">chacha20-poly1305</SelectItem>
+                          <SelectItem value="aes-128-gcm">aes-128-gcm</SelectItem>
+                          <SelectItem value="none">none</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_table_type"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuTableType")}</FormLabel>
+                      <Select value={field.value || "prefer_ascii"} onValueChange={field.onChange}>
+                        <FormControl>
+                          <SelectTrigger className="w-full bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="prefer_ascii">prefer_ascii</SelectItem>
+                          <SelectItem value="prefer_entropy">prefer_entropy</SelectItem>
+                          <SelectItem value="up_ascii_down_entropy">
+                            up_ascii_down_entropy
+                          </SelectItem>
+                          <SelectItem value="up_entropy_down_ascii">
+                            up_entropy_down_ascii
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_padding_rate"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuPaddingRate")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          type="number"
+                          min={0}
+                          max={1}
+                          step={0.05}
+                          placeholder="0.3"
+                          className="bg-background tabular-nums"
+                          value={field.value ?? ""}
+                          onChange={(e) =>
+                            field.onChange(e.target.value === "" ? undefined : e.target.value)
+                          }
+                        />
+                      </FormControl>
+                      <FormMessage />
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_custom_table"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuCustomTable")}</FormLabel>
+                      <FormControl>
+                        <Input
+                          placeholder="xpxvvpvv"
+                          className="bg-background font-mono text-xs"
+                          {...field}
+                        />
+                      </FormControl>
+                    </FormItem>
+                  )}
+                />
+                <FormField
+                  control={form.control}
+                  name="sudoku_multiplex"
+                  render={({ field }) => (
+                    <FormItem>
+                      <FormLabel>{t("nodes.inbound.fields.sudokuMultiplex")}</FormLabel>
+                      <Select
+                        value={field.value || "default"}
+                        onValueChange={(v) => field.onChange(v === "default" ? "" : v)}
+                      >
+                        <FormControl>
+                          <SelectTrigger className="w-full bg-background">
+                            <SelectValue />
+                          </SelectTrigger>
+                        </FormControl>
+                        <SelectContent>
+                          <SelectItem value="default">
+                            {t("nodes.inbound.fields.bbrDefault")}
+                          </SelectItem>
+                          <SelectItem value="off">off</SelectItem>
+                          <SelectItem value="auto">auto</SelectItem>
+                          <SelectItem value="on">on</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </FormItem>
+                  )}
+                />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {t("nodes.inbound.fields.sharedSecretHint")}
+              </p>
+            </>
+          )}
         </div>
       )}
     </>

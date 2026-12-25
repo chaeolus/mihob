@@ -3,6 +3,7 @@ package hub
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
@@ -447,6 +448,121 @@ func (s *Server) handleTestNodeOutbounds(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]any{"results": results})
 }
 
+func (s *Server) handleGetNodeConnections(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	limit := 500
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if n, convErr := strconv.Atoi(raw); convErr == nil && n > 0 {
+			limit = min(n, 2000)
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	snap, err := s.ws.GetNodeConnections(ctx, id, limit)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleCloseNodeConnection(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	connID := strings.TrimSpace(chi.URLParam(r, "connID"))
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	if err := s.ws.CloseNodeConnection(ctx, id, connID, connID == ""); err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleGetNodeKernelInfo(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	ruleLimit := 500
+	if raw := strings.TrimSpace(r.URL.Query().Get("rule_limit")); raw != "" {
+		if n, convErr := strconv.Atoi(raw); convErr == nil && n > 0 {
+			ruleLimit = min(n, 2000)
+		}
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	info, err := s.ws.GetNodeKernelInfo(ctx, id, ruleLimit)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleStreamNodeLogs(w http.ResponseWriter, r *http.Request) {
+	id, err := parseIDParam(r, "id")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeError(w, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	level := r.URL.Query().Get("level")
+	ch, unsubscribe, err := s.ws.SubscribeNodeLogs(id, level)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer unsubscribe()
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(": connected\n\n"))
+	flusher.Flush()
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
+				return
+			}
+			flusher.Flush()
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			b, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
+}
+
 func (s *Server) handleNodeInstallCommands(w http.ResponseWriter, r *http.Request) {
 	id, err := parseIDParam(r, "id")
 	if err != nil {
@@ -589,6 +705,37 @@ func validateNaiveSettings(s *model.InboundSettings) error {
 	return nil
 }
 
+func validateSudokuSettings(s *model.InboundSettings) error {
+	if s.SudokuPaddingRate != nil && (*s.SudokuPaddingRate < 0 || *s.SudokuPaddingRate > 1) {
+		return fmt.Errorf("sudoku padding-rate 必须在 0 到 1 之间")
+	}
+	ver := s.SudokuVersion
+	if ver != 1 {
+		ver = 2
+	}
+	if ver == 2 {
+		udpMode := strings.ToLower(strings.TrimSpace(s.SudokuUDPMode))
+		if udpMode != "" && udpMode != "on" && udpMode != "off" && udpMode != "force" {
+			return fmt.Errorf("sudoku v2 udp-mode 仅支持 on / off / force")
+		}
+		s.SudokuUDPMode = udpMode
+		if s.SudokuConns < 0 || s.SudokuConns > 64 {
+			return fmt.Errorf("sudoku v2 conns 必须在 0 到 64 之间")
+		}
+		if udpMode == "force" {
+			s.SudokuDisableHTTPMask = true
+		}
+		if strings.TrimSpace(s.SudokuKey) != "" {
+			pub, err := crypto.SudokuV2PublicKey(s.SudokuKey)
+			if err != nil {
+				return fmt.Errorf("sudoku v2 服务端私钥无效")
+			}
+			s.SudokuServerPublicKey = pub
+		}
+	}
+	return nil
+}
+
 func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 	nodeID, err := parseIDParam(r, "id")
 	if err != nil {
@@ -642,6 +789,12 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.Protocol == model.ProtoSudoku {
+		if err := validateSudokuSettings(&req.Settings); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	if strings.TrimSpace(req.Name) == "" {
 		req.Name = fmt.Sprintf("%s-%d", req.Protocol, req.Port)
 	}
@@ -672,7 +825,17 @@ func (s *Server) handleCreateInbound(w http.ResponseWriter, r *http.Request) {
 		req.Settings.SnellPSK = crypto.RandomToken(24)
 	}
 	if req.Protocol == model.ProtoSudoku && strings.TrimSpace(req.Settings.SudokuKey) == "" {
-		req.Settings.SudokuKey = crypto.RandomToken(24)
+		if req.Settings.SudokuVersion == 1 {
+			req.Settings.SudokuKey = crypto.RandomToken(24)
+		} else {
+			priv, pub, err := crypto.GenerateSudokuV2KeyPair()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			req.Settings.SudokuKey = priv
+			req.Settings.SudokuServerPublicKey = pub
+		}
 	}
 
 	in := &model.Inbound{
@@ -780,7 +943,23 @@ func (s *Server) handleUpdateInbound(w http.ResponseWriter, r *http.Request) {
 		req.Settings.SnellPSK = crypto.RandomToken(24)
 	}
 	if existing.Protocol == model.ProtoSudoku && strings.TrimSpace(req.Settings.SudokuKey) == "" {
-		req.Settings.SudokuKey = crypto.RandomToken(24)
+		if req.Settings.SudokuVersion == 1 {
+			req.Settings.SudokuKey = crypto.RandomToken(24)
+		} else {
+			priv, pub, err := crypto.GenerateSudokuV2KeyPair()
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			req.Settings.SudokuKey = priv
+			req.Settings.SudokuServerPublicKey = pub
+		}
+	}
+	if existing.Protocol == model.ProtoSudoku {
+		if err := validateSudokuSettings(&req.Settings); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	existing.Listen = strings.TrimSpace(req.Listen)
 	existing.Port = req.Port
@@ -878,7 +1057,14 @@ func (s *Server) handlePreviewInbound(w http.ResponseWriter, r *http.Request) {
 		req.Settings.SnellPSK = "<auto-generated-psk>"
 	}
 	if req.Protocol == model.ProtoSudoku && strings.TrimSpace(req.Settings.SudokuKey) == "" {
-		req.Settings.SudokuKey = "<auto-generated-key>"
+		if req.Settings.SudokuVersion == 1 {
+			req.Settings.SudokuKey = "<auto-generated-key>"
+		} else {
+			if priv, pub, err := crypto.GenerateSudokuV2KeyPair(); err == nil {
+				req.Settings.SudokuKey = priv
+				req.Settings.SudokuServerPublicKey = pub
+			}
+		}
 	}
 
 	certsList, err := s.store.ListCertificates()
@@ -980,6 +1166,16 @@ func (s *Server) handleKeygen(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"password": crypto.RandomBase64(32)})
 	case "short_id":
 		writeJSON(w, http.StatusOK, map[string]string{"short_id": crypto.GenerateShortID()})
+	case "sudoku_v2":
+		priv, pub, err := crypto.GenerateSudokuV2KeyPair()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{
+			"private_key": priv,
+			"public_key":  pub,
+		})
 	case "snell_psk", "sudoku_key":
 		writeJSON(w, http.StatusOK, map[string]string{"password": crypto.RandomToken(24)})
 	default:

@@ -441,7 +441,7 @@ func buildClientProxyBase(
 	hasEndpointOverride := strings.TrimSpace(in.Settings.ClientServer) != "" || len(in.Settings.ClientEndpointAPIs) > 0
 	isDirectBoundCert := boundCert != nil &&
 		in.Settings.Security != "reality" &&
-		!(in.Settings.Security == "none" && in.Settings.ClientTLS) &&
+		(in.Settings.Security != "none" || !in.Settings.ClientTLS) &&
 		!hasEndpointOverride
 
 	certFP := resolveClientCertFingerprint(in, boundCert, isDirectBoundCert)
@@ -912,6 +912,50 @@ func buildClientProxyBase(
 		return p
 
 	case model.ProtoSudoku:
+		ver := in.Settings.SudokuVersion
+		if ver != 1 {
+			ver = 2
+		}
+		if ver == 2 {
+			serverPub := strings.TrimSpace(in.Settings.SudokuServerPublicKey)
+			if serverPub == "" {
+				serverPub, _ = crypto.SudokuV2PublicKey(strings.TrimSpace(in.Settings.SudokuKey))
+			}
+			p := map[string]any{
+				"name":       name,
+				"type":       "sudoku",
+				"server":     node.Host,
+				"port":       in.Port,
+				"server-key": serverPub,
+				"key":        user.SudokuV2Key,
+			}
+			if in.Settings.SudokuPaddingRate != nil {
+				p["padding-rate"] = *in.Settings.SudokuPaddingRate
+			}
+			if tt := strings.TrimSpace(in.Settings.SudokuTableType); tt == "prefer_ascii" || tt == "prefer_entropy" {
+				p["table-type"] = tt
+			}
+			udpMode := strings.ToLower(strings.TrimSpace(in.Settings.SudokuUDPMode))
+			if udpMode == "on" || udpMode == "off" || udpMode == "force" {
+				p["udp-mode"] = udpMode
+			}
+			if in.Settings.SudokuConns > 0 {
+				p["conns"] = in.Settings.SudokuConns
+			}
+			if udpMode != "force" && !in.Settings.SudokuDisableHTTPMask {
+				httpMask := map[string]any{
+					"disable": false,
+				}
+				if in.Settings.SudokuHTTPMaskTLS {
+					httpMask["tls"] = true
+				}
+				if host := strings.TrimSpace(in.Settings.SudokuHTTPMaskHost); host != "" {
+					httpMask["host"] = host
+				}
+				p["httpmask"] = httpMask
+			}
+			return p
+		}
 		p := map[string]any{
 			"name":   name,
 			"type":   "sudoku",
@@ -931,11 +975,8 @@ func buildClientProxyBase(
 		if mux := strings.TrimSpace(in.Settings.SudokuMultiplex); mux != "" {
 			p["multiplex"] = mux
 		}
-		if in.Settings.SudokuPaddingMin != nil {
-			p["padding-min"] = *in.Settings.SudokuPaddingMin
-		}
-		if in.Settings.SudokuPaddingMax != nil {
-			p["padding-max"] = *in.Settings.SudokuPaddingMax
+		if in.Settings.SudokuPaddingRate != nil {
+			p["padding-rate"] = *in.Settings.SudokuPaddingRate
 		}
 		if in.Settings.SudokuEnablePureDownlink != nil {
 			p["enable-pure-downlink"] = *in.Settings.SudokuEnablePureDownlink

@@ -36,6 +36,7 @@ export function InboundProtocolFields({
   onGenerateReality,
   onGenerateSSKey,
   onGenerateSecret,
+  onGenerateSudokuV2,
 }: {
   form: UseFormReturn<InboundFormValues>
   certs: Certificate[]
@@ -44,6 +45,7 @@ export function InboundProtocolFields({
   onGenerateReality: () => void
   onGenerateSSKey: () => void
   onGenerateSecret: (field: "snell_psk" | "sudoku_key") => void
+  onGenerateSudokuV2: () => void
 }) {
   const { t } = useTranslation()
   const protocol = form.watch("protocol")
@@ -132,6 +134,7 @@ export function InboundProtocolFields({
           keygenLoading={keygenLoading}
           onGenerateSSKey={onGenerateSSKey}
           onGenerateSecret={onGenerateSecret}
+          onGenerateSudokuV2={onGenerateSudokuV2}
         />
       </div>
     )

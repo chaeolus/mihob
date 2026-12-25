@@ -6,6 +6,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
+	"github.com/mihob/mihob/internal/crypto"
 	"github.com/mihob/mihob/internal/model"
 )
 
@@ -131,14 +132,16 @@ func PreviewInboundYAMLWithEndpoints(
 		return "", "", fmt.Errorf("client extra YAML: %w", err)
 	}
 
+	sampleSudokuV2Key, _, _ := crypto.GenerateSudokuV2KeyPair()
 	sampleUser := model.User{
-		ID:       1,
-		Username: "preview-user",
-		UUID:     "00000000-0000-4000-8000-000000000000",
-		Password: "preview-password",
-		SSKey16:  "MTIzNDU2Nzg5MDEyMzQ1Ng==",
-		SSKey32:  "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
-		Enabled:  true,
+		ID:          1,
+		Username:    "preview-user",
+		UUID:        "00000000-0000-4000-8000-000000000000",
+		Password:    "preview-password",
+		SSKey16:     "MTIzNDU2Nzg5MDEyMzQ1Ng==",
+		SSKey32:     "MTIzNDU2Nzg5MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTI=",
+		SudokuV2Key: sampleSudokuV2Key,
+		Enabled:     true,
 	}
 
 	listener, _, err := buildListener(in, []model.User{sampleUser}, certs)

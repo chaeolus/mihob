@@ -21,6 +21,8 @@ import type {
   InstallCommands,
   MihomoReleaseInfo,
   Node,
+  NodeConnectionsSnapshot,
+  NodeKernelInfo,
   NodeOutboundConfig,
   NotificationChannel,
   NotificationLog,
@@ -160,6 +162,9 @@ export const queryKeys = {
   ) =>
     ["dashboard", "traffic-series", range, start, end, dimension, userId, nodeId, idsKey] as const,
   nodes: ["nodes"] as const,
+  node: (id: number) => ["nodes", id] as const,
+  nodeConnections: (id: number, limit = 500) => ["nodes", id, "connections", limit] as const,
+  nodeKernel: (id: number, ruleLimit = 500) => ["nodes", id, "kernel", ruleLimit] as const,
   mihomoLatest: ["mihomo", "latest"] as const,
   nodeInstall: (id: number) => ["nodes", id, "install"] as const,
   allInbounds: ["inbounds", "all"] as const,
@@ -309,6 +314,21 @@ export const api = {
 
   // Nodes
   listNodes: () => request<Node[]>("/api/nodes"),
+  getNode: (id: number) => request<Node>(`/api/nodes/${id}`),
+  getNodeConnections: (id: number, limit = 500) =>
+    request<NodeConnectionsSnapshot>(`/api/nodes/${id}/connections?limit=${limit}`),
+  closeNodeConnection: (id: number, connId: string) =>
+    request<{ status: string }>(`/api/nodes/${id}/connections/${encodeURIComponent(connId)}`, {
+      method: "DELETE",
+    }),
+  closeAllNodeConnections: (id: number) =>
+    request<{ status: string }>(`/api/nodes/${id}/connections`, {
+      method: "DELETE",
+    }),
+  getNodeKernelInfo: (id: number, ruleLimit = 500) =>
+    request<NodeKernelInfo>(`/api/nodes/${id}/kernel?rule_limit=${ruleLimit}`),
+  getNodeLogsStreamUrl: (id: number, level = "info") =>
+    `/api/nodes/${id}/logs/stream?level=${encodeURIComponent(level)}`,
   reorderNodes: (ids: number[]) =>
     request<{ status: string }>("/api/nodes/reorder", {
       method: "PUT",
@@ -464,6 +484,7 @@ export const api = {
       | "password"
       | "snell_psk"
       | "sudoku_key"
+      | "sudoku_v2"
   ) =>
     request<Record<string, string>>("/api/tools/keygen", {
       method: "POST",

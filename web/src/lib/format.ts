@@ -69,3 +69,16 @@ export function getUserDisplayName(user: { username: string; remark?: string | n
   const remark = user.remark?.trim()
   return remark || user.username
 }
+
+export function formatDuration(seconds: number): string {
+  if (!seconds || seconds <= 0) return "0s"
+  const s = Math.floor(seconds)
+  const days = Math.floor(s / 86400)
+  const hours = Math.floor((s % 86400) / 3600)
+  const mins = Math.floor((s % 3600) / 60)
+  const secs = s % 60
+  if (days > 0) return `${days}d ${hours}h`
+  if (hours > 0) return `${hours}h ${mins}m`
+  if (mins > 0) return `${mins}m ${secs}s`
+  return `${secs}s`
+}

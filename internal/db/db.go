@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS users (
 	password TEXT NOT NULL,
 	ss_key_16 TEXT NOT NULL,
 	ss_key_32 TEXT NOT NULL,
+	sudoku_v2_key TEXT NOT NULL DEFAULT '',
 	sub_token TEXT NOT NULL UNIQUE,
 	enabled INTEGER NOT NULL DEFAULT 1,
 	access_policy TEXT NOT NULL DEFAULT '{}',
@@ -565,12 +566,47 @@ DROP INDEX IF EXISTS idx_traffic_domain_daily_day;
 	if err := s.ensureColumn("users", "last_reset_at", "DATETIME"); err != nil {
 		return err
 	}
+	if err := s.ensureColumn("users", "sudoku_v2_key", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.backfillSudokuV2Keys(); err != nil {
+		return err
+	}
 	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_relay_routes_provider ON relay_routes(provider_id)`); err != nil {
 		return fmt.Errorf("create idx_relay_routes_provider: %w", err)
 	}
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS relays`)
 	_, _ = s.db.Exec(`DROP TABLE IF EXISTS user_nodes`)
 	return s.seedDefaults()
+}
+
+func (s *Store) backfillSudokuV2Keys() error {
+	rows, err := s.db.Query(`SELECT id FROM users WHERE sudoku_v2_key = ''`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if scanErr := rows.Scan(&id); scanErr != nil {
+			return scanErr
+		}
+		ids = append(ids, id)
+	}
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return rowsErr
+	}
+	for _, id := range ids {
+		priv, _, err := crypto.GenerateSudokuV2KeyPair()
+		if err != nil {
+			return err
+		}
+		if _, err := s.db.Exec(`UPDATE users SET sudoku_v2_key = ? WHERE id = ?`, priv, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) ensureColumn(table, column, definition string) error {
@@ -850,6 +886,7 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	kv := make(map[string]string, 16)
 	for rows.Next() {
 		var k, v string
@@ -857,9 +894,7 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 			kv[k] = v
 		}
 	}
-	rowsErr := rows.Err()
-	_ = rows.Close()
-	if rowsErr != nil {
+	if rowsErr := rows.Err(); rowsErr != nil {
 		return nil, rowsErr
 	}
 
@@ -1029,16 +1064,29 @@ func (s *Store) GetOrCreateRelayUser() (*model.User, error) {
 		var u model.User
 		if json.Unmarshal([]byte(raw), &u) == nil && u.Username != "" && u.UUID != "" && u.Password != "" {
 			u.Enabled = true
+			if u.SudokuV2Key == "" {
+				if priv, _, kErr := crypto.GenerateSudokuV2KeyPair(); kErr == nil {
+					u.SudokuV2Key = priv
+					if b, mErr := json.Marshal(&u); mErr == nil {
+						_ = s.SetSetting("relay_credential", string(b))
+					}
+				}
+			}
 			return &u, nil
 		}
 	}
+	sudokuPriv, _, err := crypto.GenerateSudokuV2KeyPair()
+	if err != nil {
+		return nil, err
+	}
 	u := model.User{
-		Username: model.RelayUsername,
-		UUID:     crypto.NewUUID(),
-		Password: crypto.RandomToken(32),
-		SSKey16:  crypto.RandomBase64(16),
-		SSKey32:  crypto.RandomBase64(32),
-		Enabled:  true,
+		Username:    model.RelayUsername,
+		UUID:        crypto.NewUUID(),
+		Password:    crypto.RandomToken(32),
+		SSKey16:     crypto.RandomBase64(16),
+		SSKey32:     crypto.RandomBase64(32),
+		SudokuV2Key: sudokuPriv,
+		Enabled:     true,
 	}
 	b, err := json.Marshal(&u)
 	if err != nil {

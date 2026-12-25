@@ -43,13 +43,7 @@ export interface Admin {
 }
 
 export type OutboundType =
-  | "wireguard"
-  | "masque"
-  | "socks5"
-  | "http"
-  | "mihob-node"
-  | "relay-provider"
-  | "custom"
+  "wireguard" | "masque" | "socks5" | "http" | "mihob-node" | "relay-provider" | "custom"
 export type OutboundRouteMode = "none" | "split" | "global"
 export type OutboundIPVersion = "" | "dual" | "ipv4" | "ipv6" | "ipv4-prefer" | "ipv6-prefer"
 export type MASQUENetwork = "" | "quic" | "h2" | "h3-l4proxy"
@@ -96,6 +90,81 @@ export interface NodeOutbound {
 export interface ProxyDelayResult {
   delay: number
   error?: string
+}
+
+export interface NodeConnection {
+  id: string
+  network: string
+  type: string
+  source_ip: string
+  source_port: string
+  host: string
+  sniff_host: string
+  destination_ip: string
+  destination_port: string
+  inbound_name: string
+  inbound_user: string
+  username?: string
+  rule: string
+  rule_payload: string
+  chains: string[]
+  upload: number
+  download: number
+  up_rate: number
+  down_rate: number
+  start: string
+}
+
+export interface NodeConnectionsSnapshot {
+  success: boolean
+  total_count: number
+  truncated?: boolean
+  upload_total: number
+  download_total: number
+  memory: number
+  connections: NodeConnection[]
+  error?: string
+}
+
+export interface KernelProxyInfo {
+  name: string
+  type: string
+  alive: boolean
+  udp: boolean
+  now?: string
+  all?: string[]
+  last_delay?: number
+}
+
+export interface KernelRuleInfo {
+  type: string
+  payload: string
+  proxy: string
+}
+
+export interface KernelRuleProviderInfo {
+  name: string
+  behavior: string
+  format: string
+  vehicle_type: string
+  rule_count: number
+  updated_at?: string
+}
+
+export interface NodeKernelInfo {
+  success: boolean
+  proxies: KernelProxyInfo[]
+  rules_total: number
+  rules: KernelRuleInfo[]
+  rule_providers: KernelRuleProviderInfo[]
+  error?: string
+}
+
+export interface NodeLogEvent {
+  session_id: string
+  time: string
+  level: string
+  payload: string
 }
 
 export interface WARPRegisterResult {
@@ -177,9 +246,13 @@ export interface Node {
   cpu_percent: number
   mem_used: number
   mem_total: number
+  mihomo_mem_used: number
   active_connections: number
   up_rate: number
   down_rate: number
+  nic_up_rate: number
+  nic_down_rate: number
+  uptime_sec: number
   detected_interface?: string
   available_interfaces?: string[]
   inbound_count: number
@@ -301,13 +374,16 @@ export interface InboundSettings {
   snell_v6_userkey?: boolean
   snell_obfs_mode?: string
   snell_obfs_host?: string
+  sudoku_version?: number
   sudoku_key?: string
+  sudoku_server_public_key?: string
   sudoku_aead_method?: string
   sudoku_table_type?: string
   sudoku_custom_table?: string
   sudoku_multiplex?: string
-  sudoku_padding_min?: number
-  sudoku_padding_max?: number
+  sudoku_padding_rate?: number
+  sudoku_udp_mode?: string
+  sudoku_conns?: number
   sudoku_enable_pure_downlink?: boolean
   sudoku_disable_http_mask?: boolean
   sudoku_http_mask_mode?: string
@@ -531,6 +607,7 @@ export interface User {
   password: string
   ss_key_16: string
   ss_key_32: string
+  sudoku_v2_key: string
   sub_token: string
   enabled: boolean
   access_policy: AccessPolicy

@@ -1,7 +1,7 @@
-import { lazy, Suspense, type ReactNode } from "react"
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { Loader2 } from "lucide-react"
+import { lazy, type ReactNode, Suspense } from "react"
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom"
 import { ErrorBoundary } from "@/components/common/ErrorBoundary"
 import { AppShell } from "@/components/layout/AppShell"
 import { Toaster } from "@/components/ui/sonner"
@@ -17,6 +17,9 @@ const TrafficPage = lazy(() =>
   import("@/pages/TrafficPage").then((m) => ({ default: m.TrafficPage }))
 )
 const NodesPage = lazy(() => import("@/pages/NodesPage").then((m) => ({ default: m.NodesPage })))
+const NodeDetailPage = lazy(() =>
+  import("@/pages/NodeDetailPage").then((m) => ({ default: m.NodeDetailPage }))
+)
 const RelaysPage = lazy(() => import("@/pages/RelaysPage").then((m) => ({ default: m.RelaysPage })))
 const CertificatesPage = lazy(() =>
   import("@/pages/CertificatesPage").then((m) => ({ default: m.CertificatesPage }))
@@ -79,6 +82,7 @@ const PROTECTED_ROUTES: { path: string; element: ReactNode }[] = [
   { path: "/", element: <DashboardPage /> },
   { path: "/traffic", element: <TrafficPage /> },
   { path: "/nodes", element: <NodesPage /> },
+  { path: "/nodes/:id", element: <NodeDetailPage /> },
   { path: "/relays", element: <RelaysPage /> },
   { path: "/certificates", element: <CertificatesPage /> },
   { path: "/users", element: <UsersPage /> },

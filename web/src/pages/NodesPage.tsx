@@ -1,8 +1,6 @@
-import { lazy, Suspense, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
-import { Link } from "react-router-dom"
 import {
+  Activity,
   ArrowUpCircle,
   GripVertical,
   MoreHorizontal,
@@ -18,6 +16,9 @@ import {
   Trash2,
   X,
 } from "lucide-react"
+import { lazy, Suspense, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 import { toast } from "sonner"
 import {
   ConfirmActionDialog,
@@ -73,6 +74,7 @@ import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import type { Node } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
+
 const InboundManagerSheet = lazy(() =>
   import("./nodes/InboundManagerSheet").then((m) => ({ default: m.InboundManagerSheet }))
 )
@@ -475,7 +477,12 @@ export function NodesPage() {
                     </Tooltip>
                   </TableCell>
                   <TableCell>
-                    <NodeIdentity node={n} showTags />
+                    <Link
+                      to={`/nodes/${n.id}`}
+                      className="block rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring hover:underline"
+                    >
+                      <NodeIdentity node={n} showTags />
+                    </Link>
                   </TableCell>
 
                   <TableCell>
@@ -534,6 +541,15 @@ export function NodesPage() {
 
                   <TableCell className="text-right">
                     <div className="flex items-center justify-end gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        nativeButton={false}
+                        render={<Link to={`/nodes/${n.id}`} />}
+                      >
+                        <Activity className="mr-1.5 size-3.5" />
+                        {t("nodeDetail.openDetail")}
+                      </Button>
                       <Button variant="outline" size="sm" onClick={() => setInboundNodeId(n.id)}>
                         <Radio className="mr-1.5 size-3.5" />
                         {t("nodes.btnProtocol")}

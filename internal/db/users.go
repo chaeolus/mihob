@@ -18,7 +18,7 @@ func scanUser(row interface{ Scan(...any) error }) (*model.User, error) {
 	var templateID sql.NullInt64
 	err := row.Scan(
 		&u.ID, &u.Username, &u.Email, &u.UUID, &u.Password,
-		&u.SSKey16, &u.SSKey32, &u.SubToken, &enabled, &policyJSON,
+		&u.SSKey16, &u.SSKey32, &u.SudokuV2Key, &u.SubToken, &enabled, &policyJSON,
 		&u.TrafficLimit, &u.TrafficUsed, &u.UploadUsed, &u.DownloadUsed,
 		&u.TrafficResetCycle, &u.TrafficResetDay, &lastResetAt,
 		&expireAt, &templateID, &u.Remark, &u.CreatedAt, &u.UpdatedAt,
@@ -52,7 +52,7 @@ func scanUser(row interface{ Scan(...any) error }) (*model.User, error) {
 }
 
 const userSelectSQL = `
-SELECT id, username, email, uuid, password, ss_key_16, ss_key_32, sub_token,
+SELECT id, username, email, uuid, password, ss_key_16, ss_key_32, sudoku_v2_key, sub_token,
        enabled, access_policy, traffic_limit, traffic_used, upload_used, download_used,
        traffic_reset_cycle, traffic_reset_day, last_reset_at,
        expire_at, template_id, remark, created_at, updated_at
@@ -216,6 +216,13 @@ func (s *Store) CreateUser(u *model.User) error {
 	if u.SSKey32 == "" {
 		u.SSKey32 = crypto.RandomBase64(32)
 	}
+	if u.SudokuV2Key == "" {
+		priv, _, err := crypto.GenerateSudokuV2KeyPair()
+		if err != nil {
+			return err
+		}
+		u.SudokuV2Key = priv
+	}
 	if u.SubToken == "" {
 		u.SubToken = crypto.RandomToken(20)
 	}
@@ -234,10 +241,10 @@ func (s *Store) CreateUser(u *model.User) error {
 	}
 
 	res, err := s.db.Exec(
-		`INSERT INTO users(username, email, uuid, password, ss_key_16, ss_key_32, sub_token,
+		`INSERT INTO users(username, email, uuid, password, ss_key_16, ss_key_32, sudoku_v2_key, sub_token,
 		 enabled, access_policy, traffic_limit, traffic_reset_cycle, traffic_reset_day, expire_at, template_id, remark, created_at, updated_at)
-		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		u.Username, u.Email, u.UUID, u.Password, u.SSKey16, u.SSKey32, u.SubToken,
+		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		u.Username, u.Email, u.UUID, u.Password, u.SSKey16, u.SSKey32, u.SudokuV2Key, u.SubToken,
 		boolToInt(u.Enabled), string(policyBytes), u.TrafficLimit, u.TrafficResetCycle, u.TrafficResetDay, u.ExpireAt, u.TemplateID, u.Remark, now, now,
 	)
 	if err != nil {

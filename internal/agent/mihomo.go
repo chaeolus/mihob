@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,7 +28,10 @@ import (
 	"github.com/mihob/mihob/internal/protocol"
 )
 
-var semverExtractRe = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)`)
+var (
+	semverExtractRe = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)`)
+	connIDRe        = regexp.MustCompile(`^[0-9a-fA-F-]{8,64}$`)
+)
 
 func probeBinaryVersion(binPath string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -193,7 +197,7 @@ func (s *MihomoSupervisor) superviseLoop(ctx context.Context) {
 			runCancel()
 			log.Printf("[mihomo] restart requested")
 			_ = cmd.Process.Kill()
-			<-waitCh
+			<-waitCh //nolint:errcheck // process was killed intentionally on restart
 			s.setRunning(false, nil)
 		case err := <-waitCh:
 			runCancel()
@@ -455,16 +459,230 @@ type connSnapshot struct {
 }
 
 type connTracker struct {
-	ID       string `json:"id"`
-	Upload   int64  `json:"upload"`
-	Download int64  `json:"download"`
-	Metadata struct {
-		InboundName   string `json:"inboundName"`
-		InboundUser   string `json:"inboundUser"`
-		Host          string `json:"host"`
-		SniffHost     string `json:"sniffHost"`
-		DestinationIP string `json:"destinationIP"`
+	ID          string   `json:"id"`
+	Upload      int64    `json:"upload"`
+	Download    int64    `json:"download"`
+	Start       string   `json:"start"`
+	Chains      []string `json:"chains"`
+	Rule        string   `json:"rule"`
+	RulePayload string   `json:"rulePayload"`
+	Metadata    struct {
+		Network         string `json:"network"`
+		Type            string `json:"type"`
+		SourceIP        string `json:"sourceIP"`
+		SourcePort      string `json:"sourcePort"`
+		InboundName     string `json:"inboundName"`
+		InboundUser     string `json:"inboundUser"`
+		Host            string `json:"host"`
+		SniffHost       string `json:"sniffHost"`
+		DestinationIP   string `json:"destinationIP"`
+		DestinationPort string `json:"destinationPort"`
 	} `json:"metadata"`
+}
+
+func (s *MihomoSupervisor) CloseConnection(ctx context.Context, connID string, all bool) error {
+	if all {
+		req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.apiBaseURL()+"/connections", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+s.secret)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 300 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+		}
+		return nil
+	}
+	id := strings.TrimSpace(connID)
+	if !connIDRe.MatchString(id) {
+		return fmt.Errorf("invalid connection id")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, s.apiBaseURL()+"/connections/"+url.PathEscape(id), nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+s.secret)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return nil
+}
+
+func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (*protocol.KernelInfoPayload, error) {
+	if ruleLimit <= 0 {
+		ruleLimit = 500
+	}
+	if ruleLimit > 2000 {
+		ruleLimit = 2000
+	}
+	info := &protocol.KernelInfoPayload{
+		Success:       true,
+		Proxies:       []protocol.KernelProxyInfo{},
+		Rules:         []protocol.KernelRuleInfo{},
+		RuleProviders: []protocol.KernelRuleProviderInfo{},
+	}
+
+	// 1. Proxies
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/proxies", nil); err == nil {
+		req.Header.Set("Authorization", "Bearer "+s.secret)
+		if resp, err := s.httpClient.Do(req); err == nil {
+			func() {
+				defer resp.Body.Close()
+				if resp.StatusCode >= 300 {
+					return
+				}
+				var body struct {
+					Proxies map[string]struct {
+						Name    string   `json:"name"`
+						Type    string   `json:"type"`
+						Alive   bool     `json:"alive"`
+						UDP     bool     `json:"udp"`
+						Now     string   `json:"now"`
+						All     []string `json:"all"`
+						History []struct {
+							Delay int `json:"delay"`
+						} `json:"history"`
+					} `json:"proxies"`
+				}
+				if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&body); err != nil {
+					return
+				}
+				for mapName, p := range body.Proxies {
+					name := p.Name
+					if name == "" {
+						name = mapName
+					}
+					lastDelay := 0
+					if len(p.History) > 0 {
+						lastDelay = p.History[len(p.History)-1].Delay
+					}
+					info.Proxies = append(info.Proxies, protocol.KernelProxyInfo{
+						Name:      name,
+						Type:      p.Type,
+						Alive:     p.Alive,
+						UDP:       p.UDP,
+						Now:       p.Now,
+						All:       p.All,
+						LastDelay: lastDelay,
+					})
+				}
+				sort.Slice(info.Proxies, func(i, j int) bool {
+					iGroup := len(info.Proxies[i].All) > 0
+					jGroup := len(info.Proxies[j].All) > 0
+					if iGroup != jGroup {
+						return iGroup
+					}
+					return info.Proxies[i].Name < info.Proxies[j].Name
+				})
+			}()
+		}
+	}
+
+	// 2. Rules
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/rules", nil); err == nil {
+		req.Header.Set("Authorization", "Bearer "+s.secret)
+		if resp, err := s.httpClient.Do(req); err == nil {
+			func() {
+				defer resp.Body.Close()
+				if resp.StatusCode >= 300 {
+					return
+				}
+				var body struct {
+					Rules []struct {
+						Type    string `json:"type"`
+						Payload string `json:"payload"`
+						Proxy   string `json:"proxy"`
+					} `json:"rules"`
+				}
+				if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&body); err != nil {
+					return
+				}
+				info.RulesTotal = len(body.Rules)
+				n := min(len(body.Rules), ruleLimit)
+				info.Rules = make([]protocol.KernelRuleInfo, n)
+				for i := range n {
+					info.Rules[i] = protocol.KernelRuleInfo{
+						Type:    body.Rules[i].Type,
+						Payload: body.Rules[i].Payload,
+						Proxy:   body.Rules[i].Proxy,
+					}
+				}
+			}()
+		}
+	}
+
+	// 3. Rule Providers
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/providers/rules", nil); err == nil {
+		req.Header.Set("Authorization", "Bearer "+s.secret)
+		if resp, err := s.httpClient.Do(req); err == nil {
+			func() {
+				defer resp.Body.Close()
+				if resp.StatusCode >= 300 {
+					return
+				}
+				var body struct {
+					Providers map[string]struct {
+						Name        string `json:"name"`
+						Behavior    string `json:"behavior"`
+						Format      string `json:"format"`
+						VehicleType string `json:"vehicleType"`
+						RuleCount   int    `json:"ruleCount"`
+						UpdatedAt   string `json:"updatedAt"`
+					} `json:"providers"`
+				}
+				if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&body); err != nil {
+					return
+				}
+				for mapName, p := range body.Providers {
+					name := p.Name
+					if name == "" {
+						name = mapName
+					}
+					info.RuleProviders = append(info.RuleProviders, protocol.KernelRuleProviderInfo{
+						Name:        name,
+						Behavior:    p.Behavior,
+						Format:      p.Format,
+						VehicleType: p.VehicleType,
+						RuleCount:   p.RuleCount,
+						UpdatedAt:   p.UpdatedAt,
+					})
+				}
+				sort.Slice(info.RuleProviders, func(i, j int) bool {
+					return info.RuleProviders[i].Name < info.RuleProviders[j].Name
+				})
+			}()
+		}
+	}
+
+	return info, nil
+}
+
+func (s *MihomoSupervisor) DialLogsWS(ctx context.Context, level string) (*websocket.Conn, error) {
+	switch strings.ToLower(strings.TrimSpace(level)) {
+	case "debug", "info", "warning", "error":
+		level = strings.ToLower(strings.TrimSpace(level))
+	default:
+		level = "info"
+	}
+	wsURL := fmt.Sprintf("%s/logs?level=%s", s.wsBaseURL(), url.QueryEscape(level))
+	header := http.Header{}
+	header.Set("Authorization", "Bearer "+s.secret)
+	conn, resp, err := s.wsDialer.DialContext(ctx, wsURL, header)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	return conn, err
 }
 
 func (s *MihomoSupervisor) KickUsers(identifiers []string) int {
@@ -505,7 +723,10 @@ func (s *MihomoSupervisor) DialConnectionsWS(ctx context.Context, intervalMs int
 	url := fmt.Sprintf("%s/connections?interval=%d", s.wsBaseURL(), intervalMs)
 	header := http.Header{}
 	header.Set("Authorization", "Bearer "+s.secret)
-	conn, _, err := s.wsDialer.DialContext(ctx, url, header)
+	conn, resp, err := s.wsDialer.DialContext(ctx, url, header)
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
 	return conn, err
 }
 

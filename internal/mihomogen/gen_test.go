@@ -32,9 +32,16 @@ func TestGenerateAllSixteenProtocols(t *testing.T) {
 		ID: 1, Name: "JP-Tokyo", Host: "jp.example.com", Enabled: true,
 		TrafficMultiplier: 1.0,
 	}
-	padMin, padMax := 5, 15
-	pureDownlink := true
+	padRate := 0.25
 	uotTrue := true
+	sudokuV2Priv, sudokuV2Pub, err := crypto.GenerateSudokuV2KeyPair()
+	if err != nil {
+		t.Fatalf("sudoku v2 keypair: %v", err)
+	}
+	userSudokuPriv, _, err := crypto.GenerateSudokuV2KeyPair()
+	if err != nil {
+		t.Fatalf("user sudoku v2 keypair: %v", err)
+	}
 	inbounds := []model.Inbound{
 		{
 			ID: 1, NodeID: 1, Name: "vless-reality", Tag: "VLESS", Protocol: model.ProtoVLESS,
@@ -114,9 +121,9 @@ func TestGenerateAllSixteenProtocols(t *testing.T) {
 			ID: 12, NodeID: 1, Name: "sudoku-in", Tag: "Sudoku", Protocol: model.ProtoSudoku,
 			Port: 11443, Enabled: true,
 			Settings: model.InboundSettings{
-				SudokuKey: crypto.RandomToken(24), SudokuAEADMethod: "chacha20-poly1305",
-				SudokuTableType: "prefer_ascii", SudokuPaddingMin: &padMin, SudokuPaddingMax: &padMax,
-				SudokuEnablePureDownlink: &pureDownlink, SudokuHTTPMaskMode: "legacy",
+				SudokuVersion: 2, SudokuKey: sudokuV2Priv, SudokuServerPublicKey: sudokuV2Pub,
+				SudokuTableType: "prefer_ascii", SudokuPaddingRate: &padRate,
+				SudokuUDPMode: "on", SudokuConns: 4, SudokuDisableHTTPMask: true,
 			},
 		},
 		{
@@ -147,7 +154,8 @@ func TestGenerateAllSixteenProtocols(t *testing.T) {
 
 	activeUser := model.User{
 		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "alice-password",
-		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32), Enabled: true,
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
+		SudokuV2Key: userSudokuPriv, Enabled: true,
 	}
 	expiredTime := time.Now().Add(-time.Hour)
 	expiredUser := model.User{
@@ -439,19 +447,24 @@ func TestProtocolRefinementsAndExtraYAMLOverride(t *testing.T) {
 			ExtraClientYAML:           "name: hacked\ntype: ss\nsmux:\n  enabled: true\n",
 		},
 	}
-	// 2. Sudoku uses nested httpmask + custom-table + multiplex
+	// 2. Sudoku v1 uses nested httpmask + top-level fallback + custom-table + multiplex + padding-rate
+	sdkPadRate := 0.3
+	pureDownlink := true
 	sdk := model.Inbound{
 		ID: 2, NodeID: 1, Name: "sdk-in", Tag: "SDK", Protocol: model.ProtoSudoku,
 		Port: 8443, Enabled: true,
 		Settings: model.InboundSettings{
-			SudokuKey:          "test-sudoku-key",
-			SudokuCustomTable:  "xpxvvpvv",
-			SudokuMultiplex:    "auto",
-			SudokuHTTPMaskMode: "ws",
-			SudokuHTTPMaskTLS:  true,
-			SudokuHTTPMaskHost: "cdn.example.com",
-			SudokuPathRoot:     "/api",
-			SudokuFallback:     "127.0.0.1:80",
+			SudokuVersion:            1,
+			SudokuKey:                "test-sudoku-key",
+			SudokuCustomTable:        "xpxvvpvv",
+			SudokuMultiplex:          "auto",
+			SudokuPaddingRate:        &sdkPadRate,
+			SudokuEnablePureDownlink: &pureDownlink,
+			SudokuHTTPMaskMode:       "ws",
+			SudokuHTTPMaskTLS:        true,
+			SudokuHTTPMaskHost:       "cdn.example.com",
+			SudokuPathRoot:           "/api",
+			SudokuFallback:           "127.0.0.1:80",
 		},
 	}
 	// 3. AnyTLS multiline padding-scheme becomes array
@@ -485,8 +498,14 @@ func TestProtocolRefinementsAndExtraYAMLOverride(t *testing.T) {
 	}
 	lSDK := ls[1].(map[string]any)
 	hm, ok := lSDK["httpmask"].(map[string]any)
-	if !ok || hm["mode"] != "ws" || hm["tls"] != true || hm["host"] != "cdn.example.com" || hm["fallback"] != "127.0.0.1:80" {
-		t.Fatalf("unexpected sudoku httpmask: %+v", lSDK)
+	if !ok || hm["mode"] != "ws" || hm["path-root"] != "/api" || hm["disable"] != false {
+		t.Fatalf("unexpected sudoku v1 httpmask: %+v", lSDK)
+	}
+	if _, hasFallback := hm["fallback"]; hasFallback {
+		t.Fatalf("fallback must be top-level, not inside httpmask: %+v", hm)
+	}
+	if lSDK["fallback"] != "127.0.0.1:80" || lSDK["padding-rate"] != 0.3 {
+		t.Fatalf("unexpected sudoku v1 fallback/padding-rate: %+v", lSDK)
 	}
 	if lSDK["custom-table"] != "xpxvvpvv" || lSDK["multiplex"] != "auto" {
 		t.Fatalf("missing sudoku custom-table/multiplex: %+v", lSDK)
@@ -2127,5 +2146,122 @@ func TestMultiRuleOutboundProviderDegradationAndRouteTags(t *testing.T) {
 	}
 	if !names["Public-Route"] {
 		t.Fatalf("STD user should receive untagged relay route: %+v", names)
+	}
+}
+
+func TestSudokuV2Generation(t *testing.T) {
+	srvPriv, srvPub, err := crypto.GenerateSudokuV2KeyPair()
+	if err != nil {
+		t.Fatalf("server keypair: %v", err)
+	}
+	userPriv, _, err := crypto.GenerateSudokuV2KeyPair()
+	if err != nil {
+		t.Fatalf("user keypair: %v", err)
+	}
+	expectedCred, err := crypto.SudokuV2Credential(userPriv)
+	if err != nil {
+		t.Fatalf("credential: %v", err)
+	}
+
+	node := &model.Node{ID: 1, Name: "SG-01", Host: "sg.example.com", Enabled: true}
+	user := model.User{
+		ID: 1, Username: "alice", UUID: crypto.NewUUID(), Password: "pw",
+		SSKey16: crypto.RandomBase64(16), SSKey32: crypto.RandomBase64(32),
+		SudokuV2Key: userPriv, Enabled: true, AccessPolicy: model.DefaultAccessPolicy(),
+	}
+	padRate := 0.35
+
+	inHTTP := model.Inbound{
+		ID: 1, NodeID: 1, Name: "sudoku-v2-http", Tag: "SDKv2", Protocol: model.ProtoSudoku,
+		Port: 8443, Enabled: true,
+		Settings: model.InboundSettings{
+			SudokuVersion:         2,
+			SudokuKey:             srvPriv,
+			SudokuServerPublicKey: srvPub,
+			SudokuTableType:       "prefer_entropy",
+			SudokuPaddingRate:     &padRate,
+			SudokuUDPMode:         "on",
+			SudokuConns:           4,
+			SudokuDisableHTTPMask: false,
+			SudokuHTTPMaskMode:    "ws",
+			SudokuPathRoot:        "/ignored",
+			SudokuHTTPMaskTLS:     true,
+			SudokuHTTPMaskHost:    "cdn.example.com",
+			SudokuFallback:        "127.0.0.1:8080",
+		},
+	}
+	inForce := model.Inbound{
+		ID: 2, NodeID: 1, Name: "sudoku-v2-force", Tag: "SDKv2-UDP", Protocol: model.ProtoSudoku,
+		Port: 8444, Enabled: true,
+		Settings: model.InboundSettings{
+			SudokuVersion:         2,
+			SudokuKey:             srvPriv,
+			SudokuUDPMode:         "force",
+			SudokuDisableHTTPMask: false,
+			SudokuFallback:        "127.0.0.1:8080",
+		},
+	}
+
+	bundle, err := GenerateServerConfig(node, []model.Inbound{inHTTP, inForce}, []model.User{user}, map[int64]*model.Certificate{}, "", nil, time.Now())
+	if err != nil {
+		t.Fatalf("GenerateServerConfig: %v", err)
+	}
+	var srvDoc map[string]any
+	if err := yaml.Unmarshal([]byte(bundle.ConfigYAML), &srvDoc); err != nil {
+		t.Fatalf("unmarshal server: %v", err)
+	}
+	ls := srvDoc["listeners"].([]any)
+	l0 := ls[0].(map[string]any)
+	usersList, ok := l0["users"].([]any)
+	if !ok || len(usersList) != 1 {
+		t.Fatalf("expected 1 sudoku v2 user, got %+v", l0["users"])
+	}
+	u0 := usersList[0].(map[string]any)
+	if u0["key"] != expectedCred || u0["alias"] != "alice" {
+		t.Fatalf("unexpected sudoku v2 user entry: %+v", u0)
+	}
+	if l0["padding-rate"] != 0.35 || l0["udp-mode"] != "on" || l0["fallback"] != "127.0.0.1:8080" {
+		t.Fatalf("unexpected sudoku v2 listener fields: %+v", l0)
+	}
+	hm0, ok := l0["httpmask"].(map[string]any)
+	if !ok || hm0["disable"] != false || len(hm0) != 1 {
+		t.Fatalf("v2 server httpmask must only contain disable:false, got %+v", l0["httpmask"])
+	}
+
+	l1 := ls[1].(map[string]any)
+	if _, hasHM := l1["httpmask"]; hasHM {
+		t.Fatalf("udp-mode force must omit httpmask: %+v", l1)
+	}
+	if _, hasFB := l1["fallback"]; hasFB {
+		t.Fatalf("udp-mode force must omit fallback: %+v", l1)
+	}
+
+	// Client YAML checks
+	subYAML, err := RenderUserSubscription(&user, []NodeWithInbounds{{Node: *node, Inbounds: []model.Inbound{inHTTP, inForce}}}, map[int64]*model.Certificate{}, db.DefaultMihomoTemplate)
+	if err != nil {
+		t.Fatalf("RenderUserSubscription: %v", err)
+	}
+	var cliDoc map[string]any
+	if err := yaml.Unmarshal([]byte(subYAML), &cliDoc); err != nil {
+		t.Fatalf("unmarshal client: %v", err)
+	}
+	ps := cliDoc["proxies"].([]any)
+	p0 := ps[0].(map[string]any)
+	if p0["server-key"] != srvPub || p0["key"] != userPriv || p0["conns"] != 4 || p0["udp-mode"] != "on" || p0["padding-rate"] != 0.35 || p0["table-type"] != "prefer_entropy" {
+		t.Fatalf("unexpected sudoku v2 client proxy: %+v", p0)
+	}
+	chm0, ok := p0["httpmask"].(map[string]any)
+	if !ok || chm0["disable"] != false || chm0["tls"] != true || chm0["host"] != "cdn.example.com" {
+		t.Fatalf("unexpected sudoku v2 client httpmask: %+v", p0["httpmask"])
+	}
+	if _, hasMode := chm0["mode"]; hasMode {
+		t.Fatalf("v2 client httpmask must not emit v1 mode: %+v", chm0)
+	}
+	p1 := ps[1].(map[string]any)
+	if p1["server-key"] != srvPub || p1["udp-mode"] != "force" {
+		t.Fatalf("expected server-key auto-derived for force inbound: %+v", p1)
+	}
+	if _, hasHM := p1["httpmask"]; hasHM {
+		t.Fatalf("udp-mode force client must omit httpmask: %+v", p1)
 	}
 }

@@ -58,6 +58,9 @@ type TrafficCollector struct {
 	upRate            int64
 	downRate          int64
 	memUsed           uint64
+	lastUploadTotal   int64
+	lastDownloadTotal int64
+	latestConns       []protocol.ConnectionItem
 }
 
 func NewTrafficCollector(sup *MihomoSupervisor) *TrafficCollector {
@@ -174,6 +177,7 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 				t.upRate = 0
 				t.downRate = 0
 				t.memUsed = 0
+				t.latestConns = nil
 				t.mu.Unlock()
 				if ctx.Err() != nil {
 					return
@@ -201,9 +205,15 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			prevTotalUp = snap.UploadTotal
 			prevTotalDown = snap.DownloadTotal
 
-			// Track per-connection user, inbound, and optional root-domain deltas
+			var elapsed float64
+			if initialized {
+				elapsed = now.Sub(prevTime).Seconds()
+			}
+
+			// Track per-connection user, inbound, optional root-domain deltas, and live snapshot
 			collectDomains := t.domainStatsEnabled.Load()
 			nextConns := make(map[string]connPrev, len(snap.Connections))
+			connItems := make([]protocol.ConnectionItem, 0, len(snap.Connections))
 			userDeltas := make(map[userKey][2]int64)
 			inboundDeltas := make(map[string][2]int64)
 			var domainDeltas map[domainKey][2]int64
@@ -224,6 +234,16 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 					// Newly observed connection since previous tick
 					dUp = c.Upload
 					dDown = c.Download
+				}
+
+				var cUpRate, cDownRate int64
+				if elapsed > 0.05 {
+					if dUp > 0 {
+						cUpRate = int64(float64(dUp) / elapsed)
+					}
+					if dDown > 0 {
+						cDownRate = int64(float64(dDown) / elapsed)
+					}
 				}
 
 				if dUp > 0 || dDown > 0 {
@@ -266,16 +286,34 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 					inboundName: c.Metadata.InboundName,
 					inboundUser: c.Metadata.InboundUser,
 				}
+				connItems = append(connItems, protocol.ConnectionItem{
+					ID:            c.ID,
+					Network:       c.Metadata.Network,
+					Type:          c.Metadata.Type,
+					SourceIP:      c.Metadata.SourceIP,
+					SourcePort:    c.Metadata.SourcePort,
+					Host:          c.Metadata.Host,
+					SniffHost:     c.Metadata.SniffHost,
+					DestinationIP: c.Metadata.DestinationIP,
+					DestPort:      c.Metadata.DestinationPort,
+					InboundName:   c.Metadata.InboundName,
+					InboundUser:   c.Metadata.InboundUser,
+					Rule:          c.Rule,
+					RulePayload:   c.RulePayload,
+					Chains:        c.Chains,
+					Upload:        c.Upload,
+					Download:      c.Download,
+					UpRate:        cUpRate,
+					DownRate:      cDownRate,
+					Start:         c.Start,
+				})
 			}
 			prevConns = nextConns
 
 			var upRate, downRate int64
-			if initialized {
-				elapsed := now.Sub(prevTime).Seconds()
-				if elapsed > 0.05 {
-					upRate = int64(float64(nodeUpDelta) / elapsed)
-					downRate = int64(float64(nodeDownDelta) / elapsed)
-				}
+			if initialized && elapsed > 0.05 {
+				upRate = int64(float64(nodeUpDelta) / elapsed)
+				downRate = int64(float64(nodeDownDelta) / elapsed)
 			}
 			prevTime = now
 			initialized = true
@@ -304,6 +342,9 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			t.upRate = upRate
 			t.downRate = downRate
 			t.memUsed = snap.Memory
+			t.lastUploadTotal = snap.UploadTotal
+			t.lastDownloadTotal = snap.DownloadTotal
+			t.latestConns = connItems
 			t.mu.Unlock()
 		}
 
@@ -319,6 +360,52 @@ func (t *TrafficCollector) SnapshotLive() (activeConns int, upRate, downRate int
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.activeConnections, t.upRate, t.downRate, t.memUsed
+}
+
+// SnapshotConnections returns a sorted, bounded snapshot of the latest active connections.
+func (t *TrafficCollector) SnapshotConnections(limit int) protocol.ConnectionsSnapshotPayload {
+	if limit <= 0 {
+		limit = 500
+	}
+	if limit > 2000 {
+		limit = 2000
+	}
+	t.mu.Lock()
+	items := make([]protocol.ConnectionItem, len(t.latestConns))
+	copy(items, t.latestConns)
+	upTotal := t.lastUploadTotal
+	downTotal := t.lastDownloadTotal
+	mem := t.memUsed
+	t.mu.Unlock()
+
+	total := len(items)
+	sort.Slice(items, func(i, j int) bool {
+		ri := items[i].UpRate + items[i].DownRate
+		rj := items[j].UpRate + items[j].DownRate
+		if ri != rj {
+			return ri > rj
+		}
+		ti := items[i].Upload + items[i].Download
+		tj := items[j].Upload + items[j].Download
+		if ti != tj {
+			return ti > tj
+		}
+		return items[i].Start > items[j].Start
+	})
+	truncated := false
+	if len(items) > limit {
+		items = items[:limit]
+		truncated = true
+	}
+	return protocol.ConnectionsSnapshotPayload{
+		Success:       true,
+		TotalCount:    total,
+		Truncated:     truncated,
+		UploadTotal:   upTotal,
+		DownloadTotal: downTotal,
+		Memory:        mem,
+		Connections:   items,
+	}
 }
 
 func (t *TrafficCollector) DrainReport() *protocol.TrafficReportPayload {
