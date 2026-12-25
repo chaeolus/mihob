@@ -1,7 +1,4 @@
-import { Fragment, useMemo, useState } from "react"
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
-import { Link } from "react-router-dom"
 import {
   ArrowDown,
   ArrowUp,
@@ -14,6 +11,9 @@ import {
   Settings,
   X,
 } from "lucide-react"
+import { Fragment, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { Link } from "react-router-dom"
 import { EmptyState, ErrorState, TablePagination } from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -38,7 +38,6 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes, getUserDisplayName } from "@/lib/format"
-import { useDebouncedValue } from "@/lib/useDebouncedValue"
 import type {
   DashboardRangeParams,
   DomainTrafficDetail,
@@ -46,6 +45,7 @@ import type {
   TrafficNodeFilter,
   TrafficNodeStatus,
 } from "@/lib/types"
+import { useDebouncedValue } from "@/lib/useDebouncedValue"
 import { cn } from "@/lib/utils"
 
 type DomainViewMode = "summary" | "details"

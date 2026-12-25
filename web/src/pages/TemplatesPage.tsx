@@ -1,6 +1,4 @@
-import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
 import {
   Eye,
   FileArchive,
@@ -12,6 +10,8 @@ import {
   Smartphone,
   Trash2,
 } from "lucide-react"
+import { useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
   ConfirmDeleteDialog,
@@ -42,8 +42,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
-import { getUserDisplayName } from "@/lib/format"
-import { formatDateShort } from "@/lib/format"
+import { formatDateShort, getUserDisplayName } from "@/lib/format"
 import type { RuleSet, Template, TemplateKind } from "@/lib/types"
 import { RuleSetFormDialog } from "./templates/RuleSetFormDialog"
 import { RuleSetsTab } from "./templates/RuleSetsTab"

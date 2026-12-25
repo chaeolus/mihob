@@ -1,7 +1,7 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
 import { GripVertical, Pencil, Plus, Radio, Send, Trash2, Waypoints } from "lucide-react"
+import { lazy, Suspense, useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
   ConfirmActionDialog,
@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes } from "@/lib/format"
-import { PROTOCOL_LABELS, type Inbound, type Node } from "@/lib/types"
+import { type Inbound, type Node, PROTOCOL_LABELS } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
 import { InboundFormView } from "./InboundFormDialog"

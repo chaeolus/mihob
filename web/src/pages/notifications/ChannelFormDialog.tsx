@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
 import { Loader2, Send } from "lucide-react"
+import { useEffect, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -27,16 +27,16 @@ import { api, queryKeys } from "@/lib/api"
 import type { NotificationChannel, NotificationProvider } from "@/lib/types"
 import {
   ALERT_EVENT_TYPES,
+  type BarkWizard,
   buildBarkUrl,
   buildDiscordUrl,
   buildGenericUrl,
   buildSmtpUrl,
   buildTelegramUrl,
   CHANNEL_PROVIDERS,
-  parseDiscordWebhookUrl,
-  type BarkWizard,
   type DiscordWizard,
   type GenericWizard,
+  parseDiscordWebhookUrl,
   type SmtpWizard,
   type TelegramWizard,
 } from "./constants"

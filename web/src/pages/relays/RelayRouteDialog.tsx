@@ -1,8 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useForm } from "react-hook-form"
-import { useTranslation } from "react-i18next"
 import { zodResolver } from "@hookform/resolvers/zod"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AlertTriangle,
   ArrowRight,
@@ -18,6 +15,9 @@ import {
   Server,
   Waypoints,
 } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useForm } from "react-hook-form"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { z } from "zod"
 import { TagInput } from "@/components/common/TagInput"
@@ -54,9 +54,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, queryKeys } from "@/lib/api"
 import {
-  PROTOCOL_LABELS,
   type ChainStrategy,
   type Inbound,
+  PROTOCOL_LABELS,
   type RelayNetwork,
   type RelayRoute,
   type RelayRouteInput,

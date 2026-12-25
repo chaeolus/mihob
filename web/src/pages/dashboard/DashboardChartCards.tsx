@@ -1,5 +1,3 @@
-import { memo, useMemo, useState, type ReactNode } from "react"
-import { useTranslation } from "react-i18next"
 import {
   BarChart3,
   CalendarClock,
@@ -8,6 +6,8 @@ import {
   Server,
   Users,
 } from "lucide-react"
+import { memo, type ReactNode, useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import {
   Bar,
@@ -29,9 +29,9 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { daysUntil, formatBytes, formatBytesCompact } from "@/lib/format"
 import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import {
-  PROTOCOL_LABELS,
   type Node,
   type NodeTrafficStat,
+  PROTOCOL_LABELS,
   type Protocol,
   type ProtocolTrafficStat,
   type UserTrafficStat,

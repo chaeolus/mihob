@@ -1,6 +1,6 @@
+import { Shuffle } from "lucide-react"
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { Shuffle } from "lucide-react"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import { Button } from "@/components/ui/button"
 import {

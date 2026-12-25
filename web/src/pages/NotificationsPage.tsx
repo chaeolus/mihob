@@ -1,6 +1,6 @@
+import { BellRing, CalendarClock, History, SlidersHorizontal } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
-import { BellRing, CalendarClock, History, SlidersHorizontal } from "lucide-react"
 import { PageHeader } from "@/components/common/CommonUI"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { ChannelsTab } from "./notifications/ChannelsTab"

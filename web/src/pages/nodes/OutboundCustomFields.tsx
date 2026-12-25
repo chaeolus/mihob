@@ -1,6 +1,6 @@
+import { ChevronDown, FileCode2, Link2 } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { ChevronDown, FileCode2, Link2 } from "lucide-react"
 import { toast } from "sonner"
 import { YamlEditor } from "@/components/common/YamlEditor"
 import { Button } from "@/components/ui/button"

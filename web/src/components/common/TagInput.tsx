@@ -1,5 +1,5 @@
-import { useState, type KeyboardEvent } from "react"
 import { Plus, X } from "lucide-react"
+import { type KeyboardEvent, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"

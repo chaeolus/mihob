@@ -1,7 +1,7 @@
+import { Filter, FlaskConical, Loader2, Plus, Trash2 } from "lucide-react"
 import { useState } from "react"
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { Filter, FlaskConical, Loader2, Plus, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"

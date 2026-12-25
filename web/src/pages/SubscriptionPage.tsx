@@ -1,7 +1,5 @@
-import type { TFunction } from "i18next"
 import { useQuery } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
-import { Link, useLocation } from "react-router-dom"
+import type { TFunction } from "i18next"
 import {
   Activity,
   AlertTriangle,
@@ -11,6 +9,8 @@ import {
   Link2Off,
   Server,
 } from "lucide-react"
+import { useTranslation } from "react-i18next"
+import { Link, useLocation } from "react-router-dom"
 import { BrandMark } from "@/components/common/BrandMark"
 import { CopyButton, EmptyState, TrafficProgress } from "@/components/common/CommonUI"
 import { LanguageSwitcher, ThemeSwitcher } from "@/components/layout/AppShell"

@@ -1,4 +1,4 @@
-import { useMemo, useRef, type KeyboardEvent, type ReactNode } from "react"
+import { type KeyboardEvent, type ReactNode, useMemo, useRef } from "react"
 import { cn } from "@/lib/utils"
 
 function highlightScalar(raw: string, keyPrefix: string): ReactNode {

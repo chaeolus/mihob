@@ -1,6 +1,6 @@
+import { AlertCircle, ChevronDown, ChevronUp, Info, ShieldCheck } from "lucide-react"
 import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { AlertCircle, ChevronDown, ChevronUp, Info, ShieldCheck } from "lucide-react"
 import { TagInput } from "@/components/common/TagInput"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -8,17 +8,17 @@ import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { evaluateAccessPolicy, matchNode, validateRegex } from "@/lib/accessPolicy"
 import {
-  PROTOCOL_LABELS,
   type AccessMode,
   type AccessPolicy,
   type Inbound,
   type MatchMode,
   type Node,
+  PROTOCOL_LABELS,
   type Protocol,
 } from "@/lib/types"
-import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 
 const ALL_PROTOCOLS = Object.keys(PROTOCOL_LABELS) as Protocol[]

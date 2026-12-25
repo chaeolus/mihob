@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react"
 import { useMutation, useQuery } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
 import { Activity, ChevronDown, Loader2, Plus } from "lucide-react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import {
@@ -23,10 +23,10 @@ import type {
   OutboundType,
   ProxyDelayResult,
 } from "@/lib/types"
-import { createDefaultOutbound, nextUniqueName } from "./outboundDefaults"
 import { type DialerCandidate, OutboundItemCard } from "./OutboundItemCard"
 import { OutboundRoutingSection } from "./OutboundRoutingSection"
 import type { OutboundItemMeta } from "./OutboundTunnelFields"
+import { createDefaultOutbound, nextUniqueName } from "./outboundDefaults"
 import { ServerConfigPreviewCard } from "./ServerConfigPreviewCard"
 
 const EMPTY_ROUTING: NodeOutboundRouting = {

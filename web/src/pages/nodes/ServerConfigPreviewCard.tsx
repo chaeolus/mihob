@@ -1,5 +1,5 @@
-import { useTranslation } from "react-i18next"
 import { Eye, Loader2 } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { CopyButton } from "@/components/common/CommonUI"
 import { YamlCodeBlock } from "@/components/common/YamlEditor"
 import { Button } from "@/components/ui/button"

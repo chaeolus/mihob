@@ -1,6 +1,6 @@
+import { Activity, ChevronDown, ChevronUp, Loader2, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Activity, ChevronDown, ChevronUp, Loader2, Trash2 } from "lucide-react"
 import { FormSwitchCard, PasswordInput } from "@/components/common/FormControls"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -26,8 +26,8 @@ import type {
   RelayProvider,
 } from "@/lib/types"
 import { OutboundCustomFields } from "./OutboundCustomFields"
-import { OUTBOUND_TYPES, summarizeOutbound } from "./outboundDefaults"
 import { type OutboundItemMeta, OutboundTunnelFields } from "./OutboundTunnelFields"
+import { OUTBOUND_TYPES, summarizeOutbound } from "./outboundDefaults"
 
 const DIALER_NONE = "__none__"
 const DIALER_CUSTOM = "__custom__"

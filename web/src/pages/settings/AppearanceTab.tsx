@@ -1,6 +1,6 @@
+import { Check, Copy, ExternalLink, Palette, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Check, Copy, ExternalLink, Palette, Pencil, Plus, RotateCcw, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import {
   AlertDialog,

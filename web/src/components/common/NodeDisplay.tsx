@@ -1,5 +1,5 @@
-import { useTranslation } from "react-i18next"
 import { ArrowUpCircle, RefreshCw } from "lucide-react"
+import { useTranslation } from "react-i18next"
 import { TrafficProgress } from "@/components/common/CommonUI"
 import { Badge } from "@/components/ui/badge"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"

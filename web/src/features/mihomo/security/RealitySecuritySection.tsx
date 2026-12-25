@@ -1,6 +1,6 @@
+import { Cloud, KeyRound } from "lucide-react"
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
-import { Cloud, KeyRound } from "lucide-react"
 import { CopyButton } from "@/components/common/CommonUI"
 import { FormSwitchCard } from "@/components/common/FormControls"
 import { Button } from "@/components/ui/button"

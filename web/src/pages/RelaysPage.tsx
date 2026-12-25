@@ -1,7 +1,4 @@
-import { useMemo, useState } from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useTranslation } from "react-i18next"
-import { useSearchParams } from "react-router-dom"
 import {
   ArrowRight,
   Eye,
@@ -20,6 +17,9 @@ import {
   Waypoints,
   X,
 } from "lucide-react"
+import { useMemo, useState } from "react"
+import { useTranslation } from "react-i18next"
+import { useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
 import {
   ConfirmActionDialog,
@@ -57,8 +57,8 @@ import { api, queryKeys } from "@/lib/api"
 import { daysUntil, formatBytes, formatDateTime } from "@/lib/format"
 import { useNodeTrafficDisplayMode } from "@/lib/trafficDisplay"
 import {
-  PROTOCOL_LABELS,
   type Node,
+  PROTOCOL_LABELS,
   type RelayPool,
   type RelayProvider,
   type RelayRoute,
