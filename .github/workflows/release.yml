@@ -147,13 +147,13 @@ jobs:
 
       - name: Run golangci-lint (Hub)
         if: needs.plan.outputs.build_hub == 'true'
-        uses: golangci/golangci-lint-action@v10
+        uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
 
       - name: Run golangci-lint (Agent only)
         if: needs.plan.outputs.build_hub != 'true' && needs.plan.outputs.build_agent == 'true'
-        uses: golangci/golangci-lint-action@v10
+        uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
           args: ./internal/agent/... ./internal/crypto/... ./internal/protocol/... ./internal/warp/... ./cmd/mihob-agent/...
