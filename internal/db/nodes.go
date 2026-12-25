@@ -251,17 +251,17 @@ func (s *Store) DeleteNode(id int64) error {
 	// Collect inbound IDs belonging to this node before cascade delete so stale user access_policy refs can be pruned.
 	removedInbounds := map[int64]bool{}
 	if inRows, qErr := tx.Query(`SELECT id FROM inbounds WHERE node_id = ?`, id); qErr == nil {
+		defer inRows.Close()
 		for inRows.Next() {
 			var inID int64
 			if inRows.Scan(&inID) == nil && inID > 0 {
 				removedInbounds[inID] = true
 			}
 		}
-		inErr := inRows.Err()
-		_ = inRows.Close()
-		if inErr != nil {
+		if inErr := inRows.Err(); inErr != nil {
 			return inErr
 		}
+		_ = inRows.Close()
 	}
 
 	if _, err := tx.Exec(
@@ -280,6 +280,7 @@ func (s *Store) DeleteNode(id int64) error {
 	}
 	var updates []policyUpdate
 	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
+		defer uRows.Close()
 		for uRows.Next() {
 			var uid int64
 			var raw string
@@ -296,11 +297,10 @@ func (s *Store) DeleteNode(id int64) error {
 				}
 			}
 		}
-		uErr := uRows.Err()
-		_ = uRows.Close()
-		if uErr != nil {
+		if uErr := uRows.Err(); uErr != nil {
 			return uErr
 		}
+		_ = uRows.Close()
 	}
 	now := time.Now().UTC()
 	for _, up := range updates {
@@ -520,6 +520,7 @@ func (s *Store) DeleteInbound(id int64) error {
 	}
 	var updates []policyUpdate
 	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
+		defer uRows.Close()
 		for uRows.Next() {
 			var uid int64
 			var raw string
@@ -536,11 +537,11 @@ func (s *Store) DeleteInbound(id int64) error {
 				}
 			}
 		}
-		uErr := uRows.Err()
-		_ = uRows.Close()
-		if uErr != nil {
+		if uErr := uRows.Err(); uErr != nil {
+			_ = uRows.Close()
 			return uErr
 		}
+		_ = uRows.Close()
 	}
 	now := time.Now().UTC()
 	for _, up := range updates {

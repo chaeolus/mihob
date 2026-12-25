@@ -174,6 +174,7 @@ func (s *Store) QueryDomainTraffic(
 		if nErr != nil {
 			return nil, nErr
 		}
+		defer nRows.Close()
 		for nRows.Next() {
 			var nid int64
 			var en int
@@ -184,9 +185,7 @@ func (s *Store) QueryDomainTraffic(
 				}
 			}
 		}
-		nRowsErr := nRows.Err()
-		_ = nRows.Close()
-		if nRowsErr != nil {
+		if nRowsErr := nRows.Err(); nRowsErr != nil {
 			return nil, nRowsErr
 		}
 
@@ -246,12 +245,12 @@ func (s *Store) QueryDomainTraffic(
 	if err != nil {
 		return nil, err
 	}
+	defer domRows.Close()
 	domains := make([]model.DomainTrafficStat, 0, min(limit, 64))
 	topNames := make([]any, 0, min(limit, 64))
 	for domRows.Next() {
 		var st model.DomainTrafficStat
 		if err := domRows.Scan(&st.Domain, &st.Upload, &st.Download, &st.NodeCount, &st.UserCount); err != nil {
-			_ = domRows.Close()
 			return nil, err
 		}
 		st.Total = st.Upload + st.Download
@@ -259,10 +258,8 @@ func (s *Store) QueryDomainTraffic(
 		topNames = append(topNames, st.Domain)
 	}
 	if err := domRows.Err(); err != nil {
-		_ = domRows.Close()
 		return nil, err
 	}
-	_ = domRows.Close()
 
 	if len(domains) == 0 {
 		return out, nil

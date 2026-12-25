@@ -66,7 +66,7 @@ func (s *Server) resolveCFAPIToken(rawToken string, useSaved bool) (string, erro
 		return tok, nil
 	}
 	if !useSaved {
-		return "", errors.New("Cloudflare API Token is required")
+		return "", errors.New("cloudflare API Token is required")
 	}
 	st, err := s.store.GetSystemSettings()
 	if err != nil {
@@ -140,7 +140,7 @@ func cfAPIRequest(ctx context.Context, token, method, path string, body any, out
 	var env cfAPIEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return fmt.Errorf("Cloudflare API returned HTTP %d", resp.StatusCode)
+			return fmt.Errorf("cloudflare API returned HTTP %d", resp.StatusCode)
 		}
 		return fmt.Errorf("decode Cloudflare API response: %w", err)
 	}
@@ -155,10 +155,10 @@ func cfAPIRequest(ctx context.Context, token, method, path string, body any, out
 				}
 			}
 			if len(msgs) > 0 {
-				return fmt.Errorf("Cloudflare API error: %s", strings.Join(msgs, "; "))
+				return fmt.Errorf("cloudflare API error: %s", strings.Join(msgs, "; "))
 			}
 		}
-		return fmt.Errorf("Cloudflare API returned HTTP %d", resp.StatusCode)
+		return fmt.Errorf("cloudflare API returned HTTP %d", resp.StatusCode)
 	}
 
 	if out != nil && len(env.Result) > 0 {

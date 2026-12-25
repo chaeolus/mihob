@@ -155,7 +155,7 @@ func (s *Store) GetNotificationRules() (model.NotificationRules, error) {
 	}
 	rules := model.DefaultNotificationRules()
 	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-		return model.DefaultNotificationRules(), nil
+		return model.DefaultNotificationRules(), nil //nolint:nilerr // fall back to defaults on corrupt stored JSON
 	}
 	return normalizeNotificationRules(rules), nil
 }

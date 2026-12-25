@@ -106,7 +106,7 @@ func (s *Service) ValidateAndNormalizeProvider(p *model.RelayProvider) error {
 	}
 
 	if strings.TrimSpace(p.RawYAML) == "" {
-		return fmt.Errorf("Mihomo YAML content is required")
+		return fmt.Errorf("mihomo YAML content is required")
 	}
 	proxies, _, err := ParseMihomoProxies(p.RawYAML)
 	if err != nil {

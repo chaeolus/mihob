@@ -1,5 +1,6 @@
 # Stage 1: Official multi-arch mihomo binary
-FROM metacubex/mihomo:latest AS mihomo-src
+ARG MIHOMO_VERSION=latest
+FROM metacubex/mihomo:${MIHOMO_VERSION} AS mihomo-src
 
 # Stage 2: Official multi-arch cloudflared binary (used only by the `cf` variant)
 FROM cloudflare/cloudflared:latest AS cloudflared-src
@@ -21,6 +22,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpat
 
 # Stage 4: Shared Agent + Mihomo runtime base
 FROM alpine:3.21 AS base
+ARG MIHOMO_VERSION=latest
+LABEL org.mihob.mihomo-version="${MIHOMO_VERSION}"
 RUN apk add --no-cache ca-certificates tzdata
 COPY --from=mihomo-src /mihomo /usr/local/bin/mihomo
 COPY --from=go-builder /out/mihob-agent /usr/local/bin/mihob-agent

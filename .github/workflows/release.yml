@@ -145,6 +145,19 @@ jobs:
         if: needs.plan.outputs.build_hub != 'true' && needs.plan.outputs.build_agent == 'true'
         run: go vet ./internal/agent/... ./internal/crypto/... ./internal/protocol/... ./internal/warp/... ./cmd/mihob-agent/...
 
+      - name: Run golangci-lint (Hub)
+        if: needs.plan.outputs.build_hub == 'true'
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+
+      - name: Run golangci-lint (Agent only)
+        if: needs.plan.outputs.build_hub != 'true' && needs.plan.outputs.build_agent == 'true'
+        uses: golangci/golangci-lint-action@v10
+        with:
+          version: v2.16.0
+          args: ./internal/agent/... ./internal/crypto/... ./internal/protocol/... ./internal/warp/... ./cmd/mihob-agent/...
+
       - name: Run Go tests (Hub)
         if: needs.plan.outputs.build_hub == 'true'
         run: go test -race -v ./...
@@ -400,11 +413,32 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Resolve latest stable Mihomo version
+        id: mihomo
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER="$(curl -fsSL \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" \
+            | jq -r '.tag_name // empty' || true)"
+          if [[ "${VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && docker buildx imagetools inspect "metacubex/mihomo:${VER}" >/dev/null 2>&1; then
+            echo "version=${VER}" >> "${GITHUB_OUTPUT}"
+            echo "Resolved Mihomo version: ${VER}"
+          else
+            echo "version=latest" >> "${GITHUB_OUTPUT}"
+            echo "Falling back to metacubex/mihomo:latest"
+          fi
+
       - name: Extract Docker metadata
         id: meta
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/mihob-agent
+          labels: |
+            org.mihob.mihomo-version=${{ steps.mihomo.outputs.version }}
           tags: |
             type=semver,pattern={{version}},value=${{ needs.plan.outputs.version }}
             type=semver,pattern={{major}}.{{minor}},value=${{ needs.plan.outputs.version }}
@@ -423,6 +457,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             VERSION=${{ needs.plan.outputs.version }}
+            MIHOMO_VERSION=${{ steps.mihomo.outputs.version }}
           cache-from: type=gha,scope=release-agent
           cache-to: type=gha,mode=max,scope=release-agent
 
@@ -431,6 +466,8 @@ jobs:
         uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository_owner }}/mihob-agent
+          labels: |
+            org.mihob.mihomo-version=${{ steps.mihomo.outputs.version }}
           tags: |
             type=semver,pattern={{version}}-cf,value=${{ needs.plan.outputs.version }}
             type=semver,pattern={{major}}.{{minor}}-cf,value=${{ needs.plan.outputs.version }}
@@ -449,5 +486,6 @@ jobs:
           labels: ${{ steps.meta-cf.outputs.labels }}
           build-args: |
             VERSION=${{ needs.plan.outputs.version }}
+            MIHOMO_VERSION=${{ steps.mihomo.outputs.version }}
           cache-from: type=gha,scope=release-agent
           cache-to: type=gha,mode=max,scope=release-agent

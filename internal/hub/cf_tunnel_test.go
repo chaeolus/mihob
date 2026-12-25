@@ -106,7 +106,7 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 	ts := httptest.NewServer(srv.Router())
 	defer ts.Close()
 
-	doJSON := func(method, path, token string, body any) (*http.Response, []byte) {
+	doJSON := func(method, path, token string, body any) (int, []byte) {
 		t.Helper()
 		var buf bytes.Buffer
 		if body != nil {
@@ -124,16 +124,16 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 		defer resp.Body.Close()
 		var out bytes.Buffer
 		_, _ = out.ReadFrom(resp.Body)
-		return resp, out.Bytes()
+		return resp.StatusCode, out.Bytes()
 	}
 
 	// 1. Login as initial admin
-	resp, raw := doJSON(http.MethodPost, "/api/auth/login", "", map[string]string{
+	status, raw := doJSON(http.MethodPost, "/api/auth/login", "", map[string]string{
 		"username": "admin",
 		"password": "secret123",
 	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("login failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK {
+		t.Fatalf("login failed: %d %s", status, string(raw))
 	}
 	var loginRes struct {
 		Token string `json:"token"`
@@ -142,12 +142,12 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 	tok := loginRes.Token
 
 	// 2. Change admin username -> rotates JWT and allows login with new username
-	resp, raw = doJSON(http.MethodPost, "/api/auth/username", tok, map[string]string{
+	status, raw = doJSON(http.MethodPost, "/api/auth/username", tok, map[string]string{
 		"current_password": "secret123",
 		"new_username":     "ops_admin",
 	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("change username failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK {
+		t.Fatalf("change username failed: %d %s", status, string(raw))
 	}
 	var userChangeRes struct {
 		Token string      `json:"token"`
@@ -158,8 +158,8 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 		t.Fatalf("unexpected change username response: %+v", userChangeRes)
 	}
 	// Old token must be invalidated
-	if oldResp, _ := doJSON(http.MethodGet, "/api/auth/me", tok, nil); oldResp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected old token to be invalidated, got %d", oldResp.StatusCode)
+	if oldStatus, _ := doJSON(http.MethodGet, "/api/auth/me", tok, nil); oldStatus != http.StatusUnauthorized {
+		t.Fatalf("expected old token to be invalidated, got %d", oldStatus)
 	}
 	tok = userChangeRes.Token
 
@@ -170,37 +170,37 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 	}
 
 	// 3. Watchtower image setting persists & returns in node install endpoint
-	resp, raw = doJSON(http.MethodPut, "/api/settings", tok, map[string]any{
+	status, raw = doJSON(http.MethodPut, "/api/settings", tok, map[string]any{
 		"watchtower_image": "mirror.example.com/nickfedor/watchtower:1.12",
 	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("update watchtower_image failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK {
+		t.Fatalf("update watchtower_image failed: %d %s", status, string(raw))
 	}
-	resp, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
+	status, raw = doJSON(http.MethodPost, "/api/nodes", tok, map[string]any{
 		"name":    "Tokyo",
 		"host":    "1.2.3.4",
 		"enabled": true,
 	})
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("create node failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusCreated {
+		t.Fatalf("create node failed: %d %s", status, string(raw))
 	}
 	var node model.Node
 	_ = json.Unmarshal(raw, &node)
 
-	resp, raw = doJSON(http.MethodGet, "/api/nodes/1/install", tok, nil)
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "mirror.example.com/nickfedor/watchtower:1.12") {
-		t.Fatalf("expected custom watchtower_image in install response, got %d %s", resp.StatusCode, string(raw))
+	status, raw = doJSON(http.MethodGet, "/api/nodes/1/install", tok, nil)
+	if status != http.StatusOK || !strings.Contains(string(raw), "mirror.example.com/nickfedor/watchtower:1.12") {
+		t.Fatalf("expected custom watchtower_image in install response, got %d %s", status, string(raw))
 	}
 
 	// 4. Provision Cloudflare Tunnel with save_token=true -> token stored encrypted (not plaintext)
-	resp, raw = doJSON(http.MethodPost, "/api/cloudflare/inspect", tok, map[string]any{
+	status, raw = doJSON(http.MethodPost, "/api/cloudflare/inspect", tok, map[string]any{
 		"api_token": "cf-secret-token-123456",
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "example.com") || !strings.Contains(string(raw), "existing-tun-1") {
-		t.Fatalf("cloudflare inspect failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK || !strings.Contains(string(raw), "example.com") || !strings.Contains(string(raw), "existing-tun-1") {
+		t.Fatalf("cloudflare inspect failed: %d %s", status, string(raw))
 	}
 
-	resp, raw = doJSON(http.MethodPost, "/api/cloudflare/tunnels/provision", tok, map[string]any{
+	status, raw = doJSON(http.MethodPost, "/api/cloudflare/tunnels/provision", tok, map[string]any{
 		"api_token":   "cf-secret-token-123456",
 		"save_token":  true,
 		"account_id":  "acc-1",
@@ -214,8 +214,8 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 			},
 		},
 	})
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("provision tunnel failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK {
+		t.Fatalf("provision tunnel failed: %d %s", status, string(raw))
 	}
 	var provRes struct {
 		TunnelID      string             `json:"tunnel_id"`
@@ -248,9 +248,9 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 	}
 
 	// Verify /api/settings masks the token and does not leak ciphertext or plaintext
-	resp, raw = doJSON(http.MethodGet, "/api/settings", tok, nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("get settings failed: %d", resp.StatusCode)
+	status, raw = doJSON(http.MethodGet, "/api/settings", tok, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get settings failed: %d", status)
 	}
 	var st model.SystemSettings
 	_ = json.Unmarshal(raw, &st)
@@ -259,10 +259,10 @@ func TestEncryptedCFTokenWatchtowerAdminUsernameAndTunnelProvision(t *testing.T)
 	}
 
 	// Verify inspect works with use_saved=true
-	resp, raw = doJSON(http.MethodPost, "/api/cloudflare/inspect", tok, map[string]any{
+	status, raw = doJSON(http.MethodPost, "/api/cloudflare/inspect", tok, map[string]any{
 		"use_saved": true,
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(raw), "example.com") {
-		t.Fatalf("inspect with saved token failed: %d %s", resp.StatusCode, string(raw))
+	if status != http.StatusOK || !strings.Contains(string(raw), "example.com") {
+		t.Fatalf("inspect with saved token failed: %d %s", status, string(raw))
 	}
 }

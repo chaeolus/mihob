@@ -1,4 +1,4 @@
-.PHONY: web build test clean docker-hub docker-agent
+.PHONY: web build test lint clean docker-hub docker-agent
 
 web:
 	cd web && pnpm install && pnpm build
@@ -8,6 +8,10 @@ build: web
 
 test:
 	go test -v ./...
+
+lint:
+	golangci-lint run
+	pnpm --dir web check
 
 docker-hub:
 	docker build -f deploy/Dockerfile.hub -t mihob-hub:latest .

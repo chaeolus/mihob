@@ -418,7 +418,7 @@ func TestHubEndToEndAPIAndSubscription(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("delete custom server template failed: %d", resp.StatusCode)
 	}
-	resp, raw = doJSON(http.MethodGet, fmt.Sprintf("/api/nodes/%d", node.ID), tok, nil)
+	_, raw = doJSON(http.MethodGet, fmt.Sprintf("/api/nodes/%d", node.ID), tok, nil)
 	var afterDeleteNode model.Node
 	_ = json.Unmarshal(raw, &afterDeleteNode)
 	if afterDeleteNode.ServerTemplateID != nil {

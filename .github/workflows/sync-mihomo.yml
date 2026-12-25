@@ -1,0 +1,236 @@
+name: Sync Mihomo Agent Image
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+    inputs:
+      mihomo_version:
+        description: "Target Mihomo release tag (empty = latest stable)"
+        required: false
+        default: ""
+        type: string
+      force:
+        description: "Force rebuild even if image label already matches"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-mihomo
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Upstream Mihomo Release
+    runs-on: ubuntu-latest
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      mihomo_version: ${{ steps.check.outputs.mihomo_version }}
+      agent_ref: ${{ steps.check.outputs.agent_ref }}
+      agent_version: ${{ steps.check.outputs.agent_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compare upstream Mihomo version with published agent image
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_MIHOMO_VERSION: ${{ inputs.mihomo_version }}
+          INPUT_FORCE: ${{ inputs.force }}
+          IMAGE: ghcr.io/${{ github.repository_owner }}/mihob-agent:latest
+        run: |
+          set -euo pipefail
+
+          TARGET_VER="${INPUT_MIHOMO_VERSION}"
+          if [ -z "${TARGET_VER}" ]; then
+            TARGET_VER="$(curl -fsSL \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" \
+              | jq -r '.tag_name // empty')"
+          fi
+
+          if ! [[ "${TARGET_VER}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid or empty target Mihomo version: '${TARGET_VER}'" >&2
+            exit 1
+          fi
+
+          echo "Target Mihomo version: ${TARGET_VER}"
+          if ! docker buildx imagetools inspect "metacubex/mihomo:${TARGET_VER}" >/dev/null 2>&1; then
+            echo "Upstream Docker image metacubex/mihomo:${TARGET_VER} is not available yet; skipping."
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          CURRENT_VER=""
+          INSPECT_JSON="$(docker buildx imagetools inspect "${IMAGE}" --format '{{json .}}' 2>/dev/null || true)"
+          if [ -n "${INSPECT_JSON}" ]; then
+            CURRENT_VER="$(printf '%s' "${INSPECT_JSON}" | python3 - <<'PY'
+          import json, sys
+
+          data = json.load(sys.stdin)
+          val = ""
+          cfg = (data.get("config") or {}).get("config") or {}
+          labels = cfg.get("Labels") or {}
+          val = labels.get("org.mihob.mihomo-version", "")
+          if not val:
+              img_map = data.get("image")
+              if isinstance(img_map, dict):
+                  for _, info in img_map.items():
+                      if isinstance(info, dict):
+                          lbls = ((info.get("config") or {}).get("Labels")) or {}
+                          if lbls.get("org.mihob.mihomo-version"):
+                              val = lbls["org.mihob.mihomo-version"]
+                              break
+          if not val:
+              raw = data.get("manifest") or {}
+              val = (raw.get("annotations") or {}).get("org.mihob.mihomo-version", "")
+          print(val.strip())
+          PY
+          )"
+          fi
+
+          echo "Current agent image Mihomo label: '${CURRENT_VER:-<none>}'"
+
+          LATEST_TAG="$(git tag -l 'v*' 'agent-v*' | python3 - <<'PY'
+          import re, sys
+
+          pattern = re.compile(r'^(?:agent-)?v(\d+)\.(\d+)\.(\d+)$')
+          candidates = []
+          for line in sys.stdin:
+              tag = line.strip()
+              m = pattern.match(tag)
+              if not m:
+                  continue
+              major, minor, patch = map(int, m.groups())
+              # Prefer exact unified v* tag when versions tie
+              pref = 1 if tag.startswith("v") else 0
+              candidates.append(((major, minor, patch, pref), tag))
+          if not candidates:
+              sys.exit(0)
+          candidates.sort()
+          print(candidates[-1][1])
+          PY
+          )"
+
+          if [ -z "${LATEST_TAG}" ]; then
+            echo "No stable v* or agent-v* tag found; skipping."
+            echo "should_build=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          AGENT_VER="${LATEST_TAG#agent-}"
+          SHOULD_BUILD="false"
+          if [ "${INPUT_FORCE}" = "true" ] || [ "${CURRENT_VER}" != "${TARGET_VER}" ]; then
+            SHOULD_BUILD="true"
+          fi
+
+          echo "Latest stable agent tag: ${LATEST_TAG} (version=${AGENT_VER}), should_build=${SHOULD_BUILD}"
+          echo "should_build=${SHOULD_BUILD}" >> "${GITHUB_OUTPUT}"
+          echo "mihomo_version=${TARGET_VER}" >> "${GITHUB_OUTPUT}"
+          echo "agent_ref=${LATEST_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "agent_version=${AGENT_VER}" >> "${GITHUB_OUTPUT}"
+
+  rebuild-agent:
+    name: Rebuild & Push Agent Images
+    runs-on: ubuntu-latest
+    needs: check
+    if: needs.check.outputs.should_build == 'true'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout latest stable agent tag
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.check.outputs.agent_ref }}
+          fetch-depth: 0
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata (standard)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/mihob-agent
+          labels: |
+            org.mihob.mihomo-version=${{ needs.check.outputs.mihomo_version }}
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.check.outputs.agent_version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ needs.check.outputs.agent_version }}
+            type=semver,pattern={{major}},value=${{ needs.check.outputs.agent_version }}
+            type=raw,value=latest
+
+      - name: Build and push multi-arch Docker image (standard)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile.agent
+          target: standard
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.check.outputs.agent_version }}
+            MIHOMO_VERSION=${{ needs.check.outputs.mihomo_version }}
+          cache-from: type=gha,scope=release-agent
+          cache-to: type=gha,mode=max,scope=release-agent
+
+      - name: Extract Docker metadata (cf variant)
+        id: meta-cf
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/mihob-agent
+          labels: |
+            org.mihob.mihomo-version=${{ needs.check.outputs.mihomo_version }}
+          tags: |
+            type=semver,pattern={{version}}-cf,value=${{ needs.check.outputs.agent_version }}
+            type=semver,pattern={{major}}.{{minor}}-cf,value=${{ needs.check.outputs.agent_version }}
+            type=semver,pattern={{major}}-cf,value=${{ needs.check.outputs.agent_version }}
+            type=raw,value=latest-cf
+
+      - name: Build and push multi-arch Docker image (cf variant)
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile.agent
+          target: cf
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta-cf.outputs.tags }}
+          labels: ${{ steps.meta-cf.outputs.labels }}
+          build-args: |
+            VERSION=${{ needs.check.outputs.agent_version }}
+            MIHOMO_VERSION=${{ needs.check.outputs.mihomo_version }}
+          cache-from: type=gha,scope=release-agent
+          cache-to: type=gha,mode=max,scope=release-agent

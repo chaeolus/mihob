@@ -32,7 +32,7 @@ const (
 func ParseMihomoProxies(raw string) ([]map[string]any, []model.RelayProxySummary, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
-		return nil, nil, fmt.Errorf("Mihomo YAML content is empty")
+		return nil, nil, fmt.Errorf("mihomo YAML content is empty")
 	}
 
 	var doc any

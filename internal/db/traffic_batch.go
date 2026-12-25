@@ -81,12 +81,12 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 		if err != nil {
 			return err
 		}
+		defer stmt.Close()
 		for _, p := range b.Protocols {
 			if p.Protocol == "" || (p.Upload <= 0 && p.Download <= 0) {
 				continue
 			}
 			if _, err := stmt.Exec(hourBucket, p.Protocol, p.Upload, p.Download); err != nil {
-				_ = stmt.Close()
 				return err
 			}
 		}
@@ -100,43 +100,34 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 		if err != nil {
 			return err
 		}
+		defer uStmt.Close()
 		uhStmt, err := tx.Prepare(
 			`INSERT INTO traffic_user_hourly(bucket, user_id, upload, download) VALUES(?, ?, ?, ?)
 			 ON CONFLICT(bucket, user_id) DO UPDATE SET upload = upload + excluded.upload, download = download + excluded.download`,
 		)
 		if err != nil {
-			_ = uStmt.Close()
 			return err
 		}
+		defer uhStmt.Close()
 		unhStmt, err := tx.Prepare(
 			`INSERT INTO traffic_user_node_hourly(bucket, user_id, node_id, upload, download) VALUES(?, ?, ?, ?, ?)
 			 ON CONFLICT(bucket, user_id, node_id) DO UPDATE SET upload = upload + excluded.upload, download = download + excluded.download`,
 		)
 		if err != nil {
-			_ = uStmt.Close()
-			_ = uhStmt.Close()
 			return err
 		}
+		defer unhStmt.Close()
 		for _, u := range b.Users {
 			if u.UserID <= 0 || (u.Upload <= 0 && u.Download <= 0) {
 				continue
 			}
 			if _, err := uStmt.Exec(u.Upload, u.Download, u.Upload+u.Download, now, u.UserID); err != nil {
-				_ = uStmt.Close()
-				_ = uhStmt.Close()
-				_ = unhStmt.Close()
 				return err
 			}
 			if _, err := uhStmt.Exec(hourBucket, u.UserID, u.Upload, u.Download); err != nil {
-				_ = uStmt.Close()
-				_ = uhStmt.Close()
-				_ = unhStmt.Close()
 				return err
 			}
 			if _, err := unhStmt.Exec(hourBucket, u.UserID, b.NodeID, u.Upload, u.Download); err != nil {
-				_ = uStmt.Close()
-				_ = uhStmt.Close()
-				_ = unhStmt.Close()
 				return err
 			}
 		}
@@ -155,6 +146,7 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 		if err != nil {
 			return err
 		}
+		defer dStmt.Close()
 		for _, e := range b.Domains {
 			domain := strings.ToLower(strings.TrimSpace(e.Domain))
 			if domain == "" || (e.Upload <= 0 && e.Download <= 0) {
@@ -162,7 +154,6 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 			}
 			uid := max(e.UserID, int64(0))
 			if _, err := dStmt.Exec(dayBucket, b.NodeID, uid, domain, max(e.Upload, int64(0)), max(e.Download, int64(0))); err != nil {
-				_ = dStmt.Close()
 				return err
 			}
 		}
