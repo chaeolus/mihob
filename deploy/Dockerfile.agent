@@ -1,9 +1,11 @@
-# Stage 1: Official multi-arch mihomo binary
+# Global build args for FROM instructions (must be declared before the first FROM)
 ARG MIHOMO_VERSION=latest
+ARG CLOUDFLARED_VERSION=2026.12.2
+
+# Stage 1: Official multi-arch mihomo binary
 FROM metacubex/mihomo:${MIHOMO_VERSION} AS mihomo-src
 
 # Stage 2: Official multi-arch cloudflared binary (used only by the `cf` variant)
-ARG CLOUDFLARED_VERSION=2026.12.2
 FROM cloudflare/cloudflared:${CLOUDFLARED_VERSION} AS cloudflared-src
 
 # Stage 3: Extract arch-independent CA certificates natively (avoids QEMU in final stage)
@@ -29,7 +31,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 # Stage 5: Shared Agent + Mihomo runtime base (no RUN apk -> zero QEMU overhead for multi-arch)
 FROM alpine:3.25 AS base
-ARG MIHOMO_VERSION=latest
+ARG MIHOMO_VERSION
 LABEL org.mihob.mihomo-version="${MIHOMO_VERSION}"
 COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=mihomo-src /mihomo /usr/local/bin/mihomo
@@ -43,7 +45,7 @@ ENTRYPOINT ["/usr/local/bin/mihob-agent"]
 
 # Stage 6: CF Tunnel variant (`*-cf` image tags) with bundled cloudflared binary
 FROM base AS cf
-ARG CLOUDFLARED_VERSION=2026.12.2
+ARG CLOUDFLARED_VERSION
 LABEL org.mihob.cloudflared-version="${CLOUDFLARED_VERSION}"
 COPY --from=cloudflared-src /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
