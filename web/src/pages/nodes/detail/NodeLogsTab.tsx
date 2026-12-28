@@ -229,7 +229,7 @@ export function NodeLogsTab({ node, active }: { node: Node; active: boolean }) {
 
       <div
         ref={scrollRef}
-        className="h-[min(560px,62vh)] overflow-y-auto rounded-lg border border-border bg-muted/30 p-3 font-mono text-xs leading-relaxed"
+        className="h-[min(560px,62vh)] overflow-y-auto rounded-lg border border-border bg-muted/30 p-3 font-mono text-xs/relaxed"
       >
         {filtered.length === 0 ? (
           <div className="flex h-full items-center justify-center text-muted-foreground">

@@ -7,7 +7,7 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!dist", "!node_modules", "!src/components/ui"]
+    "includes": ["**", "!dist", "!node_modules"]
   },
   "tailwind": {
     "stylesheet": "./src/index.css"
@@ -41,7 +41,22 @@
     "rules": {
       "preset": "recommended",
       "a11y": {
-        "noLabelWithoutControl": "off",
+        "noLabelWithoutControl": {
+          "level": "error",
+          "options": {
+            "labelComponents": ["Label"],
+            "inputComponents": [
+              "Checkbox",
+              "Input",
+              "NumberInput",
+              "PasswordInput",
+              "Select",
+              "Switch",
+              "TagInput",
+              "Textarea"
+            ]
+          }
+        },
         "noSvgWithoutTitle": "off",
         "useKeyWithClickEvents": "off",
         "noStaticElementInteractions": "off"

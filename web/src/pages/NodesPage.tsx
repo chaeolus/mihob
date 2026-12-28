@@ -763,7 +763,7 @@ export function NodesPage() {
                   variant="outline"
                 />
               </div>
-              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                 {dockerUpgradeCmd}
               </pre>
               <p className="text-[11px] text-muted-foreground">{t("nodes.mihomo.cmdDockerHint")}</p>
@@ -779,7 +779,7 @@ export function NodesPage() {
                   variant="outline"
                 />
               </div>
-              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                 {binaryUpgradeMihomoCmd}
               </pre>
             </div>
@@ -794,7 +794,7 @@ export function NodesPage() {
                   variant="outline"
                 />
               </div>
-              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+              <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                 {binaryUpgradeAllCmd}
               </pre>
             </div>

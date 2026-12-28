@@ -9,6 +9,7 @@ import {
   Link2Off,
   Server,
 } from "lucide-react"
+import { useId } from "react"
 import { useTranslation } from "react-i18next"
 import { Link, useLocation } from "react-router-dom"
 import { BrandMark } from "@/components/common/BrandMark"
@@ -42,6 +43,7 @@ function getStatusBadge(status: PublicSubInfo["status"], t: TFunction) {
 
 export function SubscriptionPage() {
   const { t, i18n } = useTranslation()
+  const subUrlId = useId()
   const { siteTitle } = useTheme()
   const brandTitle = siteTitle || t("meta.pageTitle")
   const location = useLocation()
@@ -151,11 +153,12 @@ export function SubscriptionPage() {
 
               <CardContent className="space-y-4">
                 <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">
+                  <Label htmlFor={subUrlId} className="text-xs text-muted-foreground">
                     {t("subPage.subUrlLabel")}
                   </Label>
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
+                      id={subUrlId}
                       readOnly
                       value={info.sub_url}
                       className="min-w-0 flex-1 font-mono text-xs"

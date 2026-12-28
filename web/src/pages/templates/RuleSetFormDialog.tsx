@@ -424,7 +424,7 @@ export function RuleSetFormDialog({
                         autoCapitalize="off"
                         autoComplete="off"
                         autoCorrect="off"
-                        className="block h-full min-h-[340px] w-full flex-1 resize-none overflow-auto whitespace-pre bg-transparent p-3 font-mono text-xs leading-5 text-foreground outline-none placeholder:text-muted-foreground/60"
+                        className="block size-full min-h-[340px] flex-1 resize-none overflow-auto whitespace-pre bg-transparent p-3 font-mono text-xs/5 text-foreground outline-none placeholder:text-muted-foreground/60"
                       />
                     </div>
                   </FormControl>

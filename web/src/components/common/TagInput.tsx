@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 
 export function TagInput({
+  id,
   value,
   onChange,
   suggestions = [],
@@ -14,6 +15,7 @@ export function TagInput({
   disabled,
   className,
 }: {
+  id?: string
   value: string[]
   onChange: (next: string[]) => void
   suggestions?: string[]
@@ -76,6 +78,7 @@ export function TagInput({
           </Badge>
         ))}
         <Input
+          id={id}
           value={draft}
           disabled={disabled}
           onChange={(e) => setDraft(e.target.value)}

@@ -1,5 +1,5 @@
 import { Plus, Trash2 } from "lucide-react"
-import { useMemo } from "react"
+import { useId, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -53,6 +53,7 @@ export function OutboundRoutingSection({
   onUpdateRouting: (patch: Partial<NodeOutboundRouting>) => void
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const routeMode: OutboundRouteMode = routing.mode || "none"
   const defaultTarget = enabledOutboundNames[0] || ""
 
@@ -143,7 +144,9 @@ export function OutboundRoutingSection({
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-          <Label className="text-xs">{t("nodes.form.outbound.routeMode")}</Label>
+          <Label htmlFor={`${baseId}-route-mode`} className="text-xs">
+            {t("nodes.form.outbound.routeMode")}
+          </Label>
           <Select
             value={routeMode}
             onValueChange={(v) => {
@@ -162,7 +165,7 @@ export function OutboundRoutingSection({
               }
             }}
           >
-            <SelectTrigger className="h-8 w-full bg-background text-xs">
+            <SelectTrigger id={`${baseId}-route-mode`} className="h-8 w-full bg-background text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -175,13 +178,18 @@ export function OutboundRoutingSection({
 
         {routeMode === "global" && (
           <div className="space-y-1">
-            <Label className="text-xs">{t("nodes.form.outbound.routeTarget")}</Label>
+            <Label htmlFor={`${baseId}-global-target`} className="text-xs">
+              {t("nodes.form.outbound.routeTarget")}
+            </Label>
             {enabledOutboundNames.length > 0 ? (
               <Select
                 value={routing.target || ""}
                 onValueChange={(v) => onUpdateRouting({ target: v ?? "" })}
               >
-                <SelectTrigger className="h-8 w-full bg-background font-mono text-xs">
+                <SelectTrigger
+                  id={`${baseId}-global-target`}
+                  className="h-8 w-full bg-background font-mono text-xs"
+                >
                   <SelectValue placeholder={t("nodes.form.outbound.routeTargetPlaceholder")} />
                 </SelectTrigger>
                 <SelectContent>
@@ -194,6 +202,7 @@ export function OutboundRoutingSection({
               </Select>
             ) : (
               <Input
+                id={`${baseId}-global-target`}
                 value={routing.target || ""}
                 onChange={(e) => onUpdateRouting({ target: e.target.value })}
                 placeholder={t("nodes.form.outbound.routeTargetPlaceholder")}
@@ -205,7 +214,9 @@ export function OutboundRoutingSection({
 
         {routeMode === "split" && (
           <div className="space-y-1">
-            <Label className="text-xs">{t("nodes.form.outbound.fallbackTarget")}</Label>
+            <Label htmlFor={`${baseId}-fallback-target`} className="text-xs">
+              {t("nodes.form.outbound.fallbackTarget")}
+            </Label>
             <Select
               value={routing.fallback_target || FALLBACK_DEFAULT}
               onValueChange={(v) =>
@@ -214,7 +225,10 @@ export function OutboundRoutingSection({
                 })
               }
             >
-              <SelectTrigger className="h-8 w-full bg-background font-mono text-xs">
+              <SelectTrigger
+                id={`${baseId}-fallback-target`}
+                className="h-8 w-full bg-background font-mono text-xs"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -244,13 +258,18 @@ export function OutboundRoutingSection({
                     <Badge variant="secondary" className="font-mono text-[11px] tabular-nums">
                       #{idx + 1}
                     </Badge>
-                    <Label className="text-xs">{t("nodes.form.outbound.routeTarget")}</Label>
+                    <Label htmlFor={`${baseId}-group-${idx}-target`} className="text-xs">
+                      {t("nodes.form.outbound.routeTarget")}
+                    </Label>
                     {selectableTargets.length > 0 ? (
                       <Select
                         value={group.target || ""}
                         onValueChange={(v) => updateGroup(idx, { target: v ?? "" })}
                       >
-                        <SelectTrigger className="h-7 w-44 bg-background font-mono text-xs">
+                        <SelectTrigger
+                          id={`${baseId}-group-${idx}-target`}
+                          className="h-7 w-44 bg-background font-mono text-xs"
+                        >
                           <SelectValue
                             placeholder={t("nodes.form.outbound.routeTargetPlaceholder")}
                           />
@@ -265,6 +284,7 @@ export function OutboundRoutingSection({
                       </Select>
                     ) : (
                       <Input
+                        id={`${baseId}-group-${idx}-target`}
                         value={group.target || ""}
                         onChange={(e) => updateGroup(idx, { target: e.target.value })}
                         placeholder={t("nodes.form.outbound.routeTargetPlaceholder")}
@@ -289,9 +309,9 @@ export function OutboundRoutingSection({
 
                 {/* Built-in Presets */}
                 <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">
+                  <div className="text-xs leading-none font-medium text-muted-foreground">
                     {t("nodes.form.outbound.rulePresets")}
-                  </Label>
+                  </div>
                   <div className="flex flex-wrap gap-1.5">
                     {RULE_PRESET_KEYS.map((preset) => {
                       const active = (group.rule_presets ?? []).includes(preset)
@@ -314,9 +334,9 @@ export function OutboundRoutingSection({
                 {/* Hub MRS RuleSets */}
                 {ruleSets.length > 0 && (
                   <div className="space-y-1.5">
-                    <Label className="text-xs text-muted-foreground">
+                    <div className="text-xs leading-none font-medium text-muted-foreground">
                       {t("nodes.form.outbound.ruleSetsLabel")}
-                    </Label>
+                    </div>
                     <div className="flex flex-wrap gap-1.5">
                       {ruleSets.map((rs) => {
                         const active = (group.rule_sets ?? []).includes(rs.name)
@@ -340,10 +360,14 @@ export function OutboundRoutingSection({
 
                 {/* GeoSite tags */}
                 <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">
+                  <Label
+                    htmlFor={`${baseId}-group-${idx}-geosites`}
+                    className="text-xs text-muted-foreground"
+                  >
                     {t("nodes.form.outbound.geoSitesLabel")}
                   </Label>
                   <Input
+                    id={`${baseId}-group-${idx}-geosites`}
                     value={geoSitesText}
                     onChange={(e) => {
                       const parsed = e.target.value
@@ -359,10 +383,14 @@ export function OutboundRoutingSection({
 
                 {/* Custom Domains / Raw Rules */}
                 <div className="space-y-1">
-                  <Label className="text-xs text-muted-foreground">
+                  <Label
+                    htmlFor={`${baseId}-group-${idx}-domains`}
+                    className="text-xs text-muted-foreground"
+                  >
                     {t("nodes.form.outbound.customDomains")}
                   </Label>
                   <Textarea
+                    id={`${baseId}-group-${idx}-domains`}
                     value={domainsText}
                     onChange={(e) => {
                       const parsed = e.target.value

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { CheckCircle2, Cloud, Loader2, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { PasswordInput } from "@/components/common/FormControls"
@@ -62,6 +62,7 @@ export function CfTunnelWizardDialog({
   onSuccessToken: (token: string) => void
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const qc = useQueryClient()
 
   const settingsQuery = useQuery({
@@ -317,7 +318,9 @@ export function CfTunnelWizardDialog({
               <div className="space-y-3">
                 {inspected.accounts.length > 1 && (
                   <div className="space-y-1.5">
-                    <Label className="text-xs">{t("nodes.install.cfWizard.accountLabel")}</Label>
+                    <Label htmlFor={`${baseId}-account`} className="text-xs">
+                      {t("nodes.install.cfWizard.accountLabel")}
+                    </Label>
                     <Select
                       value={accountId}
                       onValueChange={(v) => {
@@ -329,7 +332,7 @@ export function CfTunnelWizardDialog({
                         initRoutesForZones(nextZones)
                       }}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id={`${baseId}-account`} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -345,7 +348,9 @@ export function CfTunnelWizardDialog({
 
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Label className="text-xs">{t("nodes.install.cfWizard.tunnelSection")}</Label>
+                    <Label htmlFor={`${baseId}-tunnel`} className="text-xs">
+                      {t("nodes.install.cfWizard.tunnelSection")}
+                    </Label>
                     <Tabs
                       value={tunnelMode}
                       onValueChange={(v) => setTunnelMode((v as "create" | "existing") || "create")}
@@ -365,6 +370,7 @@ export function CfTunnelWizardDialog({
 
                   {tunnelMode === "create" ? (
                     <Input
+                      id={`${baseId}-tunnel`}
                       value={tunnelName}
                       onChange={(e) => setTunnelName(e.target.value)}
                       placeholder="mihob-node-1"
@@ -375,7 +381,7 @@ export function CfTunnelWizardDialog({
                       value={existingTunnelId}
                       onValueChange={(v) => v && setExistingTunnelId(v)}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id={`${baseId}-tunnel`} className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -397,7 +403,9 @@ export function CfTunnelWizardDialog({
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="space-y-0.5">
-                    <Label className="text-xs">{t("nodes.install.cfWizard.routesTitle")}</Label>
+                    <div className="text-xs leading-none font-medium">
+                      {t("nodes.install.cfWizard.routesTitle")}
+                    </div>
                     <p className="text-[11px] text-muted-foreground">
                       {t("nodes.install.cfWizard.routesDesc")}
                     </p>

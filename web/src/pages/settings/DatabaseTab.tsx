@@ -527,9 +527,7 @@ export function DatabaseTab() {
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div className="max-w-xl space-y-1">
           <div className="text-sm font-medium text-foreground">{t("settings.backupCardTitle")}</div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            {t("settings.backupHint")}
-          </p>
+          <p className="text-xs/relaxed text-muted-foreground">{t("settings.backupHint")}</p>
         </div>
         <Button
           type="button"
@@ -555,7 +553,7 @@ export function DatabaseTab() {
           <div className="text-sm font-medium text-foreground">
             {t("settings.database.vacuumTitle")}
           </div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs/relaxed text-muted-foreground">
             {t("settings.database.vacuumDesc")}
           </p>
         </div>
@@ -583,7 +581,7 @@ export function DatabaseTab() {
           <div className="text-sm font-medium text-foreground">
             {t("settings.database.cleanupTitle")}
           </div>
-          <p className="text-xs leading-relaxed text-muted-foreground">
+          <p className="text-xs/relaxed text-muted-foreground">
             {t("settings.database.cleanupDesc")}
           </p>
         </div>

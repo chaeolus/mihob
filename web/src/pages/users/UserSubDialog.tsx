@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ExternalLink, Eye, Loader2, RefreshCw } from "lucide-react"
-import { useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CopyButton } from "@/components/common/CommonUI"
@@ -29,6 +29,7 @@ export function UserSubDialog({
   onOpenChange: (open: boolean) => void
 }) {
   const { t } = useTranslation()
+  const subUrlId = useId()
   const qc = useQueryClient()
   const [previewYAML, setPreviewYAML] = useState<string | null>(null)
 
@@ -83,9 +84,14 @@ export function UserSubDialog({
         {user && (
           <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-6 py-4">
             <div className="shrink-0 space-y-1.5">
-              <Label>{t("users.sub.subUrlLabel")}</Label>
+              <Label htmlFor={subUrlId}>{t("users.sub.subUrlLabel")}</Label>
               <div className="flex flex-wrap items-center gap-2">
-                <Input readOnly value={subURL} className="min-w-0 flex-1 font-mono text-xs" />
+                <Input
+                  id={subUrlId}
+                  readOnly
+                  value={subURL}
+                  className="min-w-0 flex-1 font-mono text-xs"
+                />
                 <CopyButton
                   value={subURL}
                   label={t("users.sub.copyUrl")}

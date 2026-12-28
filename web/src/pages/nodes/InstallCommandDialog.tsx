@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ChevronDown, Cloud, RefreshCw, SlidersHorizontal, Sparkles, Terminal } from "lucide-react"
-import { useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CopyButton, ErrorState } from "@/components/common/CommonUI"
@@ -157,6 +157,7 @@ export function InstallCommandDialog({
   const [cfHaConnections, setCfHaConnections] = useState<CfHaConnections>("4")
   const [cfLogLevel, setCfLogLevel] = useState<CfLogLevel>("info")
 
+  const baseId = useId()
   const cfCustomCount =
     Number(cfProtocol !== "auto") +
     Number(cfEdgeIp !== "auto") +
@@ -350,7 +351,10 @@ export function InstallCommandDialog({
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
-                                    <Label className="block w-fit truncate text-[11px] text-muted-foreground">
+                                    <Label
+                                      htmlFor={`${baseId}-cf-protocol`}
+                                      className="block w-fit truncate text-[11px] text-muted-foreground"
+                                    >
                                       {t("nodes.install.cfProtocol")}
                                     </Label>
                                   }
@@ -363,7 +367,10 @@ export function InstallCommandDialog({
                                 value={cfProtocol}
                                 onValueChange={(v) => v && setCfProtocol(v as CfProtocol)}
                               >
-                                <SelectTrigger className="h-8 w-full text-xs">
+                                <SelectTrigger
+                                  id={`${baseId}-cf-protocol`}
+                                  className="h-8 w-full text-xs"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -379,7 +386,10 @@ export function InstallCommandDialog({
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
-                                    <Label className="block w-fit truncate text-[11px] text-muted-foreground">
+                                    <Label
+                                      htmlFor={`${baseId}-cf-edge-ip`}
+                                      className="block w-fit truncate text-[11px] text-muted-foreground"
+                                    >
                                       {t("nodes.install.cfEdgeIp")}
                                     </Label>
                                   }
@@ -392,7 +402,10 @@ export function InstallCommandDialog({
                                 value={cfEdgeIp}
                                 onValueChange={(v) => v && setCfEdgeIp(v as CfEdgeIp)}
                               >
-                                <SelectTrigger className="h-8 w-full text-xs">
+                                <SelectTrigger
+                                  id={`${baseId}-cf-edge-ip`}
+                                  className="h-8 w-full text-xs"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -408,7 +421,10 @@ export function InstallCommandDialog({
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
-                                    <Label className="block w-fit truncate text-[11px] text-muted-foreground">
+                                    <Label
+                                      htmlFor={`${baseId}-cf-ha`}
+                                      className="block w-fit truncate text-[11px] text-muted-foreground"
+                                    >
                                       {t("nodes.install.cfHaConnections")}
                                     </Label>
                                   }
@@ -421,7 +437,10 @@ export function InstallCommandDialog({
                                 value={cfHaConnections}
                                 onValueChange={(v) => v && setCfHaConnections(v as CfHaConnections)}
                               >
-                                <SelectTrigger className="h-8 w-full text-xs">
+                                <SelectTrigger
+                                  id={`${baseId}-cf-ha`}
+                                  className="h-8 w-full text-xs"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -437,7 +456,10 @@ export function InstallCommandDialog({
                               <Tooltip>
                                 <TooltipTrigger
                                   render={
-                                    <Label className="block w-fit truncate text-[11px] text-muted-foreground">
+                                    <Label
+                                      htmlFor={`${baseId}-cf-log`}
+                                      className="block w-fit truncate text-[11px] text-muted-foreground"
+                                    >
                                       {t("nodes.install.cfLogLevel")}
                                     </Label>
                                   }
@@ -450,7 +472,10 @@ export function InstallCommandDialog({
                                 value={cfLogLevel}
                                 onValueChange={(v) => v && setCfLogLevel(v as CfLogLevel)}
                               >
-                                <SelectTrigger className="h-8 w-full text-xs">
+                                <SelectTrigger
+                                  id={`${baseId}-cf-log`}
+                                  className="h-8 w-full text-xs"
+                                >
                                   <SelectValue />
                                 </SelectTrigger>
                                 <SelectContent>
@@ -544,7 +569,7 @@ export function InstallCommandDialog({
                             variant="outline"
                           />
                         </div>
-                        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                        <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                           {runText}
                         </pre>
                       </>
@@ -570,7 +595,7 @@ export function InstallCommandDialog({
                             variant="outline"
                           />
                         </div>
-                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                           {binaryInstallCmd}
                         </pre>
                       </div>
@@ -592,7 +617,7 @@ export function InstallCommandDialog({
                             variant="outline"
                           />
                         </div>
-                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                           {updateCmd}
                         </pre>
                       </div>
@@ -614,7 +639,7 @@ export function InstallCommandDialog({
                             variant="outline"
                           />
                         </div>
-                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                           {updateMihomoCmd}
                         </pre>
                       </div>
@@ -636,7 +661,7 @@ export function InstallCommandDialog({
                             variant="outline"
                           />
                         </div>
-                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground">
+                        <pre className="overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground">
                           {uninstallCmd}
                         </pre>
                       </div>

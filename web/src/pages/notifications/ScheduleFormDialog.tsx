@@ -183,14 +183,14 @@ export function ScheduleFormDialog({
           <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
             <div className="grid items-start gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label>{t("notifications.schedules.frequency")}</Label>
+                <Label htmlFor="sc-frequency">{t("notifications.schedules.frequency")}</Label>
                 <Select
                   value={frequency}
                   onValueChange={(v) =>
                     setFrequency((v as "daily" | "weekly" | "monthly") || "daily")
                   }
                 >
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="sc-frequency" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -218,9 +218,9 @@ export function ScheduleFormDialog({
             >
               {frequency === "weekly" && (
                 <div className="space-y-1.5">
-                  <Label>{t("notifications.schedules.weekday")}</Label>
+                  <Label htmlFor="sc-weekday">{t("notifications.schedules.weekday")}</Label>
                   <Select value={String(weekday)} onValueChange={(v) => setWeekday(Number(v ?? 1))}>
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="sc-weekday" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -236,12 +236,12 @@ export function ScheduleFormDialog({
 
               {frequency === "monthly" && (
                 <div className="space-y-1.5">
-                  <Label>{t("notifications.schedules.dayOfMonth")}</Label>
+                  <Label htmlFor="sc-day-of-month">{t("notifications.schedules.dayOfMonth")}</Label>
                   <Select
                     value={String(dayOfMonth)}
                     onValueChange={(v) => setDayOfMonth(Number(v ?? 1))}
                   >
-                    <SelectTrigger className="w-full tabular-nums">
+                    <SelectTrigger id="sc-day-of-month" className="w-full tabular-nums">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent className="max-h-60">
@@ -256,9 +256,9 @@ export function ScheduleFormDialog({
               )}
 
               <div className="space-y-1.5">
-                <Label>{t("notifications.schedules.timezone")}</Label>
+                <Label htmlFor="sc-timezone">{t("notifications.schedules.timezone")}</Label>
                 <Select value={timezone} onValueChange={(v) => setTimezone(v || "Asia/Shanghai")}>
-                  <SelectTrigger className="w-full">
+                  <SelectTrigger id="sc-timezone" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -297,14 +297,14 @@ export function ScheduleFormDialog({
               {includeNodeTraffic && (
                 <div className="grid items-start gap-3 pl-6 pt-1 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <Label className="text-[11px] text-muted-foreground">
+                    <Label htmlFor="sc-traffic-mode" className="text-[11px] text-muted-foreground">
                       {t("notifications.schedules.trafficMode")}
                     </Label>
                     <Select
                       value={trafficMode}
                       onValueChange={(v) => setTrafficMode((v as "used" | "remaining") || "used")}
                     >
-                      <SelectTrigger size="sm" className="w-full">
+                      <SelectTrigger id="sc-traffic-mode" size="sm" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -348,12 +348,21 @@ export function ScheduleFormDialog({
 
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <Label>{t("notifications.schedules.targetChannels")}</Label>
+              <div className="text-sm leading-none font-medium">
+                {t("notifications.schedules.targetChannels")}
+              </div>
               <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">
+                <Label
+                  htmlFor="sc-all-channels"
+                  className="text-xs font-normal text-muted-foreground"
+                >
                   {t("notifications.schedules.allEnabledChannels")}
-                </span>
-                <Switch checked={allChannels} onCheckedChange={setAllChannels} />
+                </Label>
+                <Switch
+                  id="sc-all-channels"
+                  checked={allChannels}
+                  onCheckedChange={setAllChannels}
+                />
               </div>
             </div>
             {!allChannels && (

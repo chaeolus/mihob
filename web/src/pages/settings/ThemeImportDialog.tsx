@@ -343,7 +343,7 @@ export function ThemeImportDialog({
                 }
               }}
               placeholder={t("settings.appearance.codePlaceholder")}
-              className="field-sizing-fixed h-44 resize-none font-mono text-xs leading-relaxed"
+              className="field-sizing-fixed h-44 resize-none font-mono text-xs/relaxed"
             />
             {detectedUrlInCode ? (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-xs">

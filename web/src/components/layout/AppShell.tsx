@@ -513,9 +513,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-4 lg:px-6 lg:py-5">
-          {children}
-        </main>
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:px-6 lg:py-5">{children}</main>
       </div>
 
       {aboutOpen && (

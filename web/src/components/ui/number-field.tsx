@@ -1,7 +1,7 @@
-import * as React from "react"
 import { NumberField as NumberFieldPrimitive } from "@base-ui/react/number-field"
 import { cn } from "cn"
 import { Minus, Plus } from "lucide-react"
+import type * as React from "react"
 
 export interface NumberInputProps {
   id?: string

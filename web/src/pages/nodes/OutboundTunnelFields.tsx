@@ -7,7 +7,7 @@ import {
   Sparkles,
   Wrench,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CopyButton } from "@/components/common/CommonUI"
@@ -85,6 +85,7 @@ export function OutboundTunnelFields({
   onKeygen: (type: "wireguard" | "masque") => void
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const [activePanel, setActivePanel] = useState<ToolPanel>(null)
   const [importText, setImportText] = useState("")
   const [warpLicense, setWarpLicense] = useState("")
@@ -391,8 +392,11 @@ export function OutboundTunnelFields({
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="space-y-1">
-          <Label className="text-xs">{t("nodes.form.outbound.privateKey")}</Label>
+          <Label htmlFor={`${baseId}-private-key`} className="text-xs">
+            {t("nodes.form.outbound.privateKey")}
+          </Label>
           <Input
+            id={`${baseId}-private-key`}
             value={item.private_key ?? ""}
             onChange={(e) => onPatch({ private_key: e.target.value })}
             placeholder="base64..."
@@ -400,8 +404,11 @@ export function OutboundTunnelFields({
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">{t("nodes.form.outbound.publicKey")}</Label>
+          <Label htmlFor={`${baseId}-public-key`} className="text-xs">
+            {t("nodes.form.outbound.publicKey")}
+          </Label>
           <Input
+            id={`${baseId}-public-key`}
             value={item.public_key ?? ""}
             onChange={(e) => onPatch({ public_key: e.target.value })}
             placeholder="base64..."
@@ -442,8 +449,11 @@ export function OutboundTunnelFields({
             }
           >
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.ip")}</Label>
+              <Label htmlFor={`${baseId}-ip`} className="text-xs">
+                {t("nodes.form.outbound.ip")}
+              </Label>
               <Input
+                id={`${baseId}-ip`}
                 value={item.ip ?? ""}
                 onChange={(e) => {
                   onRememberAddr(e.target.value, item.ipv6)
@@ -454,8 +464,11 @@ export function OutboundTunnelFields({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.ipv6")}</Label>
+              <Label htmlFor={`${baseId}-ipv6`} className="text-xs">
+                {t("nodes.form.outbound.ipv6")}
+              </Label>
               <Input
+                id={`${baseId}-ipv6`}
                 ref={ipv6InputRef}
                 value={item.ipv6 ?? ""}
                 onChange={(e) => {
@@ -468,8 +481,11 @@ export function OutboundTunnelFields({
             </div>
             {item.type !== "masque" && (
               <div className="space-y-1">
-                <Label className="text-xs">{t("nodes.form.outbound.reserved")}</Label>
+                <Label htmlFor={`${baseId}-reserved`} className="text-xs">
+                  {t("nodes.form.outbound.reserved")}
+                </Label>
                 <Input
+                  id={`${baseId}-reserved`}
                   value={item.reserved ?? ""}
                   onChange={(e) => onPatch({ reserved: e.target.value })}
                   placeholder={t("nodes.form.outbound.reservedPlaceholder")}
@@ -484,7 +500,9 @@ export function OutboundTunnelFields({
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-1">
-            <Label className="text-xs">{t("nodes.form.outbound.server")}</Label>
+            <Label htmlFor={`${baseId}-server`} className="text-xs">
+              {t("nodes.form.outbound.server")}
+            </Label>
             <DropdownMenu>
               <DropdownMenuTrigger
                 render={
@@ -517,6 +535,7 @@ export function OutboundTunnelFields({
             </DropdownMenu>
           </div>
           <Input
+            id={`${baseId}-server`}
             value={item.server ?? ""}
             onChange={(e) => onPatch({ server: e.target.value })}
             placeholder={item.type === "masque" ? DEFAULT_MASQUE_SERVER : DEFAULT_WARP_SERVER}
@@ -524,8 +543,11 @@ export function OutboundTunnelFields({
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">{t("nodes.form.outbound.port")}</Label>
+          <Label htmlFor={`${baseId}-port`} className="text-xs">
+            {t("nodes.form.outbound.port")}
+          </Label>
           <Input
+            id={`${baseId}-port`}
             type="number"
             min={1}
             max={65535}
@@ -542,8 +564,11 @@ export function OutboundTunnelFields({
           />
         </div>
         <div className="space-y-1">
-          <Label className="text-xs">{t("nodes.form.outbound.mtu")}</Label>
+          <Label htmlFor={`${baseId}-mtu`} className="text-xs">
+            {t("nodes.form.outbound.mtu")}
+          </Label>
           <Input
+            id={`${baseId}-mtu`}
             type="number"
             min={576}
             max={9000}
@@ -562,7 +587,9 @@ export function OutboundTunnelFields({
       {item.type === "masque" && (
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="space-y-1">
-            <Label className="text-xs">{t("nodes.form.outbound.masqueNetwork")}</Label>
+            <Label htmlFor={`${baseId}-masque-network`} className="text-xs">
+              {t("nodes.form.outbound.masqueNetwork")}
+            </Label>
             <Select
               value={item.network || "quic"}
               onValueChange={(v) => {
@@ -573,7 +600,10 @@ export function OutboundTunnelFields({
                 })
               }}
             >
-              <SelectTrigger className="h-8 w-full bg-background text-xs">
+              <SelectTrigger
+                id={`${baseId}-masque-network`}
+                className="h-8 w-full bg-background text-xs"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -584,8 +614,11 @@ export function OutboundTunnelFields({
             </Select>
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">SNI</Label>
+            <Label htmlFor={`${baseId}-sni`} className="text-xs">
+              SNI
+            </Label>
             <Input
+              id={`${baseId}-sni`}
               value={item.sni ?? ""}
               onChange={(e) => onPatch({ sni: e.target.value })}
               placeholder={DEFAULT_MASQUE_SNI}
@@ -593,7 +626,9 @@ export function OutboundTunnelFields({
             />
           </div>
           <div className="space-y-1">
-            <Label className="text-xs">{t("nodes.form.outbound.congestionController")}</Label>
+            <Label htmlFor={`${baseId}-cc`} className="text-xs">
+              {t("nodes.form.outbound.congestionController")}
+            </Label>
             <Select
               value={item.congestion_controller || "default"}
               onValueChange={(v) =>
@@ -602,7 +637,7 @@ export function OutboundTunnelFields({
                 })
               }
             >
-              <SelectTrigger className="h-8 w-full bg-background text-xs">
+              <SelectTrigger id={`${baseId}-cc`} className="h-8 w-full bg-background text-xs">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -615,8 +650,11 @@ export function OutboundTunnelFields({
       )}
 
       <div className="space-y-1">
-        <Label className="text-xs">{t("nodes.form.outbound.dns")}</Label>
+        <Label htmlFor={`${baseId}-dns`} className="text-xs">
+          {t("nodes.form.outbound.dns")}
+        </Label>
         <Input
+          id={`${baseId}-dns`}
           value={dnsText}
           onChange={(e) => {
             const raw = e.target.value

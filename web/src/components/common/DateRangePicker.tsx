@@ -177,9 +177,7 @@ export function DateRangePicker({
           </div>
           <div className="p-2">
             {open && (
-              <Suspense
-                fallback={<Skeleton className={isDesktop ? "h-72 w-[520px]" : "h-72 w-[260px]"} />}
-              >
+              <Suspense fallback={<Skeleton className={isDesktop ? "h-72 w-130" : "h-72 w-65"} />}>
                 <DateRangeCalendar
                   language={i18n.resolvedLanguage || i18n.language}
                   numberOfMonths={isDesktop ? 2 : 1}

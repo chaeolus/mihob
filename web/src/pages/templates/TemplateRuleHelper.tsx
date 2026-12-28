@@ -11,7 +11,7 @@ import {
   Trash2,
   X,
 } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import { CopyButton } from "@/components/common/CommonUI"
@@ -84,6 +84,7 @@ export function TemplateRuleHelper({
   onChange: (nextYaml: string) => void
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const [open, setOpen] = useState(false)
   const [mode, setMode] = useState<RuleInsertMode>("geosite")
   const [rsSource, setRsSource] = useState<RuleSetSourceMode>("metacubex")
@@ -569,14 +570,14 @@ export function TemplateRuleHelper({
               <div className="shrink-0 space-y-2 border-t border-border/70 pt-3">
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="space-y-1">
-                    <Label className="text-xs text-muted-foreground">
+                    <Label htmlFor={`${baseId}-policy`} className="text-xs text-muted-foreground">
                       {t("templates.geoHelper.targetPolicy")}
                     </Label>
                     <Select
                       value={targetPolicy}
                       onValueChange={(v) => setTargetPolicy(v ?? "DIRECT")}
                     >
-                      <SelectTrigger className="h-8 w-full text-xs">
+                      <SelectTrigger id={`${baseId}-policy`} className="h-8 w-full text-xs">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -591,12 +592,20 @@ export function TemplateRuleHelper({
 
                   {mode === "geoip" || mode === "ruleset" ? (
                     <div className="space-y-1">
-                      <Label className="text-xs text-muted-foreground">
+                      <Label
+                        htmlFor={`${baseId}-no-resolve`}
+                        className="text-xs text-muted-foreground"
+                      >
                         {t("templates.geoHelper.optionLabel")}
                       </Label>
                       <div className="flex h-8 items-center justify-between rounded-md border border-input bg-background px-2.5">
                         <span className="font-mono text-xs text-foreground">no-resolve</span>
-                        <Switch size="sm" checked={noResolve} onCheckedChange={setNoResolve} />
+                        <Switch
+                          id={`${baseId}-no-resolve`}
+                          size="sm"
+                          checked={noResolve}
+                          onCheckedChange={setNoResolve}
+                        />
                       </div>
                     </div>
                   ) : (
@@ -785,14 +794,17 @@ export function TemplateRuleHelper({
               )}
 
               <div className="shrink-0 space-y-1 border-t border-border/70 pt-3">
-                <Label className="text-xs text-muted-foreground">
+                <Label htmlFor={`${baseId}-insert-pos`} className="text-xs text-muted-foreground">
                   {t("templates.geoHelper.insertPositionLabel")}
                 </Label>
                 <Select
                   value={insertPos}
                   onValueChange={(v) => setInsertPos((v as RuleInsertPosition) || "before-match")}
                 >
-                  <SelectTrigger className="h-8 w-full bg-background text-xs">
+                  <SelectTrigger
+                    id={`${baseId}-insert-pos`}
+                    className="h-8 w-full bg-background text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

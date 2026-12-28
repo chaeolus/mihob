@@ -1,5 +1,5 @@
 import { Filter, FlaskConical, Loader2, Plus, Trash2 } from "lucide-react"
-import { useState } from "react"
+import { useId, useState } from "react"
 import type { UseFormReturn } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -16,6 +16,7 @@ import type { InboundFormValues } from "@/pages/nodes/inboundSchema"
 
 export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<InboundFormValues> }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const items = form.watch("client_endpoint_apis") ?? []
   const [testingIdx, setTestingIdx] = useState<number | null>(null)
   const [testResults, setTestResults] = useState<Record<number, ClientEndpointTestResult>>({})
@@ -216,10 +217,14 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
 
                 <div className="grid gap-2 sm:grid-cols-3">
                   <div className="space-y-1">
-                    <Label className="text-[11px] text-muted-foreground">
+                    <Label
+                      htmlFor={`${baseId}-${idx}-count`}
+                      className="text-[11px] text-muted-foreground"
+                    >
                       {t("nodes.inbound.fields.cfApiCount")}
                     </Label>
                     <Input
+                      id={`${baseId}-${idx}-count`}
                       type="number"
                       min={0}
                       max={50}
@@ -234,10 +239,14 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[11px] text-muted-foreground">
+                    <Label
+                      htmlFor={`${baseId}-${idx}-prefix`}
+                      className="text-[11px] text-muted-foreground"
+                    >
                       {t("nodes.inbound.fields.cfApiPrefix")}
                     </Label>
                     <Input
+                      id={`${baseId}-${idx}-prefix`}
                       value={item.name ?? ""}
                       onChange={(e) => patchItem(idx, { name: e.target.value })}
                       placeholder={t("nodes.inbound.fields.cfApiPrefixPlaceholder")}
@@ -245,10 +254,14 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
                     />
                   </div>
                   <div className="space-y-1">
-                    <Label className="text-[11px] text-muted-foreground">
+                    <Label
+                      htmlFor={`${baseId}-${idx}-port`}
+                      className="text-[11px] text-muted-foreground"
+                    >
                       {t("nodes.inbound.fields.cfApiDefaultPort")}
                     </Label>
                     <Input
+                      id={`${baseId}-${idx}-port`}
                       type="number"
                       min={0}
                       max={65535}
@@ -289,10 +302,14 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
                     </div>
                     <div className="grid gap-2 sm:grid-cols-2">
                       <div className="space-y-1">
-                        <Label className="text-[11px] text-muted-foreground">
+                        <Label
+                          htmlFor={`${baseId}-${idx}-include`}
+                          className="text-[11px] text-muted-foreground"
+                        >
                           {t("nodes.inbound.fields.cfApiInclude")}
                         </Label>
                         <Input
+                          id={`${baseId}-${idx}-include`}
                           value={item.include_filter ?? ""}
                           onChange={(e) => patchItem(idx, { include_filter: e.target.value })}
                           placeholder={
@@ -304,10 +321,14 @@ export function ClientEndpointApisEditor({ form }: { form: UseFormReturn<Inbound
                         />
                       </div>
                       <div className="space-y-1">
-                        <Label className="text-[11px] text-muted-foreground">
+                        <Label
+                          htmlFor={`${baseId}-${idx}-exclude`}
+                          className="text-[11px] text-muted-foreground"
+                        >
                           {t("nodes.inbound.fields.cfApiExclude")}
                         </Label>
                         <Input
+                          id={`${baseId}-${idx}-exclude`}
                           value={item.exclude_filter ?? ""}
                           onChange={(e) => patchItem(idx, { exclude_filter: e.target.value })}
                           placeholder={

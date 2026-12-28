@@ -1,5 +1,5 @@
 import { AlertCircle, ChevronDown, ChevronUp, Info, ShieldCheck } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useId, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { TagInput } from "@/components/common/TagInput"
 import { Badge } from "@/components/ui/badge"
@@ -82,6 +82,7 @@ export function AccessPolicyEditor({
   allInbounds: Inbound[]
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const [previewOpen, setPreviewOpen] = useState(false)
   const [excludeNodesOpen, setExcludeNodesOpen] = useState(false)
   const [excludeInboundsOpen, setExcludeInboundsOpen] = useState(false)
@@ -169,9 +170,9 @@ export function AccessPolicyEditor({
       {/* Layer 1: Node Access Scope */}
       <div className="space-y-3 rounded-lg border border-border bg-card p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label className="text-sm font-medium text-foreground">
+          <div className="text-sm leading-none font-medium text-foreground">
             {t("users.form.nodeScopeTitle")}
-          </Label>
+          </div>
           <ModeToggle
             value={value.node_mode}
             onChange={(next) => patch({ node_mode: next })}
@@ -194,8 +195,11 @@ export function AccessPolicyEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">{t("users.form.nodeTags")}</Label>
+              <Label htmlFor={`${baseId}-node-tags`} className="text-xs text-muted-foreground">
+                {t("users.form.nodeTags")}
+              </Label>
               <TagInput
+                id={`${baseId}-node-tags`}
                 value={value.node_tags ?? []}
                 onChange={(next) => patch({ node_tags: next })}
                 suggestions={nodeTagSuggestions}
@@ -204,10 +208,11 @@ export function AccessPolicyEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
+              <Label htmlFor={`${baseId}-node-regex`} className="text-xs text-muted-foreground">
                 {t("users.form.nodeNameRegex")}
               </Label>
               <Input
+                id={`${baseId}-node-regex`}
                 value={value.node_name_regex ?? ""}
                 onChange={(e) => patch({ node_name_regex: e.target.value })}
                 placeholder={t("users.form.nodeNameRegexPlaceholder")}
@@ -338,9 +343,9 @@ export function AccessPolicyEditor({
       {/* Layer 2: Protocol / Inbound Scope */}
       <div className="space-y-3 rounded-lg border border-border bg-card p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label className="text-sm font-medium text-foreground">
+          <div className="text-sm leading-none font-medium text-foreground">
             {t("users.form.inboundScopeTitle")}
-          </Label>
+          </div>
           <ModeToggle
             value={value.inbound_mode}
             onChange={(next) => patch({ inbound_mode: next })}
@@ -363,9 +368,9 @@ export function AccessPolicyEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
+              <div className="text-xs leading-none font-medium text-muted-foreground">
                 {t("users.form.inboundProtocols")}
-              </Label>
+              </div>
               <div className="flex flex-wrap gap-1.5">
                 {ALL_PROTOCOLS.map((proto) => {
                   const active = Boolean(value.inbound_protocols?.includes(proto))
@@ -392,8 +397,11 @@ export function AccessPolicyEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">{t("users.form.inboundTags")}</Label>
+              <Label htmlFor={`${baseId}-inbound-tags`} className="text-xs text-muted-foreground">
+                {t("users.form.inboundTags")}
+              </Label>
               <TagInput
+                id={`${baseId}-inbound-tags`}
                 value={value.inbound_tags ?? []}
                 onChange={(next) => patch({ inbound_tags: next })}
                 suggestions={inboundTagSuggestions}
@@ -402,10 +410,11 @@ export function AccessPolicyEditor({
             </div>
 
             <div className="space-y-1.5">
-              <Label className="text-xs text-muted-foreground">
+              <Label htmlFor={`${baseId}-inbound-regex`} className="text-xs text-muted-foreground">
                 {t("users.form.inboundNameRegex")}
               </Label>
               <Input
+                id={`${baseId}-inbound-regex`}
                 value={value.inbound_name_regex ?? ""}
                 onChange={(e) => patch({ inbound_name_regex: e.target.value })}
                 placeholder={t("users.form.inboundNameRegexPlaceholder")}

@@ -30,9 +30,7 @@ export function FormSwitchCard({
     >
       <div className="min-w-0 space-y-0.5">
         <div className="text-xs font-medium text-foreground">{label}</div>
-        {description && (
-          <p className="text-xs leading-relaxed text-muted-foreground">{description}</p>
-        )}
+        {description && <p className="text-xs/relaxed text-muted-foreground">{description}</p>}
       </div>
       <Switch checked={checked} disabled={disabled} onCheckedChange={onCheckedChange} />
     </div>

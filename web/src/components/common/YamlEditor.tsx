@@ -150,7 +150,7 @@ export function YamlCodeBlock({ value, className }: { value: string; className?:
   return (
     <pre
       className={cn(
-        "overflow-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-xs leading-relaxed text-foreground",
+        "overflow-auto rounded-md border border-border bg-muted/50 p-3 font-mono text-xs/relaxed text-foreground",
         className
       )}
     >
@@ -233,7 +233,7 @@ export function YamlEditor({
         <pre
           ref={preRef}
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre p-3 font-mono text-xs leading-5"
+          className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre p-3 font-mono text-xs/5"
         >
           <code>{highlighted}</code>
         </pre>
@@ -251,7 +251,7 @@ export function YamlEditor({
           autoCapitalize="off"
           autoComplete="off"
           autoCorrect="off"
-          className="relative z-10 block h-full w-full resize-none overflow-auto whitespace-pre bg-transparent p-3 font-mono text-xs leading-5 text-transparent caret-foreground outline-none selection:bg-primary/20"
+          className="relative z-10 block size-full resize-none overflow-auto whitespace-pre bg-transparent p-3 font-mono text-xs/5 text-transparent caret-foreground outline-none selection:bg-primary/20"
         />
       </div>
     </div>

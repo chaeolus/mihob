@@ -57,7 +57,7 @@ export function AboutDialog({
                   </div>
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-xs/relaxed text-muted-foreground">
                 {t("settings.projectMihobDesc")}
               </p>
             </div>
@@ -109,7 +109,7 @@ export function AboutDialog({
                   </div>
                 </div>
               </div>
-              <p className="text-xs leading-relaxed text-muted-foreground">
+              <p className="text-xs/relaxed text-muted-foreground">
                 {t("settings.projectMihomoDesc")}
               </p>
             </div>

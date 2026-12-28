@@ -219,12 +219,12 @@ export function ChannelFormDialog({
             </div>
 
             <div className="space-y-1.5 sm:col-span-4">
-              <Label>{t("notifications.channels.provider")}</Label>
+              <Label htmlFor="ch-provider">{t("notifications.channels.provider")}</Label>
               <Select
                 value={provider}
                 onValueChange={(v) => setProvider((v as NotificationProvider) || "telegram")}
               >
-                <SelectTrigger className="w-full">
+                <SelectTrigger id="ch-provider" className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -291,12 +291,12 @@ export function ChannelFormDialog({
                     </p>
                   </div>
                   <div className="space-y-1.5">
-                    <Label>{t("notifications.wizard.tgParseMode")}</Label>
+                    <Label htmlFor="tg-parse-mode">{t("notifications.wizard.tgParseMode")}</Label>
                     <Select
                       value={tg.parseMode}
                       onValueChange={(v) => setTg((s) => ({ ...s, parseMode: v || "None" }))}
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="tg-parse-mode" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -417,14 +417,16 @@ export function ChannelFormDialog({
                 </div>
                 <div className="grid items-start gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
-                    <Label>{t("notifications.wizard.genericTemplate")}</Label>
+                    <Label htmlFor="gen-template">
+                      {t("notifications.wizard.genericTemplate")}
+                    </Label>
                     <Select
                       value={generic.template}
                       onValueChange={(v) =>
                         setGeneric((s) => ({ ...s, template: (v as "json" | "empty") || "json" }))
                       }
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="gen-template" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -434,14 +436,14 @@ export function ChannelFormDialog({
                     </Select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label>{t("notifications.wizard.genericMethod")}</Label>
+                    <Label htmlFor="gen-method">{t("notifications.wizard.genericMethod")}</Label>
                     <Select
                       value={generic.method}
                       onValueChange={(v) =>
                         setGeneric((s) => ({ ...s, method: (v as "POST" | "PUT") || "POST" }))
                       }
                     >
-                      <SelectTrigger className="w-full">
+                      <SelectTrigger id="gen-method" className="w-full">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -542,7 +544,9 @@ export function ChannelFormDialog({
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <Label>{t("notifications.wizard.smtpEncryption")}</Label>
+                  <Label htmlFor="smtp-encryption">
+                    {t("notifications.wizard.smtpEncryption")}
+                  </Label>
                   <Select
                     value={smtp.encryption}
                     onValueChange={(v) =>
@@ -552,7 +556,7 @@ export function ChannelFormDialog({
                       }))
                     }
                   >
-                    <SelectTrigger className="w-full">
+                    <SelectTrigger id="smtp-encryption" className="w-full">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -594,16 +598,21 @@ export function ChannelFormDialog({
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <Label>{t("notifications.channels.eventScope")}</Label>
+                <div className="text-sm leading-none font-medium">
+                  {t("notifications.channels.eventScope")}
+                </div>
                 <p className="text-xs text-muted-foreground">
                   {t("notifications.channels.eventScopeDesc")}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <span className="text-xs text-muted-foreground">
+                <Label
+                  htmlFor="ch-all-events"
+                  className="text-xs font-normal text-muted-foreground"
+                >
                   {t("notifications.channels.receiveAllEvents")}
-                </span>
-                <Switch checked={allEvents} onCheckedChange={setAllEvents} />
+                </Label>
+                <Switch id="ch-all-events" checked={allEvents} onCheckedChange={setAllEvents} />
               </div>
             </div>
 

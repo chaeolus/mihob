@@ -1,5 +1,5 @@
 import { Activity, ChevronDown, ChevronUp, Loader2, Trash2 } from "lucide-react"
-import { useState } from "react"
+import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { FormSwitchCard, PasswordInput } from "@/components/common/FormControls"
 import { Badge } from "@/components/ui/badge"
@@ -96,6 +96,7 @@ export function OutboundItemCard({
   onKeygen: (type: "wireguard" | "masque") => void
 }) {
   const { t } = useTranslation()
+  const baseId = useId()
   const typeLabel = (type: OutboundType) => t(`nodes.form.outbound.types.${type}`)
 
   const currentDialer = (item.dialer_proxy ?? "").trim()
@@ -284,11 +285,14 @@ export function OutboundItemCard({
       </div>
 
       {isExpanded && (
-        <div className="space-y-3 border-t border-border bg-muted/20 px-3 py-3">
+        <div className="space-y-3 border-t border-border bg-muted/20 p-3">
           <div className="grid gap-3 sm:grid-cols-4">
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.name")}</Label>
+              <Label htmlFor={`${baseId}-name`} className="text-xs">
+                {t("nodes.form.outbound.name")}
+              </Label>
               <Input
+                id={`${baseId}-name`}
                 value={item.name}
                 onChange={(e) => onRename(e.target.value)}
                 placeholder="WARP"
@@ -296,7 +300,9 @@ export function OutboundItemCard({
               />
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.type")}</Label>
+              <Label htmlFor={`${baseId}-type`} className="text-xs">
+                {t("nodes.form.outbound.type")}
+              </Label>
               <Select
                 value={item.type}
                 onValueChange={(v) => {
@@ -304,7 +310,7 @@ export function OutboundItemCard({
                   onChangeType(v as OutboundType)
                 }}
               >
-                <SelectTrigger className="h-8 w-full bg-background text-xs">
+                <SelectTrigger id={`${baseId}-type`} className="h-8 w-full bg-background text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -317,7 +323,9 @@ export function OutboundItemCard({
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.ipVersion")}</Label>
+              <Label htmlFor={`${baseId}-ip-version`} className="text-xs">
+                {t("nodes.form.outbound.ipVersion")}
+              </Label>
               <Select
                 value={item.ip_version || "dual"}
                 onValueChange={(v) =>
@@ -326,7 +334,10 @@ export function OutboundItemCard({
                   })
                 }
               >
-                <SelectTrigger className="h-8 w-full bg-background text-xs">
+                <SelectTrigger
+                  id={`${baseId}-ip-version`}
+                  className="h-8 w-full bg-background text-xs"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -343,7 +354,9 @@ export function OutboundItemCard({
               </Select>
             </div>
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.dialerProxy")}</Label>
+              <Label htmlFor={`${baseId}-dialer-proxy`} className="text-xs">
+                {t("nodes.form.outbound.dialerProxy")}
+              </Label>
               <Select
                 value={dialerSelectValue}
                 onValueChange={(v) => {
@@ -361,7 +374,10 @@ export function OutboundItemCard({
                   }
                 }}
               >
-                <SelectTrigger className="h-8 w-full bg-background text-xs">
+                <SelectTrigger
+                  id={`${baseId}-dialer-proxy`}
+                  className="h-8 w-full bg-background text-xs"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -388,8 +404,11 @@ export function OutboundItemCard({
 
           {showCustomDialerInput && (
             <div className="space-y-1">
-              <Label className="text-xs">{t("nodes.form.outbound.dialerProxyCustomLabel")}</Label>
+              <Label htmlFor={`${baseId}-dialer-proxy-custom`} className="text-xs">
+                {t("nodes.form.outbound.dialerProxyCustomLabel")}
+              </Label>
               <Input
+                id={`${baseId}-dialer-proxy-custom`}
                 value={item.dialer_proxy ?? ""}
                 onChange={(e) => onPatch({ dialer_proxy: e.target.value })}
                 placeholder={t("nodes.form.outbound.dialerProxyPlaceholder")}
@@ -419,8 +438,11 @@ export function OutboundItemCard({
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1 sm:col-span-2">
-                  <Label className="text-xs">{t("nodes.form.outbound.server")}</Label>
+                  <Label htmlFor={`${baseId}-server`} className="text-xs">
+                    {t("nodes.form.outbound.server")}
+                  </Label>
                   <Input
+                    id={`${baseId}-server`}
                     value={item.server ?? ""}
                     onChange={(e) => onPatch({ server: e.target.value })}
                     placeholder="127.0.0.1"
@@ -428,8 +450,11 @@ export function OutboundItemCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">{t("nodes.form.outbound.port")}</Label>
+                  <Label htmlFor={`${baseId}-port`} className="text-xs">
+                    {t("nodes.form.outbound.port")}
+                  </Label>
                   <Input
+                    id={`${baseId}-port`}
                     type="number"
                     min={1}
                     max={65535}
@@ -447,8 +472,11 @@ export function OutboundItemCard({
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <Label className="text-xs">{t("nodes.form.outbound.username")}</Label>
+                  <Label htmlFor={`${baseId}-username`} className="text-xs">
+                    {t("nodes.form.outbound.username")}
+                  </Label>
                   <Input
+                    id={`${baseId}-username`}
                     value={item.username ?? ""}
                     onChange={(e) => onPatch({ username: e.target.value })}
                     placeholder={t("nodes.form.outbound.optionalPlaceholder")}
@@ -456,8 +484,11 @@ export function OutboundItemCard({
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">{t("nodes.form.outbound.password")}</Label>
+                  <Label htmlFor={`${baseId}-password`} className="text-xs">
+                    {t("nodes.form.outbound.password")}
+                  </Label>
                   <PasswordInput
+                    id={`${baseId}-password`}
                     value={item.password ?? ""}
                     onChange={(e) => onPatch({ password: e.target.value })}
                     placeholder={t("nodes.form.outbound.optionalPlaceholder")}
@@ -495,12 +526,17 @@ export function OutboundItemCard({
           {item.type === "mihob-node" && (
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-1">
-                <Label className="text-xs">{t("nodes.form.outbound.targetNode")}</Label>
+                <Label htmlFor={`${baseId}-target-node`} className="text-xs">
+                  {t("nodes.form.outbound.targetNode")}
+                </Label>
                 <Select
                   value={selectedNodeValue}
                   onValueChange={(v) => onPatch({ node_ref: v ?? "", inbound_ref: "" })}
                 >
-                  <SelectTrigger className="h-8 w-full bg-background text-xs">
+                  <SelectTrigger
+                    id={`${baseId}-target-node`}
+                    className="h-8 w-full bg-background text-xs"
+                  >
                     <SelectValue placeholder={t("templates.form.selectRefNodePlaceholder")} />
                   </SelectTrigger>
                   <SelectContent>
@@ -513,7 +549,9 @@ export function OutboundItemCard({
                 </Select>
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">{t("nodes.form.outbound.targetInbound")}</Label>
+                <Label htmlFor={`${baseId}-target-inbound`} className="text-xs">
+                  {t("nodes.form.outbound.targetInbound")}
+                </Label>
                 <Select
                   value={selectedInboundValue}
                   onValueChange={(v) =>
@@ -522,7 +560,10 @@ export function OutboundItemCard({
                     })
                   }
                 >
-                  <SelectTrigger className="h-8 w-full bg-background text-xs">
+                  <SelectTrigger
+                    id={`${baseId}-target-inbound`}
+                    className="h-8 w-full bg-background text-xs"
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -542,7 +583,9 @@ export function OutboundItemCard({
             <div className="space-y-3">
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <Label className="text-xs">{t("relays.routeForm.provider")}</Label>
+                  <Label htmlFor={`${baseId}-provider`} className="text-xs">
+                    {t("relays.routeForm.provider")}
+                  </Label>
                   <Select
                     value={item.provider_id ? String(item.provider_id) : ""}
                     onValueChange={(v) =>
@@ -552,7 +595,10 @@ export function OutboundItemCard({
                       })
                     }
                   >
-                    <SelectTrigger className="h-8 w-full bg-background text-xs">
+                    <SelectTrigger
+                      id={`${baseId}-provider`}
+                      className="h-8 w-full bg-background text-xs"
+                    >
                       <SelectValue placeholder={t("relays.routeForm.selectProvider")} />
                     </SelectTrigger>
                     <SelectContent>
@@ -565,14 +611,19 @@ export function OutboundItemCard({
                   </Select>
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">{t("relays.routeForm.chainStrategy")}</Label>
+                  <Label htmlFor={`${baseId}-chain-strategy`} className="text-xs">
+                    {t("relays.routeForm.chainStrategy")}
+                  </Label>
                   <Select
                     value={(item.provider_strategy as ChainStrategy) || "url-test"}
                     onValueChange={(v) =>
                       onPatch({ provider_strategy: (v as ChainStrategy) || "url-test" })
                     }
                   >
-                    <SelectTrigger className="h-8 w-full bg-background text-xs">
+                    <SelectTrigger
+                      id={`${baseId}-chain-strategy`}
+                      className="h-8 w-full bg-background text-xs"
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -589,8 +640,11 @@ export function OutboundItemCard({
                 </div>
               </div>
               <div className="space-y-1">
-                <Label className="text-xs">{t("relays.routeForm.chainFilter")}</Label>
+                <Label htmlFor={`${baseId}-chain-filter`} className="text-xs">
+                  {t("relays.routeForm.chainFilter")}
+                </Label>
                 <Input
+                  id={`${baseId}-chain-filter`}
                   value={item.provider_filter ?? ""}
                   onChange={(e) => onPatch({ provider_filter: e.target.value })}
                   placeholder={t("relays.routeForm.chainFilterPlaceholder")}

@@ -1,12 +1,12 @@
-import { Toaster as Sonner, type ToasterProps } from "sonner"
 import {
   CircleCheckIcon,
   InfoIcon,
-  TriangleAlertIcon,
-  OctagonXIcon,
   Loader2Icon,
+  OctagonXIcon,
+  TriangleAlertIcon,
   XIcon,
 } from "lucide-react"
+import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { useTheme } from "@/lib/theme"
 
 const Toaster = ({ closeButton = true, toastOptions, ...props }: ToasterProps) => {
