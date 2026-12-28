@@ -104,8 +104,8 @@ func populateUserAccessSummary(u *model.User, nodes []model.Node, inboundsByNode
 	u.InboundCount = inboundCount
 }
 
-func (s *Store) ListUsers() ([]model.User, error) {
-	rows, err := s.db.Query(userSelectSQL + ` ORDER BY sort_order ASC, id DESC`)
+func (s *Store) ListUsersRaw() ([]model.User, error) {
+	rows, err := s.rdb().Query(userSelectSQL + ` ORDER BY sort_order ASC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,12 @@ func (s *Store) ListUsers() ([]model.User, error) {
 		}
 		out = append(out, *u)
 	}
-	if err := rows.Err(); err != nil {
+	return out, rows.Err()
+}
+
+func (s *Store) ListUsers() ([]model.User, error) {
+	out, err := s.ListUsersRaw()
+	if err != nil {
 		return nil, err
 	}
 	nodes, byNode, err := s.loadNodesAndInbounds()
@@ -132,21 +137,15 @@ func (s *Store) ListUsers() ([]model.User, error) {
 }
 
 func (s *Store) ReorderUsers(ids []int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, id := range ids {
-		if _, err := tx.Exec(`UPDATE users SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.reorderTable("users", ids)
+}
+
+func (s *Store) GetUserRaw(id int64) (*model.User, error) {
+	return scanUser(s.rdb().QueryRow(userSelectSQL+` WHERE id = ?`, id))
 }
 
 func (s *Store) GetUser(id int64) (*model.User, error) {
-	u, err := scanUser(s.db.QueryRow(userSelectSQL+` WHERE id = ?`, id))
+	u, err := s.GetUserRaw(id)
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +157,12 @@ func (s *Store) GetUser(id int64) (*model.User, error) {
 	return u, nil
 }
 
+func (s *Store) GetUserBySubTokenRaw(token string) (*model.User, error) {
+	return scanUser(s.rdb().QueryRow(userSelectSQL+` WHERE sub_token = ?`, token))
+}
+
 func (s *Store) GetUserBySubToken(token string) (*model.User, error) {
-	u, err := scanUser(s.db.QueryRow(userSelectSQL+` WHERE sub_token = ?`, token))
+	u, err := s.GetUserBySubTokenRaw(token)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +175,7 @@ func (s *Store) GetUserBySubToken(token string) (*model.User, error) {
 }
 
 func (s *Store) GetUserByIdentifier(ident string) (*model.User, error) {
-	u, err := scanUser(s.db.QueryRow(userSelectSQL+` WHERE username = ? OR uuid = ? LIMIT 1`, ident, ident))
+	u, err := scanUser(s.rdb().QueryRow(userSelectSQL+` WHERE username = ? OR uuid = ? LIMIT 1`, ident, ident))
 	if err != nil {
 		return nil, err
 	}
@@ -184,7 +187,7 @@ func (s *Store) ListUsersByNode(nodeID int64) ([]model.User, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.db.Query(userSelectSQL + ` ORDER BY id ASC`)
+	rows, err := s.rdb().Query(userSelectSQL + ` ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +273,7 @@ func (s *Store) UpdateUser(u *model.User) ([]int64, error) {
 	}
 
 	affected := map[int64]struct{}{}
-	if prev, err := s.GetUser(u.ID); err == nil {
+	if prev, err := s.GetUserRaw(u.ID); err == nil {
 		for _, n := range nodes {
 			if prev.AccessPolicy.MatchNode(&n) {
 				affected[n.ID] = struct{}{}
@@ -311,7 +314,7 @@ func (s *Store) UpdateUser(u *model.User) ([]int64, error) {
 }
 
 func (s *Store) DeleteUser(id int64) ([]int64, error) {
-	u, err := s.GetUser(id)
+	u, err := s.GetUserRaw(id)
 	var nids []int64
 	if err == nil && u != nil {
 		if nodes, err := s.ListNodes(); err == nil {

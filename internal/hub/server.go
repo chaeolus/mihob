@@ -7,6 +7,7 @@ import (
 	"html"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -30,26 +31,31 @@ import (
 )
 
 type Server struct {
-	store        *db.Store
-	relay        *relay.Service
-	ws           *WSManager
-	acme         *acme.Manager
-	mihomo       *MihomoReleaseManager
-	notify       *notify.Service
-	scheduler    *Scheduler
-	endpoints    *EndpointResolver
-	geodata      *GeoDataManager
-	rulesets     *RuleSetManager
-	loginLimiter *loginRateLimiter
-	jwtMu        sync.RWMutex
-	jwtSecret    string
-	secretKey    []byte
-	bgWg         sync.WaitGroup
-	webFS        fs.FS
-	version      string
-	dataDir      string
-	configPath   string
-	runtimeCfg   *config.HubConfig
+	store           *db.Store
+	relay           *relay.Service
+	ws              *WSManager
+	acme            *acme.Manager
+	mihomo          *MihomoReleaseManager
+	notify          *notify.Service
+	scheduler       *Scheduler
+	endpoints       *EndpointResolver
+	geodata         *GeoDataManager
+	rulesets        *RuleSetManager
+	loginLimiter    *loginRateLimiter
+	passwordLimiter *loginRateLimiter
+	publicLimiter   *ipRateLimiter
+	wsFailLimiter   *ipRateLimiter
+	maintMu         sync.Mutex
+	jwtMu           sync.RWMutex
+	jwtSecret       string
+	secretKey       []byte
+	bgWg            sync.WaitGroup
+	webFS           fs.FS
+	fileServer      http.Handler
+	version         string
+	dataDir         string
+	configPath      string
+	runtimeCfg      *config.HubConfig
 }
 
 type Config struct {
@@ -62,10 +68,6 @@ type Config struct {
 }
 
 func NewServer(cfg Config) (*Server, error) {
-	jwtSecret, err := cfg.Store.GetSetting("jwt_secret")
-	if err != nil {
-		return nil, err
-	}
 	secretKeyPath := ""
 	if strings.TrimSpace(cfg.DataDir) != "" {
 		secretKeyPath = filepath.Join(cfg.DataDir, "secret.key")
@@ -74,50 +76,70 @@ func NewServer(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	cfg.Store.SetSecretKey(secretKey)
+	jwtSecret, err := cfg.Store.GetSetting("jwt_secret")
+	if err != nil {
+		return nil, err
+	}
 	acmeMgr := acme.NewManager(cfg.DataDir)
 	mihomoMgr := NewMihomoReleaseManager(cfg.Store, cfg.DataDir)
 	notifySvc := notify.NewService(cfg.Store)
 	if cfg.RuntimeConfig != nil && cfg.RuntimeConfig.Security.AllowPrivateWebhook {
-		notify.SetDefaultAllowPrivateWebhook(true)
+		notifySvc.SetAllowPrivateWebhook(true)
 	}
 	relaySvc := relay.NewService(cfg.Store)
+	wsFailLimiter := newIPRateLimiter(time.Minute, 20)
 	wsMgr := NewWSManager(cfg.Store, notifySvc, relaySvc)
+	wsMgr.failLimiter = wsFailLimiter
 	sched := NewScheduler(cfg.Store, wsMgr, acmeMgr, notifySvc, relaySvc)
 
+	var fileServer http.Handler
+	if cfg.WebFS != nil {
+		fileServer = http.FileServer(http.FS(cfg.WebFS))
+	}
+
 	srv := &Server{
-		store:        cfg.Store,
-		relay:        relaySvc,
-		ws:           wsMgr,
-		acme:         acmeMgr,
-		mihomo:       mihomoMgr,
-		notify:       notifySvc,
-		scheduler:    sched,
-		endpoints:    NewEndpointResolver(),
-		geodata:      NewGeoDataManager(cfg.Store, cfg.DataDir),
-		rulesets:     NewRuleSetManager(cfg.Store, mihomoMgr, cfg.DataDir),
-		loginLimiter: newLoginRateLimiter(),
-		jwtSecret:    jwtSecret,
-		secretKey:    secretKey,
-		webFS:        cfg.WebFS,
-		version:      cfg.Version,
-		dataDir:      cfg.DataDir,
-		configPath:   cfg.ConfigPath,
-		runtimeCfg:   cfg.RuntimeConfig,
+		store:           cfg.Store,
+		relay:           relaySvc,
+		ws:              wsMgr,
+		acme:            acmeMgr,
+		mihomo:          mihomoMgr,
+		notify:          notifySvc,
+		scheduler:       sched,
+		endpoints:       NewEndpointResolver(),
+		geodata:         NewGeoDataManager(cfg.Store, cfg.DataDir),
+		rulesets:        NewRuleSetManager(cfg.Store, mihomoMgr, cfg.DataDir),
+		loginLimiter:    newLoginRateLimiter(),
+		passwordLimiter: newLoginRateLimiter(),
+		publicLimiter:   newIPRateLimiter(time.Minute, 60),
+		wsFailLimiter:   wsFailLimiter,
+		jwtSecret:       jwtSecret,
+		secretKey:       secretKey,
+		webFS:           cfg.WebFS,
+		fileServer:      fileServer,
+		version:         cfg.Version,
+		dataDir:         cfg.DataDir,
+		configPath:      cfg.ConfigPath,
+		runtimeCfg:      cfg.RuntimeConfig,
 	}
 	sched.SetRetentionDaysProvider(srv.effectiveTrafficRetentionDays)
 	return srv, nil
 }
 
+func parseEnvBoolTrue(v string) bool {
+	return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+}
+
 func (s *Server) effectiveTrustProxy() bool {
 	if v := strings.TrimSpace(os.Getenv("MIHOB_TRUST_PROXY")); v != "" {
-		return strings.EqualFold(v, "true") || v == "1"
+		return parseEnvBoolTrue(v)
 	}
 	return s.runtimeCfg != nil && s.runtimeCfg.Security.TrustProxy
 }
 
 func (s *Server) effectiveAllowPrivateWebhook() bool {
 	if v := strings.TrimSpace(os.Getenv("MIHOB_ALLOW_PRIVATE_WEBHOOK")); v != "" {
-		return strings.EqualFold(v, "true") || v == "1"
+		return parseEnvBoolTrue(v)
 	}
 	return s.runtimeCfg != nil && s.runtimeCfg.Security.AllowPrivateWebhook
 }
@@ -195,12 +217,25 @@ func (s *Server) Shutdown() {
 	}
 }
 
+func gzipSkipStreamMiddleware(next http.Handler) http.Handler {
+	compressor := middleware.Compress(5)(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/ws/") || strings.HasSuffix(p, "/logs/stream") || strings.Contains(r.Header.Get("Accept"), "text/event-stream") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		compressor.ServeHTTP(w, r)
+	})
+}
+
 func (s *Server) Router() http.Handler {
 	r := chi.NewRouter()
 	r.Use(trustedRealIPMiddlewareWithFlag(s.effectiveTrustProxy()))
 	r.Use(middleware.Recoverer)
 	r.Use(securityHeadersMiddleware)
 	r.Use(s.corsMiddleware)
+	r.Use(gzipSkipStreamMiddleware)
 
 	// ACME HTTP-01 challenge endpoint
 	r.Get("/.well-known/acme-challenge/*", s.acme.ServeHTTPChallenge)
@@ -397,6 +432,10 @@ func (s *Server) handleFallback(w http.ResponseWriter, r *http.Request) {
 				s.serveSPAIndex(w, r)
 				return
 			}
+			if !s.publicLimiter.Allow(clientIPKey(r), time.Now()) {
+				writeError(w, http.StatusTooManyRequests, "too many requests")
+				return
+			}
 			s.serveSubscriptionYAML(w, r, token)
 			return
 		}
@@ -419,7 +458,14 @@ func (s *Server) serveSPA(w http.ResponseWriter, r *http.Request) {
 		stat, _ := f.Stat()
 		_ = f.Close()
 		if stat != nil && !stat.IsDir() {
-			http.FileServer(http.FS(s.webFS)).ServeHTTP(w, r)
+			if strings.HasPrefix(clean, "assets/") {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			if s.fileServer != nil {
+				s.fileServer.ServeHTTP(w, r)
+			} else {
+				http.FileServer(http.FS(s.webFS)).ServeHTTP(w, r)
+			}
 			return
 		}
 	}
@@ -549,8 +595,40 @@ func writeJSON(w http.ResponseWriter, status int, data any) {
 	}
 }
 
+func httpErrorCode(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusServiceUnavailable:
+		return "service_unavailable"
+	default:
+		if status >= 500 {
+			return "internal_error"
+		}
+		return "error"
+	}
+}
+
 func writeError(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]string{"error": msg})
+	writeJSON(w, status, map[string]string{
+		"code":  httpErrorCode(status),
+		"error": msg,
+	})
+}
+
+func writeInternalError(w http.ResponseWriter, op string, err error) {
+	slog.Error("internal api error", "op", op, "err", err)
+	writeError(w, http.StatusInternalServerError, "internal server error")
 }
 
 func decodeJSON(r *http.Request, dst any) error {
@@ -601,7 +679,7 @@ func (s *Server) resolvePublicURL(r *http.Request) string {
 		return strings.TrimRight(strings.TrimSpace(st.HubPublicURL), "/")
 	}
 	scheme := "http"
-	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+	if r.TLS != nil || (s.effectiveTrustProxy() && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 		scheme = "https"
 	}
 	return scheme + "://" + sanitizeRequestHost(r.Host)

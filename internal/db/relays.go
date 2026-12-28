@@ -93,7 +93,7 @@ func normalizeRelayProviderFields(p *model.RelayProvider) {
 }
 
 func (s *Store) ListRelayProviders() ([]model.RelayProvider, error) {
-	rows, err := s.db.Query(`SELECT ` + relayProviderSelectCols + ` FROM relay_providers ORDER BY sort_order ASC, id ASC`)
+	rows, err := s.rdb().Query(`SELECT ` + relayProviderSelectCols + ` FROM relay_providers ORDER BY sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func (s *Store) ListRelayProvidersRaw() ([]model.RelayProvider, error) {
 }
 
 func (s *Store) GetRelayProvider(id int64) (*model.RelayProvider, error) {
-	return scanRelayProvider(s.db.QueryRow(`SELECT `+relayProviderSelectCols+` FROM relay_providers WHERE id = ?`, id), true)
+	return scanRelayProvider(s.rdb().QueryRow(`SELECT `+relayProviderSelectCols+` FROM relay_providers WHERE id = ?`, id), true)
 }
 
 func (s *Store) CreateRelayProvider(p *model.RelayProvider) error {
@@ -200,17 +200,7 @@ func (s *Store) DeleteRelayProvider(id int64) error {
 }
 
 func (s *Store) ReorderRelayProviders(ids []int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, id := range ids {
-		if _, err := tx.Exec(`UPDATE relay_providers SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.reorderTable("relay_providers", ids)
 }
 
 // --- Relay Pools ---
@@ -262,7 +252,7 @@ func normalizeRelayPoolFields(p *model.RelayPool) {
 }
 
 func (s *Store) ListRelayPools() ([]model.RelayPool, error) {
-	rows, err := s.db.Query(`SELECT ` + relayPoolSelectCols + ` FROM relay_pools ORDER BY sort_order ASC, id ASC`)
+	rows, err := s.rdb().Query(`SELECT ` + relayPoolSelectCols + ` FROM relay_pools ORDER BY sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -279,7 +269,7 @@ func (s *Store) ListRelayPools() ([]model.RelayPool, error) {
 }
 
 func (s *Store) GetRelayPool(id int64) (*model.RelayPool, error) {
-	return scanRelayPool(s.db.QueryRow(`SELECT `+relayPoolSelectCols+` FROM relay_pools WHERE id = ?`, id))
+	return scanRelayPool(s.rdb().QueryRow(`SELECT `+relayPoolSelectCols+` FROM relay_pools WHERE id = ?`, id))
 }
 
 func (s *Store) CreateRelayPool(p *model.RelayPool) error {
@@ -392,17 +382,7 @@ func (s *Store) DeleteRelayPool(id int64) error {
 }
 
 func (s *Store) ReorderRelayPools(ids []int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, id := range ids {
-		if _, err := tx.Exec(`UPDATE relay_pools SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.reorderTable("relay_pools", ids)
 }
 
 // --- Relay Routes ---
@@ -508,7 +488,7 @@ func normalizeRelayRouteFields(r *model.RelayRoute) {
 }
 
 func (s *Store) ListRelayRoutes() ([]model.RelayRoute, error) {
-	rows, err := s.db.Query(`SELECT ` + relayRouteSelectCols + ` FROM relay_routes ORDER BY sort_order ASC, id ASC`)
+	rows, err := s.rdb().Query(`SELECT ` + relayRouteSelectCols + ` FROM relay_routes ORDER BY sort_order ASC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +505,7 @@ func (s *Store) ListRelayRoutes() ([]model.RelayRoute, error) {
 }
 
 func (s *Store) GetRelayRoute(id int64) (*model.RelayRoute, error) {
-	return scanRelayRoute(s.db.QueryRow(`SELECT `+relayRouteSelectCols+` FROM relay_routes WHERE id = ?`, id))
+	return scanRelayRoute(s.rdb().QueryRow(`SELECT `+relayRouteSelectCols+` FROM relay_routes WHERE id = ?`, id))
 }
 
 func (s *Store) CreateRelayRoute(r *model.RelayRoute) error {
@@ -602,22 +582,12 @@ func (s *Store) DeleteRelayRoute(id int64) error {
 }
 
 func (s *Store) ReorderRelayRoutes(ids []int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, id := range ids {
-		if _, err := tx.Exec(`UPDATE relay_routes SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.reorderTable("relay_routes", ids)
 }
 
 func (s *Store) HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID int64) (bool, error) {
 	var count int
-	err := s.db.QueryRow(
+	err := s.rdb().QueryRow(
 		`SELECT COUNT(1) FROM relay_routes WHERE mode = 'node' AND entry_node_id = ? AND entry_port = ? AND id != ?`,
 		nodeID, port, excludeRouteID,
 	).Scan(&count)
@@ -626,7 +596,7 @@ func (s *Store) HasRelayRoutePortConflict(nodeID int64, port int, excludeRouteID
 
 func (s *Store) HasInboundPortConflict(nodeID int64, port int, excludeInboundID int64) (bool, error) {
 	var count int
-	err := s.db.QueryRow(
+	err := s.rdb().QueryRow(
 		`SELECT COUNT(1) FROM inbounds WHERE node_id = ? AND port = ? AND id != ?`,
 		nodeID, port, excludeInboundID,
 	).Scan(&count)

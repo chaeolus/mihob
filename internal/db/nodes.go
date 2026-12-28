@@ -81,7 +81,7 @@ FROM nodes n
 `
 
 func (s *Store) ListNodes() ([]model.Node, error) {
-	rows, err := s.db.Query(nodeSelectSQL + ` ORDER BY n.sort_order ASC, n.id DESC`)
+	rows, err := s.rdb().Query(nodeSelectSQL + ` ORDER BY n.sort_order ASC, n.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -98,25 +98,15 @@ func (s *Store) ListNodes() ([]model.Node, error) {
 }
 
 func (s *Store) ReorderNodes(ids []int64) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	for i, id := range ids {
-		if _, err := tx.Exec(`UPDATE nodes SET sort_order = ? WHERE id = ?`, i+1, id); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.reorderTable("nodes", ids)
 }
 
 func (s *Store) GetNode(id int64) (*model.Node, error) {
-	return scanNode(s.db.QueryRow(nodeSelectSQL+` WHERE n.id = ?`, id))
+	return scanNode(s.rdb().QueryRow(nodeSelectSQL+` WHERE n.id = ?`, id))
 }
 
 func (s *Store) GetNodeByToken(token string) (*model.Node, error) {
-	return scanNode(s.db.QueryRow(nodeSelectSQL+` WHERE n.token = ?`, token))
+	return scanNode(s.rdb().QueryRow(nodeSelectSQL+` WHERE n.token = ?`, token))
 }
 
 func (s *Store) CreateNode(n *model.Node) error {
@@ -190,9 +180,9 @@ func (s *Store) ListNodeIDsByServerTemplate(templateID int64, includeDefaultNode
 		err  error
 	)
 	if includeDefaultNodes {
-		rows, err = s.db.Query(`SELECT id FROM nodes WHERE server_template_id = ? OR server_template_id IS NULL`, templateID)
+		rows, err = s.rdb().Query(`SELECT id FROM nodes WHERE server_template_id = ? OR server_template_id IS NULL`, templateID)
 	} else {
-		rows, err = s.db.Query(`SELECT id FROM nodes WHERE server_template_id = ?`, templateID)
+		rows, err = s.rdb().Query(`SELECT id FROM nodes WHERE server_template_id = ?`, templateID)
 	}
 	if err != nil {
 		return nil, err
@@ -273,43 +263,52 @@ func (s *Store) DeleteNode(id int64) error {
 		return err
 	}
 
-	// Clean stale node/inbound references in users.access_policy JSON.
+	if err := pruneUserAccessPolicyRefsTx(tx, id, removedInbounds); err != nil {
+		return err
+	}
+
+	return tx.Commit()
+}
+
+func pruneUserAccessPolicyRefsTx(tx *sql.Tx, removedNodeID int64, removedInbounds map[int64]bool) error {
 	type policyUpdate struct {
 		userID int64
 		raw    string
 	}
 	var updates []policyUpdate
-	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
-		defer uRows.Close()
-		for uRows.Next() {
-			var uid int64
-			var raw string
-			if uRows.Scan(&uid, &raw) != nil || raw == "" || raw == "{}" {
-				continue
-			}
-			var pol model.AccessPolicy
-			if json.Unmarshal([]byte(raw), &pol) != nil {
-				continue
-			}
-			if pol.PruneRemovedRefs(id, removedInbounds) {
-				if encoded, mErr := json.Marshal(pol); mErr == nil {
-					updates = append(updates, policyUpdate{userID: uid, raw: string(encoded)})
-				}
-			}
-		}
-		if uErr := uRows.Err(); uErr != nil {
-			return uErr
-		}
-		_ = uRows.Close()
+	uRows, qErr := tx.Query(`SELECT id, access_policy FROM users WHERE access_policy != '' AND access_policy != '{}'`)
+	if qErr != nil {
+		return qErr
 	}
+	defer uRows.Close()
+	for uRows.Next() {
+		var uid int64
+		var raw string
+		if uRows.Scan(&uid, &raw) != nil || raw == "" || raw == "{}" {
+			continue
+		}
+		var pol model.AccessPolicy
+		if json.Unmarshal([]byte(raw), &pol) != nil {
+			continue
+		}
+		if pol.PruneRemovedRefs(removedNodeID, removedInbounds) {
+			if encoded, mErr := json.Marshal(pol); mErr == nil {
+				updates = append(updates, policyUpdate{userID: uid, raw: string(encoded)})
+			}
+		}
+	}
+	if uErr := uRows.Err(); uErr != nil {
+		return uErr
+	}
+	_ = uRows.Close()
+
 	now := time.Now().UTC()
 	for _, up := range updates {
 		if _, err := tx.Exec(`UPDATE users SET access_policy = ?, updated_at = ? WHERE id = ?`, up.raw, now, up.userID); err != nil {
 			return err
 		}
 	}
-
-	return tx.Commit()
+	return nil
 }
 
 func (s *Store) ResetNodeTraffic(id int64) error {
@@ -400,7 +399,7 @@ func scanInbound(row interface{ Scan(...any) error }) (*model.Inbound, error) {
 const inboundSelectCols = `id, node_id, name, tag, tags, protocol, listen, port, cert_id, enabled, traffic_used, upload_used, download_used, settings, created_at, updated_at`
 
 func (s *Store) ListAllInbounds() ([]model.Inbound, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rdb().Query(
 		`SELECT ` + inboundSelectCols + ` FROM inbounds ORDER BY node_id ASC, sort_order ASC, id ASC`,
 	)
 	if err != nil {
@@ -419,7 +418,7 @@ func (s *Store) ListAllInbounds() ([]model.Inbound, error) {
 }
 
 func (s *Store) ListInboundsByNode(nodeID int64) ([]model.Inbound, error) {
-	rows, err := s.db.Query(
+	rows, err := s.rdb().Query(
 		`SELECT `+inboundSelectCols+` FROM inbounds WHERE node_id = ? ORDER BY sort_order ASC, id ASC`, nodeID,
 	)
 	if err != nil {
@@ -452,7 +451,7 @@ func (s *Store) ReorderInbounds(nodeID int64, ids []int64) error {
 }
 
 func (s *Store) GetInbound(id int64) (*model.Inbound, error) {
-	return scanInbound(s.db.QueryRow(
+	return scanInbound(s.rdb().QueryRow(
 		`SELECT `+inboundSelectCols+` FROM inbounds WHERE id = ?`, id,
 	))
 }
@@ -512,42 +511,8 @@ func (s *Store) DeleteInbound(id int64) error {
 		return err
 	}
 
-	// Prune stale inbound references from users.access_policy JSON.
-	removedInbounds := map[int64]bool{id: true}
-	type policyUpdate struct {
-		userID int64
-		raw    string
-	}
-	var updates []policyUpdate
-	if uRows, qErr := tx.Query(`SELECT id, access_policy FROM users`); qErr == nil {
-		defer uRows.Close()
-		for uRows.Next() {
-			var uid int64
-			var raw string
-			if uRows.Scan(&uid, &raw) != nil || raw == "" || raw == "{}" {
-				continue
-			}
-			var pol model.AccessPolicy
-			if json.Unmarshal([]byte(raw), &pol) != nil {
-				continue
-			}
-			if pol.PruneRemovedRefs(0, removedInbounds) {
-				if encoded, mErr := json.Marshal(pol); mErr == nil {
-					updates = append(updates, policyUpdate{userID: uid, raw: string(encoded)})
-				}
-			}
-		}
-		if uErr := uRows.Err(); uErr != nil {
-			_ = uRows.Close()
-			return uErr
-		}
-		_ = uRows.Close()
-	}
-	now := time.Now().UTC()
-	for _, up := range updates {
-		if _, err := tx.Exec(`UPDATE users SET access_policy = ?, updated_at = ? WHERE id = ?`, up.raw, now, up.userID); err != nil {
-			return err
-		}
+	if err := pruneUserAccessPolicyRefsTx(tx, 0, map[int64]bool{id: true}); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -564,7 +529,7 @@ func (s *Store) AddInboundTraffic(id, up, down int64) error {
 }
 
 func (s *Store) ListNodeIDsByCert(certID int64) ([]int64, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT node_id FROM inbounds WHERE cert_id = ?`, certID)
+	rows, err := s.rdb().Query(`SELECT DISTINCT node_id FROM inbounds WHERE cert_id = ?`, certID)
 	if err != nil {
 		return nil, err
 	}

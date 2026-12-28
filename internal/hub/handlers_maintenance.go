@@ -48,9 +48,14 @@ func (s *Server) handleGetDatabaseStats(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleVacuumDatabase(w http.ResponseWriter, r *http.Request) {
+	if !s.maintMu.TryLock() {
+		writeError(w, http.StatusConflict, "another database maintenance operation is in progress")
+		return
+	}
+	defer s.maintMu.Unlock()
 	beforeBytes, afterBytes, err := s.store.VacuumAndCheckpoint()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "database.vacuum", err)
 		return
 	}
 	stats, err := s.store.GetDatabaseStats()
@@ -260,7 +265,7 @@ func (s *Server) handleCleanupDatabase(w http.ResponseWriter, r *http.Request) {
 		}
 		var affectedNodes []int64
 		if s.ws != nil {
-			if _, g, gErr := s.ws.BuildServerGenOptions(); gErr == nil && g != nil {
+			if g, gErr := s.ws.BuildTopologyEdgesOnly(); gErr == nil && g != nil {
 				for _, n := range nodes {
 					if matchesExpiredTarget(n) {
 						affectedNodes = append(affectedNodes, g.TargetsByNode[n.ID]...)

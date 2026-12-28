@@ -78,20 +78,20 @@ func (s *Scheduler) Start(ctx context.Context) {
 		case <-ticker.C:
 			s.tickExpirationAndResetsWithContext(ctx)
 		case <-acmeTicker.C:
-			s.runACMERenewAsync()
+			s.runACMERenewAsync(ctx)
 		case <-pruneTicker.C:
 			s.runTrafficPruneAsync()
 		}
 	}
 }
 
-func (s *Scheduler) runACMERenewAsync() {
+func (s *Scheduler) runACMERenewAsync(ctx context.Context) {
 	if !s.acmeRenewing.CompareAndSwap(false, true) {
 		return
 	}
 	s.wg.Go(func() {
 		defer s.acmeRenewing.Store(false)
-		s.tickACMERenew()
+		s.tickACMERenew(ctx)
 	})
 }
 
@@ -187,16 +187,22 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 		for nid, idents := range nodesToSync {
 			delete(nodesToRestore, nid)
 			if s.ws != nil {
-				_ = s.ws.PushConfigToNode(nid)
 				_ = s.ws.KickUsersOnNode(nid, idents)
 			}
 		}
-		if len(nodesToRestore) > 0 && s.ws != nil {
-			restoreIDs := make([]int64, 0, len(nodesToRestore))
-			for nid := range nodesToRestore {
-				restoreIDs = append(restoreIDs, nid)
+		batchSync := make(map[int64]struct{}, len(nodesToSync)+len(nodesToRestore))
+		for nid := range nodesToSync {
+			batchSync[nid] = struct{}{}
+		}
+		for nid := range nodesToRestore {
+			batchSync[nid] = struct{}{}
+		}
+		if len(batchSync) > 0 && s.ws != nil {
+			ids := make([]int64, 0, len(batchSync))
+			for nid := range batchSync {
+				ids = append(ids, nid)
 			}
-			s.ws.PushConfigToNodes(restoreIDs)
+			s.ws.PushConfigToNodes(ids)
 		}
 	}
 
@@ -208,6 +214,7 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 	nodes, err := s.store.ListNodes()
 	if err == nil {
 		liveNodeIDs := make(map[int64]bool, len(nodes))
+		nodeSyncSet := make(map[int64]struct{})
 		for i := range nodes {
 			n := nodes[i]
 			liveNodeIDs[n.ID] = true
@@ -217,8 +224,8 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 				if err := s.store.UpdateNodeExpireAt(n.ID, nextExp); err == nil {
 					log.Printf("[scheduler] auto-renewed node #%d (%s) expire_at -> %s", n.ID, n.Name, nextExp.Format(time.RFC3339))
 					n.ExpireAt = &nextExp
-					if prev, exists := s.knownNodeActive[n.ID]; exists && !prev && n.IsActive(now) && s.ws != nil {
-						s.ws.PushConfigToNodes([]int64{n.ID})
+					if prev, exists := s.knownNodeActive[n.ID]; exists && !prev && n.IsActive(now) {
+						nodeSyncSet[n.ID] = struct{}{}
 					}
 				}
 			}
@@ -229,7 +236,7 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 				if graceElapsed && (s.ws == nil || !s.ws.IsNodeOnline(n.ID)) {
 					var affected []int64
 					if s.ws != nil {
-						if _, g, gErr := s.ws.BuildServerGenOptions(); gErr == nil && g != nil {
+						if g, gErr := s.ws.BuildTopologyEdgesOnly(); gErr == nil && g != nil {
 							affected = append(affected, g.TargetsByNode[n.ID]...)
 							affected = append(affected, g.ReferrersByNode[n.ID]...)
 						}
@@ -238,10 +245,12 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 						log.Printf("[scheduler] auto-deleted expired offline node #%d (%s) after %d-day grace period", n.ID, n.Name, expireDeleteDays)
 						delete(liveNodeIDs, n.ID)
 						delete(s.knownNodeActive, n.ID)
+						delete(nodeSyncSet, n.ID)
 						if s.ws != nil {
 							s.ws.DisconnectNode(n.ID)
-							if len(affected) > 0 {
-								s.ws.PushConfigToNodes(affected)
+							s.ws.DeleteNodePushLock(n.ID)
+							for _, nid := range affected {
+								nodeSyncSet[nid] = struct{}{}
 							}
 						}
 						if s.notify != nil {
@@ -259,9 +268,7 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 				if !active && n.IsExpired(now) {
 					log.Printf("[scheduler] node #%d (%s) expired, stopping listeners and syncing relays", n.ID, n.Name)
 				}
-				if s.ws != nil {
-					s.ws.PushConfigToNodes([]int64{n.ID})
-				}
+				nodeSyncSet[n.ID] = struct{}{}
 			}
 			s.knownNodeActive[n.ID] = active
 
@@ -275,14 +282,27 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 			wasExceeded := n.IsQuotaExceeded()
 			if err := s.store.ResetNodeTraffic(n.ID); err == nil {
 				log.Printf("[scheduler] monthly reset traffic for node #%d (%s)", n.ID, n.Name)
-				if wasExceeded && s.ws != nil {
-					s.ws.PushConfigToNodes([]int64{n.ID})
+				if wasExceeded {
+					nodeSyncSet[n.ID] = struct{}{}
 				}
 			}
 		}
 		for id := range s.knownNodeActive {
 			if !liveNodeIDs[id] {
 				delete(s.knownNodeActive, id)
+			}
+		}
+		if len(nodeSyncSet) > 0 && s.ws != nil {
+			ids := make([]int64, 0, len(nodeSyncSet))
+			for nid := range nodeSyncSet {
+				if liveNodeIDs[nid] {
+					ids = append(ids, nid)
+				} else if _, err := s.store.GetNode(nid); err == nil {
+					ids = append(ids, nid)
+				}
+			}
+			if len(ids) > 0 {
+				s.ws.PushConfigToNodes(ids)
 			}
 		}
 	}
@@ -327,9 +347,12 @@ func (s *Scheduler) tickExpirationAndResetsWithContext(parentCtx context.Context
 	}
 }
 
-func (s *Scheduler) tickACMERenew() {
+func (s *Scheduler) tickACMERenew(ctx context.Context) {
 	if s.acme == nil {
 		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	renewBefore := time.Now().UTC().Add(30 * 24 * time.Hour)
 	certs, err := s.store.ListAutoRenewCerts(renewBefore)
@@ -337,8 +360,11 @@ func (s *Scheduler) tickACMERenew() {
 		return
 	}
 	for _, c := range certs {
+		if ctx.Err() != nil {
+			return
+		}
 		log.Printf("[acme] auto-renewing certificate #%d (%s)", c.ID, c.Domain)
-		res, err := s.acme.Issue(acme.IssueRequest{
+		res, err := s.acme.Issue(ctx, acme.IssueRequest{
 			Domain:      c.Domain,
 			SANs:        c.SANs,
 			Email:       c.ACMEEmail,

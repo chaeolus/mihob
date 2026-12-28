@@ -3,6 +3,7 @@ package mihomogen
 import (
 	"fmt"
 	"math"
+	"net"
 	"strings"
 	"time"
 
@@ -76,29 +77,41 @@ func RenderUserSubscriptionComplete(
 	hiddenGroups := make([]map[string]any, 0)
 	seenHiddenProxy := map[string]bool{}
 	seenHiddenGroup := map[string]bool{}
+	usedNames := map[string]bool{}
 	nameCount := map[string]int{}
 
 	uniqueName := func(base string) string {
-		nameCount[base]++
-		if nameCount[base] > 1 {
-			return fmt.Sprintf("%s #%d", base, nameCount[base])
+		if !usedNames[base] {
+			usedNames[base] = true
+			nameCount[base] = 1
+			return base
 		}
-		return base
+		n := max(nameCount[base], 1)
+		for {
+			n++
+			cand := fmt.Sprintf("%s #%d", base, n)
+			if !usedNames[cand] {
+				nameCount[base] = n
+				usedNames[cand] = true
+				return cand
+			}
+		}
 	}
 
 	now := time.Now().UTC()
-	relayState := relay.ClusterState{
+	relayIdx := relay.BuildClusterIndex(relay.ClusterState{
 		Nodes:     allNodes,
 		Pools:     relayPools,
 		Providers: relayProviders,
 		Routes:    relayRoutes,
-	}
+	})
+	compiledPolicy := user.AccessPolicy.Compile()
 
 	for _, nw := range nodes {
 		if !nw.Node.IsActive(now) {
 			continue
 		}
-		if !user.AccessPolicy.MatchNode(&nw.Node) {
+		if !compiledPolicy.MatchNode(&nw.Node) {
 			continue
 		}
 		allowedInbounds := make([]model.Inbound, 0, len(nw.Inbounds))
@@ -106,7 +119,7 @@ func RenderUserSubscriptionComplete(
 			if !in.Enabled {
 				continue
 			}
-			if !user.AccessPolicy.MatchInbound(&in) {
+			if !compiledPolicy.MatchInbound(&in) {
 				continue
 			}
 			allowedInbounds = append(allowedInbounds, in)
@@ -154,8 +167,8 @@ func RenderUserSubscriptionComplete(
 				}
 			}
 
-			for _, entry := range relay.PlanClientEntries(&nw.Node, &in, baseName, relayState, now) {
-				if !user.AccessPolicy.MatchRouteTags(entry.RouteTags) {
+			for _, entry := range relay.PlanClientEntriesWithIndex(&nw.Node, &in, baseName, relayIdx, now) {
+				if !compiledPolicy.MatchRouteTags(entry.RouteTags) {
 					continue
 				}
 				finalName := uniqueName(entry.Name)
@@ -520,7 +533,11 @@ func buildClientProxyBase(
 	if len(in.Settings.RealityServerNames) > 0 && in.Settings.RealityServerNames[0] != "" {
 		realitySNI = in.Settings.RealityServerNames[0]
 	} else if in.Settings.RealityDest != "" {
-		realitySNI = strings.Split(in.Settings.RealityDest, ":")[0]
+		if h, _, err := net.SplitHostPort(in.Settings.RealityDest); err == nil {
+			realitySNI = h
+		} else {
+			realitySNI = strings.Trim(in.Settings.RealityDest, "[]")
+		}
 	}
 
 	switch in.Protocol {
@@ -843,7 +860,12 @@ func buildClientProxyBase(
 	case model.ProtoShadowQuic:
 		sqSNI := strings.TrimSpace(in.Settings.ShadowQuicJLSSNI)
 		if sqSNI == "" && strings.TrimSpace(in.Settings.ShadowQuicJLSAddr) != "" {
-			sqSNI = strings.Split(strings.TrimSpace(in.Settings.ShadowQuicJLSAddr), ":")[0]
+			raw := strings.TrimSpace(in.Settings.ShadowQuicJLSAddr)
+			if h, _, err := net.SplitHostPort(raw); err == nil {
+				sqSNI = h
+			} else {
+				sqSNI = strings.Trim(raw, "[]")
+			}
 		}
 		if sqSNI == "" {
 			sqSNI = sni

@@ -1,11 +1,9 @@
 package hub
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"log"
-	"math"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -20,7 +18,6 @@ import (
 	"github.com/mihob/mihob/internal/notify"
 	"github.com/mihob/mihob/internal/protocol"
 	"github.com/mihob/mihob/internal/relay"
-	"github.com/mihob/mihob/internal/warp"
 )
 
 type NodeRuntime struct {
@@ -49,6 +46,7 @@ type AgentConn struct {
 	NodeID            int64
 	Conn              *websocket.Conn
 	sendCh            chan *protocol.Envelope
+	trafficCh         chan protocol.TrafficReportPayload
 	done              chan struct{}
 	closeOnce         sync.Once
 	runtime           NodeRuntime
@@ -56,25 +54,31 @@ type AgentConn struct {
 	lastPersistedVer  string
 }
 
-func newAgentConn(nodeID int64, conn *websocket.Conn) *AgentConn {
+func newAgentConn(nodeID int64, conn *websocket.Conn, onTraffic func(int64, *protocol.TrafficReportPayload)) *AgentConn {
 	ac := &AgentConn{
-		NodeID: nodeID,
-		Conn:   conn,
-		sendCh: make(chan *protocol.Envelope, 64),
-		done:   make(chan struct{}),
+		NodeID:    nodeID,
+		Conn:      conn,
+		sendCh:    make(chan *protocol.Envelope, 64),
+		trafficCh: make(chan protocol.TrafficReportPayload, 16),
+		done:      make(chan struct{}),
 		runtime: NodeRuntime{
 			Online:      true,
 			ConnectedAt: time.Now().UTC(),
 		},
 	}
 	go ac.writeLoop()
+	if onTraffic != nil {
+		go ac.trafficLoop(onTraffic)
+	}
 	return ac
 }
 
 func (a *AgentConn) Close() {
 	a.closeOnce.Do(func() {
 		close(a.done)
-		_ = a.Conn.Close()
+		if a.Conn != nil {
+			_ = a.Conn.Close()
+		}
 	})
 }
 
@@ -89,6 +93,17 @@ func (a *AgentConn) writeLoop() {
 				a.Close()
 				return
 			}
+		}
+	}
+}
+
+func (a *AgentConn) trafficLoop(onTraffic func(int64, *protocol.TrafficReportPayload)) {
+	for {
+		select {
+		case <-a.done:
+			return
+		case rep := <-a.trafficCh:
+			onTraffic(a.NodeID, &rep)
 		}
 	}
 }
@@ -109,6 +124,23 @@ func (a *AgentConn) Send(env *protocol.Envelope) error {
 	}
 }
 
+func (a *AgentConn) EnqueueTraffic(rep protocol.TrafficReportPayload) bool {
+	select {
+	case <-a.done:
+		return false
+	default:
+	}
+	select {
+	case <-a.done:
+		return false
+	case a.trafficCh <- rep:
+		return true
+	default:
+		slog.Warn("agent traffic queue full, dropping report", "node_id", a.NodeID)
+		return false
+	}
+}
+
 type logSession struct {
 	nodeID int64
 	ch     chan protocol.LogEventPayload
@@ -119,6 +151,7 @@ type WSManager struct {
 	store         *db.Store
 	notify        *notify.Service
 	relay         *relay.Service
+	failLimiter   *ipRateLimiter
 	mu            sync.RWMutex
 	conns         map[int64]*AgentConn
 	pendingWARP   map[string]chan protocol.WARPRegisterAckPayload
@@ -129,6 +162,7 @@ type WSManager struct {
 	logSessions   map[string]*logSession
 	pushLocksMu   sync.Mutex
 	nodePushLocks map[int64]*sync.Mutex
+	pushWg        sync.WaitGroup
 
 	upgrader websocket.Upgrader
 }
@@ -166,6 +200,12 @@ func (m *WSManager) nodePushLock(nodeID int64) *sync.Mutex {
 		m.nodePushLocks[nodeID] = lk
 	}
 	return lk
+}
+
+func (m *WSManager) DeleteNodePushLock(nodeID int64) {
+	m.pushLocksMu.Lock()
+	delete(m.nodePushLocks, nodeID)
+	m.pushLocksMu.Unlock()
 }
 
 func (m *WSManager) GetRuntime(nodeID int64) NodeRuntime {
@@ -213,8 +253,10 @@ func (m *WSManager) EnrichNode(n *model.Node) {
 }
 
 const (
-	agentReadTimeout = 30 * time.Second
-	hubWSReadLimit   = 2 * 1024 * 1024 // 2 MiB max frame from agent
+	agentReadTimeout         = 30 * time.Second
+	hubWSReadLimit           = protocol.MaxHubWSReadBytes
+	maxHubLogSessionsPerNode = 8
+	maxConcurrentConfigPush  = 12
 )
 
 func (m *WSManager) DisconnectNode(nodeID int64) {
@@ -240,9 +282,24 @@ func (m *WSManager) CloseAll() {
 	for _, ac := range conns {
 		ac.Close()
 	}
+	done := make(chan struct{})
+	go func() {
+		m.pushWg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+	}
 }
 
 func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPKey(r)
+	if m.failLimiter != nil && m.failLimiter.IsLimited(ip, time.Now()) {
+		http.Error(w, "too many failed auth attempts", http.StatusTooManyRequests)
+		return
+	}
+
 	token := strings.TrimSpace(r.Header.Get("X-Node-Token"))
 	if token == "" {
 		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
@@ -250,23 +307,29 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if token == "" {
+		if m.failLimiter != nil {
+			m.failLimiter.Record(ip, time.Now())
+		}
 		http.Error(w, "missing node token", http.StatusUnauthorized)
 		return
 	}
 	node, err := m.store.GetNodeByToken(token)
 	if err != nil {
+		if m.failLimiter != nil {
+			m.failLimiter.Record(ip, time.Now())
+		}
 		http.Error(w, "invalid node token", http.StatusUnauthorized)
 		return
 	}
 
 	conn, err := m.upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Printf("[ws] upgrade error for node %d: %v", node.ID, err)
+		slog.Warn("ws upgrade error", "node_id", node.ID, "err", err)
 		return
 	}
 
 	conn.SetReadLimit(hubWSReadLimit)
-	ac := newAgentConn(node.ID, conn)
+	ac := newAgentConn(node.ID, conn, m.processTrafficReport)
 
 	m.mu.Lock()
 	if old, exists := m.conns[node.ID]; exists {
@@ -275,9 +338,9 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	m.conns[node.ID] = ac
 	m.mu.Unlock()
 
-	log.Printf("[ws] node #%d (%s) connected from %s", node.ID, node.Name, r.RemoteAddr)
+	slog.Info("agent connected", "node_id", node.ID, "node_name", node.Name, "remote", r.RemoteAddr)
 	if err := m.store.TouchNodeSeen(node.ID, ""); err != nil {
-		log.Printf("[ws] touch node #%d seen on connect failed: %v", node.ID, err)
+		slog.Warn("touch node seen on connect failed", "node_id", node.ID, "err", err)
 	} else {
 		m.mu.Lock()
 		ac.lastSeenPersisted = time.Now()
@@ -288,11 +351,11 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Immediately push latest config upon connect
-	go func() {
+	m.pushWg.Go(func() {
 		if err := m.PushConfigToNode(node.ID); err != nil {
-			log.Printf("[ws] initial push config to node %d failed: %v", node.ID, err)
+			slog.Warn("initial push config failed", "node_id", node.ID, "err", err)
 		}
-	}()
+	})
 
 	defer func() {
 		wasActive := false
@@ -314,8 +377,10 @@ func (m *WSManager) HandleAgentWS(w http.ResponseWriter, r *http.Request) {
 		lastVer = ac.runtime.MihomoVersion
 		m.mu.Unlock()
 		ac.Close()
-		_ = m.store.TouchNodeSeen(node.ID, lastVer)
-		log.Printf("[ws] node #%d (%s) disconnected", node.ID, node.Name)
+		if err := m.store.TouchNodeSeen(node.ID, lastVer); err != nil {
+			slog.Warn("touch node seen on disconnect failed", "node_id", node.ID, "err", err)
+		}
+		slog.Info("agent disconnected", "node_id", node.ID, "node_name", node.Name)
 		if wasActive && m.notify != nil {
 			m.notify.OnNodeDisconnected(node)
 		}
@@ -339,160 +404,102 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 	switch env.Type {
 	case protocol.MsgPing:
 		if pong, err := protocol.NewEnvelope(protocol.MsgPong, env.RequestID, nil); err == nil {
-			_ = ac.Send(pong)
+			if sendErr := ac.Send(pong); sendErr != nil {
+				slog.Warn("send pong failed", "node_id", ac.NodeID, "err", sendErr)
+			}
 		}
 
 	case protocol.MsgHello:
 		var p protocol.HelloPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil {
-			m.mu.Lock()
-			ac.runtime.MihomoVersion = p.MihomoVersion
-			ac.runtime.OS = p.OS
-			ac.runtime.Arch = p.Arch
-			m.mu.Unlock()
-			_ = m.store.UpdateNodeAgentInfo(ac.NodeID, p.AgentVersion, p.MihomoVersion)
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			slog.Warn("unmarshal hello failed", "node_id", ac.NodeID, "err", err)
+			return
+		}
+		m.mu.Lock()
+		ac.runtime.MihomoVersion = p.MihomoVersion
+		ac.runtime.OS = p.OS
+		ac.runtime.Arch = p.Arch
+		m.mu.Unlock()
+		if err := m.store.UpdateNodeAgentInfo(ac.NodeID, p.AgentVersion, p.MihomoVersion); err != nil {
+			slog.Warn("update node agent info failed", "node_id", ac.NodeID, "err", err)
 		}
 
 	case protocol.MsgHeartbeat:
 		var p protocol.HeartbeatPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil {
-			m.mu.Lock()
-			ac.runtime.MihomoRunning = p.MihomoRunning
-			ac.runtime.MihomoVersion = p.MihomoVersion
-			ac.runtime.CPUPercent = p.CPUPercent
-			ac.runtime.MemUsed = p.MemUsed
-			ac.runtime.MemTotal = p.MemTotal
-			ac.runtime.MihomoMemUsed = p.MihomoMemUsed
-			ac.runtime.ActiveConnections = p.ActiveConnections
-			ac.runtime.UpRate = p.UpRate
-			ac.runtime.DownRate = p.DownRate
-			ac.runtime.NicUpRate = p.NicUpRate
-			ac.runtime.NicDownRate = p.NicDownRate
-			ac.runtime.UptimeSec = p.UptimeSec
-			ac.runtime.DetectedInterface = p.NicName
-			ac.runtime.AvailableInterfaces = p.AvailableInterfaces
-			ac.runtime.ConfigHash = p.ConfigHash
-			shouldPersist := time.Since(ac.lastSeenPersisted) >= 60*time.Second ||
-				(p.MihomoVersion != "" && p.MihomoVersion != ac.lastPersistedVer)
-			if shouldPersist {
-				ac.lastSeenPersisted = time.Now()
-				if p.MihomoVersion != "" {
-					ac.lastPersistedVer = p.MihomoVersion
-				}
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			slog.Warn("unmarshal heartbeat failed", "node_id", ac.NodeID, "err", err)
+			return
+		}
+		m.mu.Lock()
+		ac.runtime.MihomoRunning = p.MihomoRunning
+		ac.runtime.MihomoVersion = p.MihomoVersion
+		ac.runtime.CPUPercent = p.CPUPercent
+		ac.runtime.MemUsed = p.MemUsed
+		ac.runtime.MemTotal = p.MemTotal
+		ac.runtime.MihomoMemUsed = p.MihomoMemUsed
+		ac.runtime.ActiveConnections = p.ActiveConnections
+		ac.runtime.UpRate = p.UpRate
+		ac.runtime.DownRate = p.DownRate
+		ac.runtime.NicUpRate = p.NicUpRate
+		ac.runtime.NicDownRate = p.NicDownRate
+		ac.runtime.UptimeSec = p.UptimeSec
+		ac.runtime.DetectedInterface = p.NicName
+		ac.runtime.AvailableInterfaces = p.AvailableInterfaces
+		ac.runtime.ConfigHash = p.ConfigHash
+		shouldPersist := time.Since(ac.lastSeenPersisted) >= 60*time.Second ||
+			(p.MihomoVersion != "" && p.MihomoVersion != ac.lastPersistedVer)
+		if shouldPersist {
+			ac.lastSeenPersisted = time.Now()
+			if p.MihomoVersion != "" {
+				ac.lastPersistedVer = p.MihomoVersion
 			}
-			m.mu.Unlock()
-			if shouldPersist {
-				if err := m.store.TouchNodeSeen(ac.NodeID, p.MihomoVersion); err != nil {
-					log.Printf("[ws] touch node #%d seen failed: %v", ac.NodeID, err)
-				}
+		}
+		m.mu.Unlock()
+		if shouldPersist {
+			if err := m.store.TouchNodeSeen(ac.NodeID, p.MihomoVersion); err != nil {
+				slog.Warn("touch node seen failed", "node_id", ac.NodeID, "err", err)
 			}
 		}
 
 	case protocol.MsgConfigAck:
 		var p protocol.ConfigAckPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil {
-			if p.Success {
-				_ = m.store.UpdateNodeConfigStatus(ac.NodeID, p.ConfigHash, "synced", "")
-			} else {
-				_ = m.store.UpdateNodeConfigStatus(ac.NodeID, p.ConfigHash, "error", p.Error)
-				if m.notify != nil {
-					if n, err := m.store.GetNode(ac.NodeID); err == nil {
-						m.notify.NotifyNodeConfigError(n, p.Error)
-					}
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			slog.Warn("unmarshal config_ack failed", "node_id", ac.NodeID, "err", err)
+			return
+		}
+		if p.Success {
+			if err := m.store.UpdateNodeConfigStatus(ac.NodeID, p.ConfigHash, "synced", ""); err != nil {
+				slog.Warn("update node config synced failed", "node_id", ac.NodeID, "err", err)
+			}
+		} else {
+			if err := m.store.UpdateNodeConfigStatus(ac.NodeID, p.ConfigHash, "error", p.Error); err != nil {
+				slog.Warn("update node config error failed", "node_id", ac.NodeID, "err", err)
+			}
+			if m.notify != nil {
+				if n, err := m.store.GetNode(ac.NodeID); err == nil {
+					m.notify.NotifyNodeConfigError(n, p.Error)
 				}
 			}
 		}
 
 	case protocol.MsgTrafficReport:
 		var p protocol.TrafficReportPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil {
-			m.processTrafficReport(ac.NodeID, &p)
+		if err := json.Unmarshal(env.Payload, &p); err != nil {
+			slog.Warn("unmarshal traffic_report failed", "node_id", ac.NodeID, "err", err)
+			return
 		}
+		ac.EnqueueTraffic(p)
 
 	case protocol.MsgWARPRegisterAck:
-		var p protocol.WARPRegisterAckPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
-			m.mu.Lock()
-			ch, ok := m.pendingWARP[env.RequestID]
-			if ok {
-				delete(m.pendingWARP, env.RequestID)
-			}
-			m.mu.Unlock()
-			if ok {
-				select {
-				case ch <- p:
-				default:
-				}
-			}
-		}
-
+		deliverRPCAck(m, m.pendingWARP, env, ac.NodeID)
 	case protocol.MsgProxyDelayAck:
-		var p protocol.ProxyDelayAckPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
-			m.mu.Lock()
-			ch, ok := m.pendingDelay[env.RequestID]
-			if ok {
-				delete(m.pendingDelay, env.RequestID)
-			}
-			m.mu.Unlock()
-			if ok {
-				select {
-				case ch <- p:
-				default:
-				}
-			}
-		}
-
+		deliverRPCAck(m, m.pendingDelay, env, ac.NodeID)
 	case protocol.MsgGetConnectionsAck:
-		var p protocol.ConnectionsSnapshotPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
-			m.mu.Lock()
-			ch, ok := m.pendingConns[env.RequestID]
-			if ok {
-				delete(m.pendingConns, env.RequestID)
-			}
-			m.mu.Unlock()
-			if ok {
-				select {
-				case ch <- p:
-				default:
-				}
-			}
-		}
-
+		deliverRPCAck(m, m.pendingConns, env, ac.NodeID)
 	case protocol.MsgCloseConnectionAck:
-		var p protocol.CommandAckPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
-			m.mu.Lock()
-			ch, ok := m.pendingClose[env.RequestID]
-			if ok {
-				delete(m.pendingClose, env.RequestID)
-			}
-			m.mu.Unlock()
-			if ok {
-				select {
-				case ch <- p:
-				default:
-				}
-			}
-		}
-
+		deliverRPCAck(m, m.pendingClose, env, ac.NodeID)
 	case protocol.MsgGetKernelInfoAck:
-		var p protocol.KernelInfoPayload
-		if err := json.Unmarshal(env.Payload, &p); err == nil && env.RequestID != "" {
-			m.mu.Lock()
-			ch, ok := m.pendingKernel[env.RequestID]
-			if ok {
-				delete(m.pendingKernel, env.RequestID)
-			}
-			m.mu.Unlock()
-			if ok {
-				select {
-				case ch <- p:
-				default:
-				}
-			}
-		}
+		deliverRPCAck(m, m.pendingKernel, env, ac.NodeID)
 
 	case protocol.MsgLogEvent:
 		var p protocol.LogEventPayload
@@ -510,204 +517,78 @@ func (m *WSManager) handleMessage(ac *AgentConn, env *protocol.Envelope) {
 	}
 }
 
-func (m *WSManager) processTrafficReport(nodeID int64, report *protocol.TrafficReportPayload) {
-	node, err := m.store.GetNode(nodeID)
-	if err != nil {
-		return
-	}
-	wasNodeExceeded := node.IsQuotaExceeded()
-
-	nodeUp, nodeDown, nodeUsedDelta := computeNodeTrafficDelta(node, report)
-	now := time.Now().UTC()
-	batch := db.TrafficReportBatch{
-		NodeID:        nodeID,
-		NodeUpload:    nodeUp,
-		NodeDownload:  nodeDown,
-		NodeUsedDelta: nodeUsedDelta,
-		Now:           now,
-	}
-
-	mult := node.TrafficMultiplier
-	if mult <= 0 {
-		mult = 1.0
-	}
-
-	var kickIdentifiers []string
-	affectedNodes := map[int64]struct{}{}
-
-	inboundByName := map[string]*model.Inbound{}
-	if ins, err := m.store.ListInboundsByNode(nodeID); err == nil {
-		for i := range ins {
-			inboundByName[ins[i].Name] = &ins[i]
-		}
-	}
-
-	var inboundMultiplierOverride map[string]float64
-	if m.relay != nil {
-		var relayNodesToSync []int64
-		inboundMultiplierOverride, relayNodesToSync = m.relay.ApplyTraffic(nodeID, report, inboundByName, now)
-		for _, nid := range relayNodesToSync {
-			affectedNodes[nid] = struct{}{}
-		}
-	}
-
-	var exhaustedUsers []*model.User
-	for _, uDelta := range report.Users {
-		if uDelta.InboundUser == "" || (uDelta.Upload <= 0 && uDelta.Download <= 0) {
-			continue
-		}
-		if uDelta.InboundUser == model.RelayUsername {
-			continue
-		}
-		if inb := inboundByName[uDelta.InboundName]; inb != nil && inb.Protocol != "" {
-			batch.Protocols = append(batch.Protocols, db.ProtocolTrafficDelta{
-				Protocol: inb.Protocol,
-				Upload:   uDelta.Upload,
-				Download: uDelta.Download,
-			})
-		}
-		user, err := m.store.GetUserByIdentifier(uDelta.InboundUser)
-		if err != nil {
-			continue
-		}
-		effectiveMult := mult
-		if override, ok := inboundMultiplierOverride[uDelta.InboundName]; ok && override > 0 {
-			effectiveMult = override
-		}
-		wasActive := user.IsActive(now)
-		scaledUp := int64(math.Round(float64(uDelta.Upload) * effectiveMult))
-		scaledDown := int64(math.Round(float64(uDelta.Download) * effectiveMult))
-		batch.Users = append(batch.Users, db.UserTrafficDelta{
-			UserID:   user.ID,
-			Upload:   scaledUp,
-			Download: scaledDown,
-		})
-
-		// Re-check quota immediately
-		user.TrafficUsed += scaledUp + scaledDown
-		if wasActive && !user.IsActive(now) {
-			kickIdentifiers = append(kickIdentifiers, user.Username, user.UUID)
-			if user.TrafficLimit > 0 && user.TrafficUsed >= user.TrafficLimit {
-				exhaustedUsers = append(exhaustedUsers, user)
-			}
-			fullUser, err := m.store.GetUser(user.ID)
-			if err == nil {
-				for _, nid := range fullUser.NodeIDs {
-					affectedNodes[nid] = struct{}{}
-				}
-			} else {
-				affectedNodes[nodeID] = struct{}{}
-			}
-		}
-	}
-
-	// Record root-domain traffic when globally enabled
-	if len(report.Domains) > 0 {
-		if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil && st.DomainStatsEnabled {
-			userIDCache := make(map[string]int64)
-			type aggKey struct {
-				userID int64
-				domain string
-			}
-			agg := make(map[aggKey][2]int64, len(report.Domains))
-			for _, d := range report.Domains {
-				if d.Domain == "" || (d.Upload <= 0 && d.Download <= 0) {
-					continue
-				}
-				if d.InboundUser == model.RelayUsername {
-					continue
-				}
-				var uid int64
-				if d.InboundUser != "" {
-					if cached, ok := userIDCache[d.InboundUser]; ok {
-						uid = cached
-					} else if u, uErr := m.store.GetUserByIdentifier(d.InboundUser); uErr == nil && u != nil {
-						uid = u.ID
-						userIDCache[d.InboundUser] = uid
-					} else {
-						userIDCache[d.InboundUser] = 0
-					}
-				}
-				k := aggKey{userID: uid, domain: d.Domain}
-				cur := agg[k]
-				cur[0] += d.Upload
-				cur[1] += d.Download
-				agg[k] = cur
-			}
-			if len(agg) > 0 {
-				entries := make([]db.DomainTrafficEntry, 0, len(agg))
-				for k, v := range agg {
-					entries = append(entries, db.DomainTrafficEntry{
-						UserID:   k.userID,
-						Domain:   k.domain,
-						Upload:   v[0],
-						Download: v[1],
-					})
-				}
-				batch.Domains = entries
-			}
-		}
-	}
-
-	if err := m.store.ApplyTrafficReportBatch(&batch); err != nil {
-		log.Printf("[ws] apply traffic batch for node #%d failed: %v", nodeID, err)
-	}
-
-	if m.notify != nil {
-		for _, u := range exhaustedUsers {
-			m.notify.NotifyUserExhausted(u)
-		}
-	}
-
-	// Re-check node quota
-	prevNodeUsed := node.TrafficUsed
-	node.TrafficUsed += nodeUsedDelta
-	if m.notify != nil && nodeUsedDelta > 0 {
-		m.notify.NotifyNodeTrafficThreshold(node, prevNodeUsed, node.TrafficUsed)
-	}
-	if !wasNodeExceeded && node.IsQuotaExceeded() {
-		log.Printf("[quota] node #%d (%s) reached traffic limit, disabling listeners", node.ID, node.Name)
-		affectedNodes[nodeID] = struct{}{}
-	}
-
-	if len(affectedNodes) > 0 {
-		ids := make([]int64, 0, len(affectedNodes))
-		for nid := range affectedNodes {
-			ids = append(ids, nid)
-		}
-		m.PushConfigToNodes(ids)
-		if len(kickIdentifiers) > 0 {
-			for _, nid := range ids {
-				_ = m.KickUsersOnNode(nid, kickIdentifiers)
-			}
-		}
-	}
-}
-
-func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihomogen.ClusterRelayGraph, error) {
+func (m *WSManager) BuildTopologyEdgesOnly() (*mihomogen.ClusterRelayGraph, error) {
 	allNodes, err := m.store.ListNodes()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	allInbounds, err := m.store.ListAllInbounds()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	allPools, err := m.store.ListRelayPools()
 	if err != nil {
-		return nil, nil, err
-	}
-	allProviders, err := m.store.ListRelayProvidersRaw()
-	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	allRoutes, err := m.store.ListRelayRoutes()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
+	}
+	serverTemplates, _ := m.store.ListTemplatesByKind(model.TemplateKindServer)
+	tmplByID := make(map[int64]string, len(serverTemplates))
+	defaultServerYAML := db.DefaultServerMihomoTemplate
+	for i := range serverTemplates {
+		tmplByID[serverTemplates[i].ID] = serverTemplates[i].Content
+		if serverTemplates[i].IsDefault {
+			defaultServerYAML = serverTemplates[i].Content
+		}
+	}
+	if len(serverTemplates) > 0 && defaultServerYAML == db.DefaultServerMihomoTemplate {
+		defaultServerYAML = serverTemplates[0].Content
+	}
+	resolveTmpl := func(n *model.Node) string {
+		if n.ServerTemplateID != nil {
+			if c, ok := tmplByID[*n.ServerTemplateID]; ok {
+				return c
+			}
+		}
+		return defaultServerYAML
+	}
+	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allPools, allRoutes, resolveTmpl)
+	return graph, nil
+}
+
+func (m *WSManager) buildServerGenOptionsAndExtras() (
+	*mihomogen.ServerGenOptions,
+	*mihomogen.ClusterRelayGraph,
+	map[int64]string,
+	string,
+	bool,
+	error,
+) {
+	allNodes, err := m.store.ListNodes()
+	if err != nil {
+		return nil, nil, nil, "", false, err
+	}
+	allInbounds, err := m.store.ListAllInbounds()
+	if err != nil {
+		return nil, nil, nil, "", false, err
+	}
+	allPools, err := m.store.ListRelayPools()
+	if err != nil {
+		return nil, nil, nil, "", false, err
+	}
+	allProviders, err := m.store.ListRelayProvidersRaw()
+	if err != nil {
+		return nil, nil, nil, "", false, err
+	}
+	allRoutes, err := m.store.ListRelayRoutes()
+	if err != nil {
+		return nil, nil, nil, "", false, err
 	}
 	relayUser, err := m.store.GetOrCreateRelayUser()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, "", false, err
 	}
 	serverTemplates, _ := m.store.ListTemplatesByKind(model.TemplateKindServer)
 	tmplByID := make(map[int64]string, len(serverTemplates))
@@ -733,8 +614,10 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 
 	ruleSets, _ := m.store.ListRuleSets()
 	var hubPublicURL string
+	domainStatsEnabled := false
 	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
 		hubPublicURL = strings.TrimRight(strings.TrimSpace(st.HubPublicURL), "/")
+		domainStatsEnabled = st.DomainStatsEnabled
 	}
 
 	graph := mihomogen.BuildClusterRelayGraph(allNodes, allInbounds, allPools, allRoutes, resolveTmpl)
@@ -749,7 +632,12 @@ func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihom
 		RelayUser:         relayUser,
 		RelayInboundIDs:   graph.RelayInboundIDs,
 	}
-	return opts, graph, nil
+	return opts, graph, tmplByID, defaultServerYAML, domainStatsEnabled, nil
+}
+
+func (m *WSManager) BuildServerGenOptions() (*mihomogen.ServerGenOptions, *mihomogen.ClusterRelayGraph, error) {
+	opts, graph, _, _, _, err := m.buildServerGenOptionsAndExtras()
+	return opts, graph, err
 }
 
 func resolveServerTemplateYAML(store *db.Store, templateID *int64) string {
@@ -767,6 +655,9 @@ func resolveServerTemplateYAML(store *db.Store, templateID *int64) string {
 type pushBatchSnapshot struct {
 	opts               *mihomogen.ServerGenOptions
 	graph              *mihomogen.ClusterRelayGraph
+	nodeByID           map[int64]*model.Node
+	inboundsByNode     map[int64][]model.Inbound
+	users              []model.User
 	certsMap           map[int64]*model.Certificate
 	tmplByID           map[int64]string
 	defaultServerYAML  string
@@ -774,7 +665,7 @@ type pushBatchSnapshot struct {
 }
 
 func (m *WSManager) buildPushSnapshot() (*pushBatchSnapshot, error) {
-	opts, graph, err := m.BuildServerGenOptions()
+	opts, graph, tmplByID, defaultServerYAML, domainStatsEnabled, err := m.buildServerGenOptionsAndExtras()
 	if err != nil {
 		return nil, err
 	}
@@ -786,25 +677,25 @@ func (m *WSManager) buildPushSnapshot() (*pushBatchSnapshot, error) {
 	for i := range certsList {
 		certsMap[certsList[i].ID] = &certsList[i]
 	}
-	serverTemplates, _ := m.store.ListTemplatesByKind(model.TemplateKindServer)
-	tmplByID := make(map[int64]string, len(serverTemplates))
-	defaultServerYAML := db.DefaultServerMihomoTemplate
-	for i := range serverTemplates {
-		tmplByID[serverTemplates[i].ID] = serverTemplates[i].Content
-		if serverTemplates[i].IsDefault {
-			defaultServerYAML = serverTemplates[i].Content
-		}
+	users, err := m.store.ListUsersRaw()
+	if err != nil {
+		return nil, err
 	}
-	if len(serverTemplates) > 0 && defaultServerYAML == db.DefaultServerMihomoTemplate {
-		defaultServerYAML = serverTemplates[0].Content
+	nodeByID := make(map[int64]*model.Node, len(opts.AllNodes))
+	for i := range opts.AllNodes {
+		nodeByID[opts.AllNodes[i].ID] = &opts.AllNodes[i]
 	}
-	domainStatsEnabled := false
-	if st, stErr := m.store.GetSystemSettings(); stErr == nil && st != nil {
-		domainStatsEnabled = st.DomainStatsEnabled
+	inboundsByNode := make(map[int64][]model.Inbound, len(opts.AllNodes))
+	for i := range opts.AllInbounds {
+		inb := opts.AllInbounds[i]
+		inboundsByNode[inb.NodeID] = append(inboundsByNode[inb.NodeID], inb)
 	}
 	return &pushBatchSnapshot{
 		opts:               opts,
 		graph:              graph,
+		nodeByID:           nodeByID,
+		inboundsByNode:     inboundsByNode,
+		users:              users,
 		certsMap:           certsMap,
 		tmplByID:           tmplByID,
 		defaultServerYAML:  defaultServerYAML,
@@ -826,21 +717,13 @@ func (m *WSManager) pushConfigToNodeWithSnapshot(nodeID int64, snap *pushBatchSn
 	lk.Lock()
 	defer lk.Unlock()
 
-	node, err := m.store.GetNode(nodeID)
-	if err != nil {
-		return err
+	node := snap.nodeByID[nodeID]
+	if node == nil {
+		return fmt.Errorf("node %d not found", nodeID)
 	}
-	inbounds, err := m.store.ListInboundsByNode(nodeID)
-	if err != nil {
-		return err
-	}
-	users, err := m.store.ListUsersByNode(nodeID)
-	if err != nil {
-		return err
-	}
-
+	inbounds := snap.inboundsByNode[nodeID]
 	serverTemplateYAML := snap.templateFor(node.ServerTemplateID)
-	bundle, err := mihomogen.GenerateServerConfig(node, inbounds, users, snap.certsMap, serverTemplateYAML, snap.opts, time.Now().UTC())
+	bundle, err := mihomogen.GenerateServerConfig(node, inbounds, snap.users, snap.certsMap, serverTemplateYAML, snap.opts, time.Now().UTC())
 	if err != nil {
 		_ = m.store.UpdateNodeConfigStatus(nodeID, "", "error", err.Error())
 		return err
@@ -884,7 +767,7 @@ func (m *WSManager) PushConfigToNodes(nodeIDs []int64) {
 	}
 	snap, err := m.buildPushSnapshot()
 	if err != nil {
-		log.Printf("[ws] build push snapshot failed: %v", err)
+		slog.Warn("build push snapshot failed", "err", err)
 		return
 	}
 	expanded := make([]int64, 0, len(nodeIDs)*2)
@@ -897,14 +780,30 @@ func (m *WSManager) PushConfigToNodes(nodeIDs []int64) {
 	}
 
 	seen := map[int64]struct{}{}
+	unique := make([]int64, 0, len(expanded))
 	for _, nid := range expanded {
 		if _, ok := seen[nid]; ok {
 			continue
 		}
+		if snap.nodeByID[nid] == nil {
+			continue
+		}
 		seen[nid] = struct{}{}
+		unique = append(unique, nid)
+	}
+	if len(unique) == 0 {
+		return
+	}
+
+	sem := make(chan struct{}, maxConcurrentConfigPush)
+	for _, nid := range unique {
+		m.pushWg.Add(1)
 		go func(id int64) {
+			defer m.pushWg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			if err := m.pushConfigToNodeWithSnapshot(id, snap); err != nil {
-				log.Printf("[ws] push config to node %d failed: %v", id, err)
+				slog.Warn("push config to node failed", "node_id", id, "err", err)
 			}
 		}(nid)
 	}
@@ -951,354 +850,4 @@ func (m *WSManager) IsNodeOnline(nodeID int64) bool {
 	_, ok := m.conns[nodeID]
 	m.mu.RUnlock()
 	return ok
-}
-
-func computeNodeTrafficDelta(node *model.Node, report *protocol.TrafficReportPayload) (up, down, usedDelta int64) {
-	if node == nil || report == nil {
-		return 0, 0, 0
-	}
-	if model.NormalizeTrafficSource(node.TrafficSource) == model.TrafficSourceInterface && report.NicAvailable {
-		return node.ComputeNICDelta(report.NicUpload, report.NicDownload)
-	}
-	return node.ComputeMihomoDelta(report.NodeUpload, report.NodeDownload)
-}
-
-func (m *WSManager) RegisterWARPOnNode(ctx context.Context, nodeID int64, protocolName, license, jwt string) (*warp.Result, error) {
-	if m == nil {
-		return nil, fmt.Errorf("agent websocket manager unavailable")
-	}
-	reqID := crypto.RandomHex(8)
-	ch := make(chan protocol.WARPRegisterAckPayload, 1)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("node is offline")
-	}
-	m.pendingWARP[reqID] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.pendingWARP, reqID)
-		m.mu.Unlock()
-	}()
-
-	env, err := protocol.NewEnvelope(protocol.MsgWARPRegister, reqID, protocol.WARPRegisterPayload{
-		Protocol: protocolName,
-		License:  license,
-		JWT:      jwt,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := ac.Send(env); err != nil {
-		return nil, fmt.Errorf("send warp_register to agent: %w", err)
-	}
-
-	select {
-	case ack := <-ch:
-		if !ack.Success {
-			if ack.Error != "" {
-				return nil, fmt.Errorf("%s", ack.Error)
-			}
-			return nil, fmt.Errorf("agent WARP registration failed")
-		}
-		if ack.Result == nil {
-			return nil, fmt.Errorf("agent returned empty WARP registration result")
-		}
-		ack.Result.RegisteredBy = "agent"
-		return ack.Result, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for agent WARP registration (upgrade agent to v1.5+ if unsupported)")
-	}
-}
-
-func (m *WSManager) ProbeNodeOutbounds(ctx context.Context, nodeID int64, proxyNames []string, testURL string, timeoutMs int) (map[string]protocol.ProxyDelayResult, error) {
-	if m == nil {
-		return nil, fmt.Errorf("agent websocket manager unavailable")
-	}
-	if len(proxyNames) == 0 {
-		return map[string]protocol.ProxyDelayResult{}, nil
-	}
-	reqID := crypto.RandomHex(8)
-	ch := make(chan protocol.ProxyDelayAckPayload, 1)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("node is offline")
-	}
-	m.pendingDelay[reqID] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.pendingDelay, reqID)
-		m.mu.Unlock()
-	}()
-
-	env, err := protocol.NewEnvelope(protocol.MsgProxyDelay, reqID, protocol.ProxyDelayPayload{
-		ProxyNames: proxyNames,
-		TestURL:    testURL,
-		TimeoutMs:  timeoutMs,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if err := ac.Send(env); err != nil {
-		return nil, fmt.Errorf("send proxy_delay to agent: %w", err)
-	}
-
-	select {
-	case ack := <-ch:
-		if !ack.Success {
-			if ack.Error != "" {
-				return nil, fmt.Errorf("%s", ack.Error)
-			}
-			return nil, fmt.Errorf("agent outbound probe failed")
-		}
-		if ack.Results == nil {
-			return map[string]protocol.ProxyDelayResult{}, nil
-		}
-		return ack.Results, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for agent outbound probe (upgrade agent if unsupported)")
-	}
-}
-
-func (m *WSManager) GetNodeConnections(ctx context.Context, nodeID int64, limit int) (*protocol.ConnectionsSnapshotPayload, error) {
-	if m == nil {
-		return nil, fmt.Errorf("agent websocket manager unavailable")
-	}
-	reqID := crypto.RandomHex(8)
-	ch := make(chan protocol.ConnectionsSnapshotPayload, 1)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("node is offline")
-	}
-	m.pendingConns[reqID] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.pendingConns, reqID)
-		m.mu.Unlock()
-	}()
-
-	env, err := protocol.NewEnvelope(protocol.MsgGetConnections, reqID, protocol.GetConnectionsPayload{Limit: limit})
-	if err != nil {
-		return nil, err
-	}
-	if err := ac.Send(env); err != nil {
-		return nil, fmt.Errorf("send get_connections to agent: %w", err)
-	}
-
-	select {
-	case ack := <-ch:
-		if !ack.Success {
-			if ack.Error != "" {
-				return nil, fmt.Errorf("%s", ack.Error)
-			}
-			return nil, fmt.Errorf("agent connections snapshot failed")
-		}
-		if ack.Connections == nil {
-			ack.Connections = []protocol.ConnectionItem{}
-		}
-		// Enrich inbound_user with Hub display name
-		if m.store != nil && len(ack.Connections) > 0 {
-			userDisplay := map[string]string{
-				model.RelayUsername: "Relay",
-			}
-			if users, err := m.store.ListUsers(); err == nil {
-				for i := range users {
-					dn := users[i].DisplayName()
-					userDisplay[users[i].Username] = dn
-					if users[i].UUID != "" {
-						userDisplay[users[i].UUID] = dn
-					}
-				}
-			}
-			for i := range ack.Connections {
-				iu := ack.Connections[i].InboundUser
-				if iu == "" {
-					continue
-				}
-				if dn, ok := userDisplay[iu]; ok {
-					ack.Connections[i].Username = dn
-				} else {
-					ack.Connections[i].Username = iu
-				}
-			}
-		}
-		return &ack, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for agent connections (upgrade agent if unsupported)")
-	}
-}
-
-func (m *WSManager) CloseNodeConnection(ctx context.Context, nodeID int64, connID string, all bool) error {
-	if m == nil {
-		return fmt.Errorf("agent websocket manager unavailable")
-	}
-	reqID := crypto.RandomHex(8)
-	ch := make(chan protocol.CommandAckPayload, 1)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return fmt.Errorf("node is offline")
-	}
-	m.pendingClose[reqID] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.pendingClose, reqID)
-		m.mu.Unlock()
-	}()
-
-	env, err := protocol.NewEnvelope(protocol.MsgCloseConnection, reqID, protocol.CloseConnectionPayload{
-		ConnectionID: connID,
-		All:          all,
-	})
-	if err != nil {
-		return err
-	}
-	if err := ac.Send(env); err != nil {
-		return fmt.Errorf("send close_connection to agent: %w", err)
-	}
-
-	select {
-	case ack := <-ch:
-		if !ack.Success {
-			if ack.Error != "" {
-				return fmt.Errorf("%s", ack.Error)
-			}
-			return fmt.Errorf("failed to close connection")
-		}
-		return nil
-	case <-ctx.Done():
-		return fmt.Errorf("timed out waiting for agent close connection")
-	}
-}
-
-func (m *WSManager) GetNodeKernelInfo(ctx context.Context, nodeID int64, ruleLimit int) (*protocol.KernelInfoPayload, error) {
-	if m == nil {
-		return nil, fmt.Errorf("agent websocket manager unavailable")
-	}
-	reqID := crypto.RandomHex(8)
-	ch := make(chan protocol.KernelInfoPayload, 1)
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return nil, fmt.Errorf("node is offline")
-	}
-	m.pendingKernel[reqID] = ch
-	m.mu.Unlock()
-
-	defer func() {
-		m.mu.Lock()
-		delete(m.pendingKernel, reqID)
-		m.mu.Unlock()
-	}()
-
-	env, err := protocol.NewEnvelope(protocol.MsgGetKernelInfo, reqID, protocol.GetKernelInfoPayload{RuleLimit: ruleLimit})
-	if err != nil {
-		return nil, err
-	}
-	if err := ac.Send(env); err != nil {
-		return nil, fmt.Errorf("send get_kernel_info to agent: %w", err)
-	}
-
-	select {
-	case ack := <-ch:
-		if !ack.Success {
-			if ack.Error != "" {
-				return nil, fmt.Errorf("%s", ack.Error)
-			}
-			return nil, fmt.Errorf("agent kernel info query failed")
-		}
-		if ack.Proxies == nil {
-			ack.Proxies = []protocol.KernelProxyInfo{}
-		}
-		if ack.Rules == nil {
-			ack.Rules = []protocol.KernelRuleInfo{}
-		}
-		if ack.RuleProviders == nil {
-			ack.RuleProviders = []protocol.KernelRuleProviderInfo{}
-		}
-		return &ack, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("timed out waiting for agent kernel info (upgrade agent if unsupported)")
-	}
-}
-
-func (m *WSManager) SubscribeNodeLogs(nodeID int64, level string) (<-chan protocol.LogEventPayload, func(), error) {
-	if m == nil {
-		return nil, nil, fmt.Errorf("agent websocket manager unavailable")
-	}
-	switch strings.ToLower(strings.TrimSpace(level)) {
-	case "debug", "info", "warning", "error":
-		level = strings.ToLower(strings.TrimSpace(level))
-	default:
-		level = "info"
-	}
-	sessionID := crypto.RandomHex(8)
-	ls := &logSession{
-		nodeID: nodeID,
-		ch:     make(chan protocol.LogEventPayload, 256),
-	}
-
-	m.mu.Lock()
-	ac, online := m.conns[nodeID]
-	if !online {
-		m.mu.Unlock()
-		return nil, nil, fmt.Errorf("node is offline")
-	}
-	m.logSessions[sessionID] = ls
-	m.mu.Unlock()
-
-	var once sync.Once
-	unsubscribe := func() {
-		once.Do(func() {
-			m.mu.Lock()
-			if cur, ok := m.logSessions[sessionID]; ok && cur == ls {
-				delete(m.logSessions, sessionID)
-			}
-			if !ls.closed {
-				ls.closed = true
-				close(ls.ch)
-			}
-			curAC := m.conns[nodeID]
-			m.mu.Unlock()
-			if curAC != nil {
-				if env, err := protocol.NewEnvelope(protocol.MsgLogUnsubscribe, "", protocol.LogUnsubscribePayload{SessionID: sessionID}); err == nil {
-					_ = curAC.Send(env)
-				}
-			}
-		})
-	}
-
-	env, err := protocol.NewEnvelope(protocol.MsgLogSubscribe, "", protocol.LogSubscribePayload{
-		SessionID: sessionID,
-		Level:     level,
-	})
-	if err != nil {
-		unsubscribe()
-		return nil, nil, err
-	}
-	if err := ac.Send(env); err != nil {
-		unsubscribe()
-		return nil, nil, fmt.Errorf("send log_subscribe to agent: %w", err)
-	}
-	return ls.ch, unsubscribe, nil
 }

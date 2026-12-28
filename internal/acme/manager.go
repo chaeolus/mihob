@@ -1,6 +1,7 @@
 package acme
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -28,12 +29,30 @@ import (
 
 type Manager struct {
 	dataDir    string
-	mu         sync.Mutex
+	acctMu     sync.Mutex
+	domainMu   sync.Mutex
+	domainLock map[string]*sync.Mutex
 	challenges sync.Map // token -> keyAuth for HTTP-01
 }
 
 func NewManager(dataDir string) *Manager {
-	return &Manager{dataDir: dataDir}
+	return &Manager{
+		dataDir:    dataDir,
+		domainLock: make(map[string]*sync.Mutex),
+	}
+}
+
+func (m *Manager) lockDomain(domain string) func() {
+	key := strings.ToLower(strings.TrimSpace(domain))
+	m.domainMu.Lock()
+	lk, ok := m.domainLock[key]
+	if !ok {
+		lk = &sync.Mutex{}
+		m.domainLock[key] = lk
+	}
+	m.domainMu.Unlock()
+	lk.Lock()
+	return lk.Unlock
 }
 
 // ServeHTTPChallenge serves `/.well-known/acme-challenge/{token}` for HTTP-01 verification.
@@ -90,18 +109,32 @@ type IssueResult struct {
 	Meta    *mihobcrypto.CertMetadata
 }
 
-func (m *Manager) Issue(req IssueRequest) (*IssueResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+func (m *Manager) Issue(ctx context.Context, req IssueRequest) (*IssueResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(req.Domain) == "" {
 		return nil, errors.New("domain is required")
 	}
 	if strings.TrimSpace(req.Email) == "" {
 		return nil, errors.New("ACME email is required")
 	}
+	provider := strings.ToLower(strings.TrimSpace(req.Provider))
+	switch provider {
+	case "", "http", "http-01", "cloudflare", "alidns", "dnspod":
+	default:
+		return nil, fmt.Errorf("unsupported ACME provider: %s", req.Provider)
+	}
 
+	unlockDomain := m.lockDomain(req.Domain)
+	defer unlockDomain()
+
+	m.acctMu.Lock()
 	acctKey, err := m.loadOrCreateAccountKey()
+	m.acctMu.Unlock()
 	if err != nil {
 		return nil, fmt.Errorf("load acme account key: %w", err)
 	}
@@ -185,6 +218,9 @@ func (m *Manager) Issue(req IssueRequest) (*IssueResult, error) {
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	res, err := client.Certificate.Obtain(certificate.ObtainRequest{
 		Domains: domains,
 		Bundle:  true,

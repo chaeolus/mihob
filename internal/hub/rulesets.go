@@ -150,6 +150,11 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 		ghToken = strings.TrimSpace(st.GitHubToken)
 	}
 
+	parsedDL, err := validateExternalHTTPURL(downloadURL)
+	if err != nil || !m.mihomo.isAllowedDownloadURL(parsedDL) {
+		return "", errors.New("disallowed mihomo download URL")
+	}
+
 	dlClient := newSafeOutboundHTTPClient()
 	dlClient.Timeout = 120 * time.Second
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
@@ -157,7 +162,7 @@ func (m *RuleSetManager) ensureHubMihomoBinary(ctx context.Context) (string, err
 		return "", err
 	}
 	req.Header.Set("User-Agent", "mihob-hub")
-	if ghToken != "" {
+	if ghToken != "" && isGitHubTokenHost(parsedDL) {
 		req.Header.Set("Authorization", "Bearer "+ghToken)
 	}
 

@@ -17,6 +17,7 @@ import (
 // Store defines the persistence subset required by the relay domain service.
 type Store interface {
 	GetNode(id int64) (*model.Node, error)
+	ListNodes() ([]model.Node, error)
 	GetInbound(id int64) (*model.Inbound, error)
 	ListInboundsByNode(nodeID int64) ([]model.Inbound, error)
 	ListAllInbounds() ([]model.Inbound, error)
@@ -436,22 +437,52 @@ func (s *Service) AffectedNodesForProvider(providerID int64) []int64 {
 	}
 	routes, _ := s.store.ListRelayRoutes()
 	inbounds, _ := s.store.ListAllInbounds()
-	return AffectedNodesForProvider(providerID, routes, inbounds)
+	nodes, _ := s.store.ListNodes()
+	return AffectedNodesForProvider(providerID, routes, inbounds, nodes...)
 }
 
-// ApplyTraffic records per-inbound traffic deltas on nodeID, credits uniquely bound active
-// relay pools (deduplicating multiple routes belonging to the same pool), and returns:
-//   - multiplierOverrides: inbound name -> pool multiplier override (> 0)
-//   - nodesToSync: nodes that must immediately reload (e.g., dedicated landing listener cutoff)
-func (s *Service) ApplyTraffic(
+// TrafficBatchDeltas contains the inbound, relay route, and relay pool traffic deltas
+// computed from a single agent traffic report so the caller can commit them in one WAL tx.
+type TrafficBatchDeltas struct {
+	MultiplierOverrides map[string]float64
+	NodesToSync         []int64
+	Inbounds            []InboundDelta
+	RelayRoutes         []RouteDelta
+	RelayPools          []PoolDelta
+}
+
+type InboundDelta struct {
+	InboundID int64
+	Upload    int64
+	Download  int64
+}
+
+type RouteDelta struct {
+	RouteID  int64
+	Upload   int64
+	Download int64
+}
+
+type PoolDelta struct {
+	PoolID    int64
+	Upload    int64
+	Download  int64
+	UsedDelta int64
+}
+
+// PlanTraffic computes per-inbound, relay-route, and relay-pool traffic deltas without
+// issuing individual SQLite writes. Callers commit the returned deltas inside one batch tx.
+func (s *Service) PlanTraffic(
 	nodeID int64,
 	report *protocol.TrafficReportPayload,
 	inboundByName map[string]*model.Inbound,
 	now time.Time,
-) (multiplierOverrides map[string]float64, nodesToSync []int64) {
-	multiplierOverrides = make(map[string]float64)
+) TrafficBatchDeltas {
+	res := TrafficBatchDeltas{
+		MultiplierOverrides: make(map[string]float64),
+	}
 	if s == nil || report == nil || len(inboundByName) == 0 {
-		return multiplierOverrides, nil
+		return res
 	}
 
 	inboundTraffic := report.Inbounds
@@ -476,7 +507,7 @@ func (s *Service) ApplyTraffic(
 		}
 	}
 	if len(inboundTraffic) == 0 {
-		return multiplierOverrides, nil
+		return res
 	}
 
 	pools, _ := s.store.ListRelayPools()
@@ -485,27 +516,29 @@ func (s *Service) ApplyTraffic(
 		poolByID[pools[i].ID] = &pools[i]
 	}
 
-	// Deduplicate active external pools per target inbound so multi-port/multi-entry routes
-	// inside the same pool attribute traffic cleanly once.
-	routes, _ := s.store.ListRelayRoutes()
+	// Only load routes when at least one relay pool exists (and reuse them on quota cutoff).
+	var routes []model.RelayRoute
 	poolsByInbound := make(map[int64][]*model.RelayPool)
-	seenPoolOnInbound := make(map[int64]map[int64]bool)
-	for i := range routes {
-		r := &routes[i]
-		if !r.Enabled || (!r.IsExternal() && !r.IsChain()) || r.TargetInboundID == nil || r.PoolID == nil {
-			continue
-		}
-		pool := poolByID[*r.PoolID]
-		if pool == nil || !pool.IsActive(now) {
-			continue
-		}
-		tid := *r.TargetInboundID
-		if seenPoolOnInbound[tid] == nil {
-			seenPoolOnInbound[tid] = make(map[int64]bool)
-		}
-		if !seenPoolOnInbound[tid][pool.ID] {
-			seenPoolOnInbound[tid][pool.ID] = true
-			poolsByInbound[tid] = append(poolsByInbound[tid], pool)
+	if len(pools) > 0 {
+		routes, _ = s.store.ListRelayRoutes()
+		seenPoolOnInbound := make(map[int64]map[int64]bool)
+		for i := range routes {
+			r := &routes[i]
+			if !r.Enabled || (!r.IsExternal() && !r.IsChain()) || r.TargetInboundID == nil || r.PoolID == nil {
+				continue
+			}
+			pool := poolByID[*r.PoolID]
+			if pool == nil || !pool.IsActive(now) {
+				continue
+			}
+			tid := *r.TargetInboundID
+			if seenPoolOnInbound[tid] == nil {
+				seenPoolOnInbound[tid] = make(map[int64]bool)
+			}
+			if !seenPoolOnInbound[tid][pool.ID] {
+				seenPoolOnInbound[tid][pool.ID] = true
+				poolsByInbound[tid] = append(poolsByInbound[tid], pool)
+			}
 		}
 	}
 
@@ -513,17 +546,24 @@ func (s *Service) ApplyTraffic(
 	markSync := func(nid int64) {
 		if nid > 0 && !syncSeen[nid] {
 			syncSeen[nid] = true
-			nodesToSync = append(nodesToSync, nid)
+			res.NodesToSync = append(res.NodesToSync, nid)
 		}
 	}
+
+	var allInbounds []model.Inbound
+	inboundsLoaded := false
 
 	for _, inDelta := range inboundTraffic {
 		if inDelta.InboundName == "" || (inDelta.Upload <= 0 && inDelta.Download <= 0) {
 			continue
 		}
-		if idStr, ok := strings.CutPrefix(inDelta.InboundName, "_mihob_relay_"); ok {
+		if idStr, ok := strings.CutPrefix(inDelta.InboundName, ListenerPrefix); ok {
 			if routeID, err := strconv.ParseInt(idStr, 10, 64); err == nil && routeID > 0 {
-				_ = s.store.AddRelayRouteTraffic(routeID, inDelta.Upload, inDelta.Download)
+				res.RelayRoutes = append(res.RelayRoutes, RouteDelta{
+					RouteID:  routeID,
+					Upload:   inDelta.Upload,
+					Download: inDelta.Download,
+				})
 			}
 			continue
 		}
@@ -531,7 +571,11 @@ func (s *Service) ApplyTraffic(
 		if inb == nil {
 			continue
 		}
-		_ = s.store.AddInboundTraffic(inb.ID, inDelta.Upload, inDelta.Download)
+		res.Inbounds = append(res.Inbounds, InboundDelta{
+			InboundID: inb.ID,
+			Upload:    inDelta.Upload,
+			Download:  inDelta.Download,
+		})
 
 		boundPools := poolsByInbound[inb.ID]
 		if len(boundPools) != 1 {
@@ -539,23 +583,55 @@ func (s *Service) ApplyTraffic(
 		}
 		pool := boundPools[0]
 		if pool.TrafficMultiplier > 0 {
-			multiplierOverrides[inDelta.InboundName] = pool.TrafficMultiplier
+			res.MultiplierOverrides[inDelta.InboundName] = pool.TrafficMultiplier
 		}
 		pUp, pDown, pUsedDelta := pool.ComputeMihomoDelta(inDelta.Upload, inDelta.Download)
 		if pUp > 0 || pDown > 0 || pUsedDelta > 0 {
 			wasExceeded := pool.IsQuotaExceeded()
-			_ = s.store.AddRelayPoolTraffic(pool.ID, pUp, pDown, pUsedDelta)
+			res.RelayPools = append(res.RelayPools, PoolDelta{
+				PoolID:    pool.ID,
+				Upload:    pUp,
+				Download:  pDown,
+				UsedDelta: pUsedDelta,
+			})
 			pool.TrafficUsed += pUsedDelta
 			if !wasExceeded && pool.IsQuotaExceeded() {
 				markSync(nodeID)
-				for _, nid := range s.AffectedNodesForPool(pool.ID) {
+				if !inboundsLoaded {
+					allInbounds, _ = s.store.ListAllInbounds()
+					inboundsLoaded = true
+				}
+				for _, nid := range AffectedNodesForPool(pool.ID, routes, allInbounds) {
 					markSync(nid)
 				}
 			}
 		}
 	}
 
-	return multiplierOverrides, nodesToSync
+	return res
+}
+
+// ApplyTraffic records per-inbound traffic deltas on nodeID, credits uniquely bound active
+// relay pools (deduplicating multiple routes belonging to the same pool), and returns:
+//   - multiplierOverrides: inbound name -> pool multiplier override (> 0)
+//   - nodesToSync: nodes that must immediately reload (e.g., dedicated landing listener cutoff)
+func (s *Service) ApplyTraffic(
+	nodeID int64,
+	report *protocol.TrafficReportPayload,
+	inboundByName map[string]*model.Inbound,
+	now time.Time,
+) (multiplierOverrides map[string]float64, nodesToSync []int64) {
+	planned := s.PlanTraffic(nodeID, report, inboundByName, now)
+	for _, rt := range planned.RelayRoutes {
+		_ = s.store.AddRelayRouteTraffic(rt.RouteID, rt.Upload, rt.Download)
+	}
+	for _, in := range planned.Inbounds {
+		_ = s.store.AddInboundTraffic(in.InboundID, in.Upload, in.Download)
+	}
+	for _, pl := range planned.RelayPools {
+		_ = s.store.AddRelayPoolTraffic(pl.PoolID, pl.Upload, pl.Download, pl.UsedDelta)
+	}
+	return planned.MultiplierOverrides, planned.NodesToSync
 }
 
 // Tick evaluates relay pool monthly resets and expiration transitions, returning node IDs to resync.
@@ -652,6 +728,7 @@ func (s *Service) TickProviders(ctx context.Context, now time.Time) []int64 {
 
 	routes, _ := s.store.ListRelayRoutes()
 	inbounds, _ := s.store.ListAllInbounds()
+	nodes, _ := s.store.ListNodes()
 
 	const maxConcurrent = 4
 	sem := make(chan struct{}, maxConcurrent)
@@ -677,7 +754,7 @@ func (s *Service) TickProviders(ctx context.Context, now time.Time) []int64 {
 			if _, syncErr := s.SyncProvider(pCtx, providerID); syncErr != nil {
 				return
 			}
-			affected := AffectedNodesForProvider(providerID, routes, inbounds)
+			affected := AffectedNodesForProvider(providerID, routes, inbounds, nodes...)
 			if len(affected) == 0 {
 				return
 			}

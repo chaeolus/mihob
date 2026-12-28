@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/mihob/mihob/internal/warp"
 )
 
 const (
@@ -27,15 +29,15 @@ const (
 )
 
 const (
-	DefaultWARPServer             = "engage.cloudflareclient.com"
-	DefaultWARPPort               = 2408
-	DefaultWARPPublicKey          = "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo="
-	DefaultWARPMTU                = 1280
-	DefaultWARPMASQUEServer       = "162.159.198.1"
-	DefaultWARPMASQUEPort         = 443
-	DefaultWARPMASQUESNI          = "consumer-masque.cloudflareclient.com"
-	DefaultWARPZeroTrustMASQUESNI = "zt-masque.cloudflareclient.com"
-	DefaultWARPMASQUEMTU          = 1280
+	DefaultWARPServer             = warp.DefaultServer
+	DefaultWARPPort               = warp.DefaultPort
+	DefaultWARPPublicKey          = warp.DefaultPublicKey
+	DefaultWARPMTU                = warp.DefaultMTU
+	DefaultWARPMASQUEServer       = warp.DefaultMASQUEServer
+	DefaultWARPMASQUEPort         = warp.DefaultMASQUEPort
+	DefaultWARPMASQUESNI          = warp.DefaultMASQUESNI
+	DefaultWARPZeroTrustMASQUESNI = warp.DefaultZeroTrustSNI
+	DefaultWARPMASQUEMTU          = warp.DefaultMASQUEMTU
 )
 
 type NodeOutboundConfig struct {
@@ -211,11 +213,7 @@ func IsValidMASQUECongestionController(cc string) bool {
 
 // EnsureCIDR appends suffix (e.g. "/32" or "/128") when addr is non-empty and lacks a prefix length.
 func EnsureCIDR(addr, suffix string) string {
-	addr = strings.TrimSpace(addr)
-	if addr == "" || strings.Contains(addr, "/") {
-		return addr
-	}
-	return addr + suffix
+	return warp.EnsureCIDR(addr, suffix)
 }
 
 func IsValidOutboundRouteMode(m string) bool {

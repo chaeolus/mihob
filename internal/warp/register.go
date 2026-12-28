@@ -111,12 +111,16 @@ func doJSON(ctx context.Context, client *http.Client, method, url, bearer string
 	return raw, resp.StatusCode, nil
 }
 
-func ensureCIDR(addr, suffix string) string {
+func EnsureCIDR(addr, suffix string) string {
 	addr = strings.TrimSpace(addr)
 	if addr == "" || strings.Contains(addr, "/") {
 		return addr
 	}
 	return addr + suffix
+}
+
+func ensureCIDR(addr, suffix string) string {
+	return EnsureCIDR(addr, suffix)
 }
 
 func TruncateErrorBody(raw []byte, maxLen int) string {

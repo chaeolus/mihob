@@ -22,8 +22,77 @@ type Store struct {
 	db            *sql.DB
 	readDB        *sql.DB
 	path          string
+	secretKeyMu   sync.RWMutex
+	secretKey     []byte
 	settingsMu    sync.RWMutex
 	settingsCache *model.SystemSettings
+}
+
+func (s *Store) SetSecretKey(key []byte) {
+	s.secretKeyMu.Lock()
+	if len(key) == 32 {
+		cp := make([]byte, 32)
+		copy(cp, key)
+		s.secretKey = cp
+	} else {
+		s.secretKey = nil
+	}
+	s.secretKeyMu.Unlock()
+	s.invalidateSettingsCache()
+}
+
+func (s *Store) getSecretKey() []byte {
+	s.secretKeyMu.RLock()
+	defer s.secretKeyMu.RUnlock()
+	return s.secretKey
+}
+
+func (s *Store) encryptField(plaintext string) (string, error) {
+	return crypto.EncryptSecretIfNeeded(s.getSecretKey(), plaintext)
+}
+
+func (s *Store) decryptField(value string) string {
+	plain, err := crypto.DecryptSecretOrPlaintext(s.getSecretKey(), value)
+	if err != nil {
+		return value
+	}
+	return plain
+}
+
+func (s *Store) reorderTable(table string, ids []int64) error {
+	var query string
+	switch table {
+	case "nodes":
+		query = `UPDATE nodes SET sort_order = ? WHERE id = ?`
+	case "users":
+		query = `UPDATE users SET sort_order = ? WHERE id = ?`
+	case "certificates":
+		query = `UPDATE certificates SET sort_order = ? WHERE id = ?`
+	case "relay_providers":
+		query = `UPDATE relay_providers SET sort_order = ? WHERE id = ?`
+	case "relay_pools":
+		query = `UPDATE relay_pools SET sort_order = ? WHERE id = ?`
+	case "relay_routes":
+		query = `UPDATE relay_routes SET sort_order = ? WHERE id = ?`
+	default:
+		return fmt.Errorf("unsupported reorder table: %s", table)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.Prepare(query)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for i, id := range ids {
+		if _, err := stmt.Exec(i+1, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) rdb() *sql.DB {
@@ -437,11 +506,13 @@ CREATE INDEX IF NOT EXISTS idx_relay_routes_exit_node ON relay_routes(exit_node_
 CREATE INDEX IF NOT EXISTS idx_relay_routes_exit_inbound ON relay_routes(exit_inbound_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_relay_routes_node_entry_port ON relay_routes(entry_node_id, entry_port) WHERE mode = 'node' AND entry_node_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_traffic_hourly_node ON traffic_hourly(node_id, bucket);
+CREATE INDEX IF NOT EXISTS idx_traffic_user_hourly_user ON traffic_user_hourly(user_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_user ON traffic_user_node_hourly(user_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_user_node_hourly_node ON traffic_user_node_hourly(node_id, bucket);
 CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_node ON traffic_domain_daily(node_id, bucket_day);
 CREATE INDEX IF NOT EXISTS idx_traffic_domain_daily_user ON traffic_domain_daily(user_id, bucket_day);
-CREATE INDEX IF NOT EXISTS idx_notification_logs_created ON notification_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_users_template ON users(template_id);
+DROP INDEX IF EXISTS idx_notification_logs_created;
 
 DROP INDEX IF EXISTS idx_traffic_hourly_bucket;
 DROP INDEX IF EXISTS idx_traffic_user_hourly_bucket;
@@ -788,7 +859,7 @@ func (s *Store) EnsureAdmin(username, envPassword string) (bool, string, error) 
 
 func (s *Store) GetAdminByUsername(username string) (*model.Admin, error) {
 	var a model.Admin
-	err := s.db.QueryRow(
+	err := s.rdb().QueryRow(
 		`SELECT id, username, password_hash, created_at, updated_at FROM admins WHERE username = ?`,
 		username,
 	).Scan(&a.ID, &a.Username, &a.PasswordHash, &a.CreatedAt, &a.UpdatedAt)
@@ -800,7 +871,7 @@ func (s *Store) GetAdminByUsername(username string) (*model.Admin, error) {
 
 func (s *Store) GetAdminByID(id int64) (*model.Admin, error) {
 	var a model.Admin
-	err := s.db.QueryRow(
+	err := s.rdb().QueryRow(
 		`SELECT id, username, password_hash, created_at, updated_at FROM admins WHERE id = ?`,
 		id,
 	).Scan(&a.ID, &a.Username, &a.PasswordHash, &a.CreatedAt, &a.UpdatedAt)
@@ -830,16 +901,38 @@ func (s *Store) UpdateAdminUsername(id int64, newUsername string) error {
 	return err
 }
 
+func isEncryptedSettingKey(key string) bool {
+	return key == "jwt_secret" || key == "github_token"
+}
+
 func (s *Store) GetSetting(key string) (string, error) {
 	var val string
-	err := s.db.QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
-	return val, err
+	err := s.rdb().QueryRow(`SELECT value FROM settings WHERE key = ?`, key).Scan(&val)
+	if err != nil {
+		return "", err
+	}
+	if isEncryptedSettingKey(key) {
+		plain, decErr := crypto.DecryptSecretOrPlaintext(s.getSecretKey(), val)
+		if decErr != nil {
+			return "", decErr
+		}
+		return plain, nil
+	}
+	return val, nil
 }
 
 func (s *Store) SetSetting(key, value string) error {
+	stored := value
+	if isEncryptedSettingKey(key) {
+		enc, encErr := s.encryptField(value)
+		if encErr != nil {
+			return encErr
+		}
+		stored = enc
+	}
 	_, err := s.db.Exec(
 		`INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-		key, value,
+		key, stored,
 	)
 	if err == nil {
 		s.invalidateSettingsCache()
@@ -882,7 +975,7 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 	}
 	s.settingsMu.RUnlock()
 
-	rows, err := s.db.Query(`SELECT key, value FROM settings`)
+	rows, err := s.rdb().Query(`SELECT key, value FROM settings`)
 	if err != nil {
 		return nil, err
 	}
@@ -937,7 +1030,7 @@ func (s *Store) GetSystemSettings() (*model.SystemSettings, error) {
 		out.CFAPIToken = v
 	}
 	if v, ok := kv["github_token"]; ok {
-		out.GitHubToken = v
+		out.GitHubToken = s.decryptField(v)
 	}
 	if raw, ok := kv["geox_urls"]; ok && raw != "" {
 		var parsed model.GeoXURLs
@@ -1012,6 +1105,10 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 		retDays = 30
 	}
 
+	ghToken, err := s.encryptField(st.GitHubToken)
+	if err != nil {
+		return err
+	}
 	pairs := [][2]string{
 		{"hub_public_url", st.HubPublicURL},
 		{"site_title", st.SiteTitle},
@@ -1020,7 +1117,7 @@ func (s *Store) SaveSystemSettings(st *model.SystemSettings) error {
 		{"acme_email", st.ACMEEmail},
 		{"sub_path", subPath},
 		{"cf_api_token", st.CFAPIToken},
-		{"github_token", st.GitHubToken},
+		{"github_token", ghToken},
 		{"node_expire_delete_days", strconv.Itoa(deleteDays)},
 		{"domain_stats_enabled", strconv.Itoa(boolToInt(st.DomainStatsEnabled))},
 		{"domain_stats_retention_days", strconv.Itoa(retDays)},

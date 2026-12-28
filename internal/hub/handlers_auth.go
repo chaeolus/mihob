@@ -13,6 +13,9 @@ import (
 	"github.com/mihob/mihob/internal/model"
 )
 
+// Precomputed dummy bcrypt hash so unknown-username logins spend comparable CPU time.
+var dummyBcryptHash, _ = crypto.HashPassword("mihob-dummy-timing-shield-never-matches")
+
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	ip := clientIPKey(r)
 	now := time.Now()
@@ -32,7 +35,13 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	admin, err := s.store.GetAdminByUsername(req.Username)
-	if err != nil || !crypto.CheckPassword(admin.PasswordHash, req.Password) {
+	valid := false
+	if err != nil || admin == nil {
+		_ = crypto.CheckPassword(dummyBcryptHash, req.Password)
+	} else {
+		valid = crypto.CheckPassword(admin.PasswordHash, req.Password)
+	}
+	if !valid {
 		if s.loginLimiter != nil {
 			s.loginLimiter.RecordFailure(ip, now)
 		}
@@ -67,6 +76,14 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPKey(r)
+	now := time.Now()
+	if s.passwordLimiter != nil {
+		if allowed, retrySec := s.passwordLimiter.Allow(ip, now); !allowed {
+			writeRateLimited(w, retrySec)
+			return
+		}
+	}
 	claims := getAdminClaims(r)
 	var req struct {
 		OldPassword string `json:"old_password"`
@@ -80,10 +97,20 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "新密码长度至少 6 位")
 		return
 	}
+	if len(req.NewPassword) > 72 {
+		writeError(w, http.StatusBadRequest, "新密码长度不能超过 72 字节")
+		return
+	}
 	admin, err := s.store.GetAdminByID(claims.AdminID)
 	if err != nil || !crypto.CheckPassword(admin.PasswordHash, req.OldPassword) {
+		if s.passwordLimiter != nil {
+			s.passwordLimiter.RecordFailure(ip, now)
+		}
 		writeError(w, http.StatusBadRequest, "当前密码不正确")
 		return
+	}
+	if s.passwordLimiter != nil {
+		s.passwordLimiter.RecordSuccess(ip)
 	}
 	if err := s.store.UpdateAdminPassword(admin.ID, req.NewPassword); err != nil {
 		writeError(w, http.StatusInternalServerError, "更新密码失败")
@@ -109,6 +136,14 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 var adminUsernamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]{3,32}$`)
 
 func (s *Server) handleChangeUsername(w http.ResponseWriter, r *http.Request) {
+	ip := clientIPKey(r)
+	now := time.Now()
+	if s.passwordLimiter != nil {
+		if allowed, retrySec := s.passwordLimiter.Allow(ip, now); !allowed {
+			writeRateLimited(w, retrySec)
+			return
+		}
+	}
 	claims := getAdminClaims(r)
 	var req struct {
 		CurrentPassword string `json:"current_password"`
@@ -125,8 +160,14 @@ func (s *Server) handleChangeUsername(w http.ResponseWriter, r *http.Request) {
 	}
 	admin, err := s.store.GetAdminByID(claims.AdminID)
 	if err != nil || !crypto.CheckPassword(admin.PasswordHash, req.CurrentPassword) {
+		if s.passwordLimiter != nil {
+			s.passwordLimiter.RecordFailure(ip, now)
+		}
 		writeError(w, http.StatusBadRequest, "当前密码不正确")
 		return
+	}
+	if s.passwordLimiter != nil {
+		s.passwordLimiter.RecordSuccess(ip)
 	}
 	if newUsername == admin.Username {
 		writeError(w, http.StatusBadRequest, "新用户名不能与当前用户名相同")
@@ -181,9 +222,9 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	users, err := s.store.ListUsers()
+	users, err := s.store.ListUsersRaw()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeInternalError(w, "dashboard.list_users", err)
 		return
 	}
 	certs, err := s.store.ListCertificates()

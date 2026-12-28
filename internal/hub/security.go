@@ -284,3 +284,114 @@ func writeRateLimited(w http.ResponseWriter, retryAfterSec int) {
 	w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))
 	writeError(w, http.StatusTooManyRequests, "登录尝试过于频繁，请稍后再试")
 }
+
+// ipRateLimiter is a bounded per-IP sliding-window rate limiter for public endpoints
+// and invalid WebSocket handshakes.
+type ipRateLimiter struct {
+	mu      sync.Mutex
+	window  time.Duration
+	maxHits int
+	maxSize int
+	entries map[string][]time.Time
+	lastGC  time.Time
+}
+
+func newIPRateLimiter(window time.Duration, maxHits int) *ipRateLimiter {
+	return &ipRateLimiter{
+		window:  window,
+		maxHits: maxHits,
+		maxSize: maxLoginRateLimiterEntries,
+		entries: make(map[string][]time.Time),
+	}
+}
+
+func (l *ipRateLimiter) Allow(ip string, now time.Time) bool {
+	if l == nil {
+		return true
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.gcLocked(now)
+	cutoff := now.Add(-l.window)
+	hits := l.entries[ip]
+	kept := hits[:0]
+	for _, ts := range hits {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) >= l.maxHits {
+		l.entries[ip] = kept
+		return false
+	}
+	if len(kept) == 0 && len(l.entries) >= l.maxSize {
+		return false
+	}
+	l.entries[ip] = append(kept, now)
+	return true
+}
+
+func (l *ipRateLimiter) Record(ip string, now time.Time) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.gcLocked(now)
+	if _, ok := l.entries[ip]; !ok && len(l.entries) >= l.maxSize {
+		return
+	}
+	cutoff := now.Add(-l.window)
+	hits := l.entries[ip]
+	kept := hits[:0]
+	for _, ts := range hits {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	if len(kept) < l.maxHits {
+		kept = append(kept, now)
+	}
+	l.entries[ip] = kept
+}
+
+func (l *ipRateLimiter) IsLimited(ip string, now time.Time) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := now.Add(-l.window)
+	hits := l.entries[ip]
+	count := 0
+	for _, ts := range hits {
+		if ts.After(cutoff) {
+			count++
+		}
+	}
+	return count >= l.maxHits
+}
+
+func (l *ipRateLimiter) gcLocked(now time.Time) {
+	if len(l.entries) < 256 {
+		return
+	}
+	if len(l.entries) < l.maxSize && !l.lastGC.IsZero() && now.Sub(l.lastGC) < 30*time.Second {
+		return
+	}
+	l.lastGC = now
+	cutoff := now.Add(-l.window)
+	for ip, hits := range l.entries {
+		kept := hits[:0]
+		for _, ts := range hits {
+			if ts.After(cutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(l.entries, ip)
+		} else {
+			l.entries[ip] = kept
+		}
+	}
+}

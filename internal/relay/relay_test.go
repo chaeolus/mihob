@@ -41,6 +41,14 @@ func (s *stubStore) GetNode(id int64) (*model.Node, error) {
 	return &n, nil
 }
 
+func (s *stubStore) ListNodes() ([]model.Node, error) {
+	out := make([]model.Node, 0, len(s.nodes))
+	for _, n := range s.nodes {
+		out = append(out, n)
+	}
+	return out, nil
+}
+
 func (s *stubStore) GetInbound(id int64) (*model.Inbound, error) {
 	inb, ok := s.inbounds[id]
 	if !ok {

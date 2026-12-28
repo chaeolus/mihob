@@ -2,6 +2,8 @@ package mihomogen
 
 import (
 	"fmt"
+	"net"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,11 +40,23 @@ func GenerateServerConfig(
 	opts *ServerGenOptions,
 	now time.Time,
 ) (*ServerBundle, error) {
-	activeUsers := make([]model.User, 0, len(users))
-	for _, u := range users {
-		if u.IsActive(now) {
-			activeUsers = append(activeUsers, u)
+	activeUsers := make([]struct {
+		user     *model.User
+		compiled *model.CompiledAccessPolicy
+	}, 0, len(users))
+	for i := range users {
+		u := &users[i]
+		if !u.IsActive(now) {
+			continue
 		}
+		cp := u.AccessPolicy.Compile()
+		if !cp.MatchNode(node) {
+			continue
+		}
+		activeUsers = append(activeUsers, struct {
+			user     *model.User
+			compiled *model.CompiledAccessPolicy
+		}{user: u, compiled: cp})
 	}
 
 	listeners := make([]map[string]any, 0, len(inbounds))
@@ -69,9 +83,9 @@ func GenerateServerConfig(
 				continue
 			}
 			inboundUsers := make([]model.User, 0, len(activeUsers)+1)
-			for _, u := range activeUsers {
-				if u.AccessPolicy.Allows(node, &in) {
-					inboundUsers = append(inboundUsers, u)
+			for _, au := range activeUsers {
+				if au.compiled.MatchInbound(&in) {
+					inboundUsers = append(inboundUsers, *au.user)
 				}
 			}
 			if opts != nil && opts.RelayUser != nil && opts.RelayInboundIDs[in.ID] {
@@ -167,12 +181,15 @@ func GenerateServerConfig(
 			KeyPEM:  c.KeyPEM,
 		})
 	}
+	sort.Slice(certFiles, func(i, j int) bool {
+		return certFiles[i].ID < certFiles[j].ID
+	})
 
 	yamlStr := string(raw)
 	var hashInput strings.Builder
 	hashInput.WriteString(yamlStr)
 	for _, cf := range certFiles {
-		fmt.Fprintf(&hashInput, "\n--cert:%d--\n%s", cf.ID, cf.CertPEM)
+		fmt.Fprintf(&hashInput, "\n--cert:%d--\n%s\n--key--\n%s", cf.ID, cf.CertPEM, cf.KeyPEM)
 	}
 
 	return &ServerBundle{
@@ -288,7 +305,12 @@ func buildListener(
 		}
 		serverNames := in.Settings.RealityServerNames
 		if len(serverNames) == 0 {
-			host, _, _ := strings.Cut(in.Settings.RealityDest, ":")
+			host := in.Settings.RealityDest
+			if h, _, err := net.SplitHostPort(in.Settings.RealityDest); err == nil {
+				host = h
+			} else {
+				host = strings.Trim(host, "[]")
+			}
 			serverNames = []string{host}
 		}
 		shortIDs := in.Settings.RealityShortIDs

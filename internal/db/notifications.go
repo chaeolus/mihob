@@ -35,7 +35,7 @@ func scanNotificationChannel(scanner interface{ Scan(...any) error }) (*model.No
 }
 
 func (s *Store) ListNotificationChannels() ([]model.NotificationChannel, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.rdb().Query(`
 		SELECT id, name, provider, url, enabled, events, remark, created_at, updated_at
 		FROM notification_channels ORDER BY id ASC
 	`)
@@ -50,6 +50,7 @@ func (s *Store) ListNotificationChannels() ([]model.NotificationChannel, error) 
 		if err != nil {
 			return nil, err
 		}
+		ch.URL = s.decryptField(ch.URL)
 		out = append(out, *ch)
 	}
 	if out == nil {
@@ -59,11 +60,16 @@ func (s *Store) ListNotificationChannels() ([]model.NotificationChannel, error) 
 }
 
 func (s *Store) GetNotificationChannel(id int64) (*model.NotificationChannel, error) {
-	row := s.db.QueryRow(`
+	row := s.rdb().QueryRow(`
 		SELECT id, name, provider, url, enabled, events, remark, created_at, updated_at
 		FROM notification_channels WHERE id=?
 	`, id)
-	return scanNotificationChannel(row)
+	ch, err := scanNotificationChannel(row)
+	if err != nil {
+		return nil, err
+	}
+	ch.URL = s.decryptField(ch.URL)
+	return ch, nil
 }
 
 func (s *Store) CreateNotificationChannel(ch *model.NotificationChannel) error {
@@ -72,10 +78,14 @@ func (s *Store) CreateNotificationChannel(ch *model.NotificationChannel) error {
 		ch.Events = []string{}
 	}
 	eventsJSON, _ := json.Marshal(ch.Events)
+	encURL, err := s.encryptField(ch.URL)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.Exec(`
 		INSERT INTO notification_channels (name, provider, url, enabled, events, remark, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-	`, ch.Name, ch.Provider, ch.URL, boolToInt(ch.Enabled), string(eventsJSON), ch.Remark, now, now)
+	`, ch.Name, ch.Provider, encURL, boolToInt(ch.Enabled), string(eventsJSON), ch.Remark, now, now)
 	if err != nil {
 		return err
 	}
@@ -92,11 +102,15 @@ func (s *Store) UpdateNotificationChannel(ch *model.NotificationChannel) error {
 		ch.Events = []string{}
 	}
 	eventsJSON, _ := json.Marshal(ch.Events)
-	_, err := s.db.Exec(`
+	encURL, err := s.encryptField(ch.URL)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`
 		UPDATE notification_channels
 		SET name=?, provider=?, url=?, enabled=?, events=?, remark=?, updated_at=?
 		WHERE id=?
-	`, ch.Name, ch.Provider, ch.URL, boolToInt(ch.Enabled), string(eventsJSON), ch.Remark, now, ch.ID)
+	`, ch.Name, ch.Provider, encURL, boolToInt(ch.Enabled), string(eventsJSON), ch.Remark, now, ch.ID)
 	if err == nil {
 		ch.UpdatedAt = now
 	}
@@ -207,7 +221,7 @@ func scanNotificationSchedule(scanner interface{ Scan(...any) error }) (*model.N
 }
 
 func (s *Store) ListNotificationSchedules() ([]model.NotificationSchedule, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.rdb().Query(`
 		SELECT id, name, enabled, frequency, time_of_day, weekday, day_of_month, timezone,
 		       traffic_display_mode, include_summary, include_node_traffic, node_limit,
 		       include_expiring, include_top_users, channel_ids, last_run_at, created_at, updated_at
@@ -233,7 +247,7 @@ func (s *Store) ListNotificationSchedules() ([]model.NotificationSchedule, error
 }
 
 func (s *Store) GetNotificationSchedule(id int64) (*model.NotificationSchedule, error) {
-	row := s.db.QueryRow(`
+	row := s.rdb().QueryRow(`
 		SELECT id, name, enabled, frequency, time_of_day, weekday, day_of_month, timezone,
 		       traffic_display_mode, include_summary, include_node_traffic, node_limit,
 		       include_expiring, include_top_users, channel_ids, last_run_at, created_at, updated_at
@@ -326,7 +340,7 @@ func (s *Store) CreateNotificationLog(entry *model.NotificationLog) error {
 	// Prune oldest logs to keep DB compact
 	_, _ = s.db.Exec(`
 		DELETE FROM notification_logs
-		WHERE id NOT IN (SELECT id FROM notification_logs ORDER BY id DESC LIMIT ?)
+		WHERE id <= (SELECT id FROM notification_logs ORDER BY id DESC LIMIT 1 OFFSET ?)
 	`, maxNotificationLogs)
 	return nil
 }
@@ -335,7 +349,7 @@ func (s *Store) ListNotificationLogs(limit int) ([]model.NotificationLog, error)
 	if limit <= 0 || limit > maxNotificationLogs {
 		limit = 100
 	}
-	rows, err := s.db.Query(`
+	rows, err := s.rdb().Query(`
 		SELECT id, event_type, channel_id, channel_name, title, message, status, error, created_at
 		FROM notification_logs ORDER BY id DESC LIMIT ?
 	`, limit)

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -67,6 +68,7 @@ type MihomoSupervisor struct {
 	httpClient      *http.Client
 	wsDialer        *websocket.Dialer
 	restartCh       chan struct{}
+	doneCh          chan struct{}
 }
 
 func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
@@ -90,6 +92,7 @@ func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
 		ctrlAddr:   ctrlAddr,
 		secret:     secret,
 		restartCh:  make(chan struct{}, 1),
+		doneCh:     make(chan struct{}),
 	}
 
 	if runtime.GOOS != "windows" {
@@ -97,8 +100,8 @@ func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", sockPath)
 		}
+		// No blanket httpClient.Timeout so per-request contexts (e.g. >10s delay probes) govern duration.
 		s.httpClient = &http.Client{
-			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
 				DialContext: dialUnix,
 			},
@@ -108,7 +111,7 @@ func NewMihomoSupervisor(binPath, dataDir string) *MihomoSupervisor {
 			HandshakeTimeout: 5 * time.Second,
 		}
 	} else {
-		s.httpClient = &http.Client{Timeout: 10 * time.Second}
+		s.httpClient = &http.Client{}
 		s.wsDialer = &websocket.Dialer{HandshakeTimeout: 5 * time.Second}
 	}
 	return s
@@ -133,23 +136,52 @@ func (s *MihomoSupervisor) Start(ctx context.Context) error {
 		return err
 	}
 	cfgPath := filepath.Join(s.dataDir, "config.yaml")
-	if _, err := os.Stat(cfgPath); os.IsNotExist(err) {
+	if raw, err := os.ReadFile(cfgPath); os.IsNotExist(err) {
 		bootstrap := s.injectController(map[string]any{
 			"mode":      "direct",
 			"log-level": "info",
 			"listeners": []any{},
 		})
 		b, _ := yaml.Marshal(bootstrap)
-		if err := os.WriteFile(cfgPath, b, 0o600); err != nil {
+		if err := writeFileAtomic(cfgPath, b, 0o600); err != nil {
 			return err
 		}
+	} else if err == nil {
+		// Re-inject current controller secret & socket path on restart so hot-reload never hits 401.
+		var doc map[string]any
+		if uErr := yaml.Unmarshal(raw, &doc); uErr != nil || doc == nil {
+			doc = map[string]any{
+				"mode":      "direct",
+				"log-level": "info",
+				"listeners": []any{},
+			}
+		}
+		doc = s.injectController(doc)
+		if b, mErr := yaml.Marshal(doc); mErr == nil {
+			if wErr := writeFileAtomic(cfgPath, b, 0o600); wErr != nil {
+				return wErr
+			}
+		}
+	} else {
+		return err
 	}
 
 	go s.superviseLoop(ctx)
 	return nil
 }
 
+// Wait blocks until superviseLoop has reaped mihomo and exited.
+func (s *MihomoSupervisor) Wait() {
+	<-s.doneCh
+}
+
 func (s *MihomoSupervisor) superviseLoop(ctx context.Context) {
+	defer close(s.doneCh)
+	defer func() {
+		if runtime.GOOS != "windows" {
+			_ = os.Remove(s.socketPath)
+		}
+	}()
 	cfgPath := filepath.Join(s.dataDir, "config.yaml")
 	for {
 		select {
@@ -166,6 +198,18 @@ func (s *MihomoSupervisor) superviseLoop(ctx context.Context) {
 		cmd := exec.CommandContext(ctx, binPath, "-d", s.dataDir, "-f", cfgPath)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
+		cmd.WaitDelay = 5 * time.Second
+		cmd.Cancel = func() error {
+			if cmd.Process == nil {
+				return os.ErrProcessDone
+			}
+			if runtime.GOOS != "windows" {
+				if err := cmd.Process.Signal(syscall.SIGTERM); err == nil {
+					return nil
+				}
+			}
+			return cmd.Process.Kill()
+		}
 
 		if err := cmd.Start(); err != nil {
 			log.Printf("[mihomo] failed to start (%s): %v; retrying in 5s", binPath, err)
@@ -184,28 +228,48 @@ func (s *MihomoSupervisor) superviseLoop(ctx context.Context) {
 		runCtx, runCancel := context.WithCancel(ctx)
 		go s.pollVersionUntilReady(runCtx)
 
-		waitCh := make(chan error, 1)
-		go func() { waitCh <- cmd.Wait() }()
+		waitDone := make(chan struct{})
+		var waitErr error
+		go func() {
+			waitErr = cmd.Wait()
+			close(waitDone)
+		}()
 
 		select {
 		case <-ctx.Done():
 			runCancel()
-			_ = cmd.Process.Kill()
+			select {
+			case <-waitDone:
+			case <-time.After(6 * time.Second):
+				_ = cmd.Process.Kill()
+				<-waitDone
+			}
 			s.setRunning(false, nil)
 			return
 		case <-s.restartCh:
 			runCancel()
 			log.Printf("[mihomo] restart requested")
-			_ = cmd.Process.Kill()
-			<-waitCh //nolint:errcheck // process was killed intentionally on restart
+			if runtime.GOOS != "windows" {
+				if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+					_ = cmd.Process.Kill()
+				}
+			} else {
+				_ = cmd.Process.Kill()
+			}
+			select {
+			case <-waitDone:
+			case <-time.After(5 * time.Second):
+				_ = cmd.Process.Kill()
+				<-waitDone
+			}
 			s.setRunning(false, nil)
-		case err := <-waitCh:
+		case <-waitDone:
 			runCancel()
 			s.setRunning(false, nil)
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[mihomo] process exited: %v; restarting in 3s", err)
+			log.Printf("[mihomo] process exited: %v; restarting in 3s", waitErr)
 			select {
 			case <-ctx.Done():
 				return
@@ -283,10 +347,13 @@ func (s *MihomoSupervisor) injectController(doc map[string]any) map[string]any {
 	if doc == nil {
 		doc = map[string]any{}
 	}
-	doc["external-controller"] = s.ctrlAddr
 	doc["secret"] = s.secret
 	if runtime.GOOS != "windows" {
+		// Use Unix socket exclusively on POSIX so agent never binds an unnecessary TCP port.
+		delete(doc, "external-controller")
 		doc["external-controller-unix"] = s.socketPath
+	} else {
+		doc["external-controller"] = s.ctrlAddr
 	}
 	return doc
 }
@@ -324,19 +391,61 @@ func (s *MihomoSupervisor) ApplyConfig(ctx context.Context, payload *protocol.Pu
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	// Short-circuit unchanged configs while mihomo is running.
+	running, _, currentHash := s.Status()
+	if payload.ConfigHash != "" && payload.ConfigHash == currentHash && running {
+		return nil
+	}
+
 	certsDir := filepath.Join(s.dataDir, "certs")
 	if err := os.MkdirAll(certsDir, 0o755); err != nil {
 		return err
 	}
 
-	// 1. Write certificates atomically
+	// 1. Back up existing certs and write updated certificates atomically.
+	type certBackup struct {
+		path    string
+		existed bool
+		data    []byte
+		perm    os.FileMode
+	}
+	backups := make([]certBackup, 0, len(payload.Certs)*2)
+	restoreCerts := func() {
+		for _, bk := range backups {
+			if bk.existed {
+				_ = writeFileAtomic(bk.path, bk.data, bk.perm)
+			} else {
+				_ = os.Remove(bk.path)
+			}
+		}
+	}
+	writeCertWithBackup := func(path string, data []byte, perm os.FileMode) error {
+		bk := certBackup{path: path, perm: perm}
+		if old, rErr := os.ReadFile(path); rErr == nil {
+			bk.existed = true
+			bk.data = old
+		}
+		backups = append(backups, bk)
+		return writeFileAtomic(path, data, perm)
+	}
+	keepCertFiles := make(map[string]bool, len(payload.Certs)*2)
 	for _, cf := range payload.Certs {
-		crtPath := filepath.Join(certsDir, fmt.Sprintf("cert-%d.crt", cf.ID))
-		keyPath := filepath.Join(certsDir, fmt.Sprintf("cert-%d.key", cf.ID))
-		if err := writeFileAtomic(crtPath, []byte(cf.CertPEM), 0o644); err != nil {
+		crtName := fmt.Sprintf("cert-%d.crt", cf.ID)
+		keyName := fmt.Sprintf("cert-%d.key", cf.ID)
+		keepCertFiles[crtName] = true
+		keepCertFiles[keyName] = true
+		crtPath := filepath.Join(certsDir, crtName)
+		keyPath := filepath.Join(certsDir, keyName)
+		if err := writeCertWithBackup(crtPath, []byte(cf.CertPEM), 0o644); err != nil {
+			restoreCerts()
 			return fmt.Errorf("write cert %d: %w", cf.ID, err)
 		}
-		if err := writeFileAtomic(keyPath, []byte(cf.KeyPEM), 0o600); err != nil {
+		if err := writeCertWithBackup(keyPath, []byte(cf.KeyPEM), 0o600); err != nil {
+			restoreCerts()
 			return fmt.Errorf("write key %d: %w", cf.ID, err)
 		}
 	}
@@ -344,28 +453,29 @@ func (s *MihomoSupervisor) ApplyConfig(ctx context.Context, payload *protocol.Pu
 	// 2. Parse & inject controlled API endpoints
 	var doc map[string]any
 	if err := yaml.Unmarshal([]byte(payload.ConfigYAML), &doc); err != nil {
+		restoreCerts()
 		return fmt.Errorf("parse pushed yaml: %w", err)
 	}
 	doc = s.injectController(doc)
 	finalBytes, err := yaml.Marshal(doc)
 	if err != nil {
+		restoreCerts()
 		return fmt.Errorf("marshal final yaml: %w", err)
 	}
 
 	// 3. Validate candidate with `mihomo -t` (with timeout)
 	candPath := filepath.Join(s.dataDir, "config.candidate.yaml")
 	if err := writeFileAtomic(candPath, finalBytes, 0o600); err != nil {
+		restoreCerts()
 		return err
 	}
 	defer func() { _ = os.Remove(candPath) }()
 
-	if ctx == nil {
-		ctx = context.Background()
-	}
 	valCtx, valCancel := context.WithTimeout(ctx, 20*time.Second)
 	defer valCancel()
 	testCmd := exec.CommandContext(valCtx, s.currentBinPath(), "-t", "-d", s.dataDir, "-f", candPath)
 	if out, err := testCmd.CombinedOutput(); err != nil {
+		restoreCerts()
 		if valCtx.Err() == context.DeadlineExceeded {
 			return fmt.Errorf("mihomo config validation timed out after 20s")
 		}
@@ -379,16 +489,31 @@ func (s *MihomoSupervisor) ApplyConfig(ctx context.Context, payload *protocol.Pu
 		_ = writeFileAtomic(bakPath, oldBytes, 0o600)
 	}
 	if err := writeFileAtomic(cfgPath, finalBytes, 0o600); err != nil {
+		restoreCerts()
 		return err
 	}
 
-	// 5. Hot reload via mihomo API
-	if err := s.reloadConfigAPI(cfgPath); err != nil {
-		// Rollback on reload failure
+	// 5. Hot reload via mihomo API (with brief startup readiness retry)
+	if err := s.reloadConfigAPI(ctx, cfgPath); err != nil {
+		// Rollback config and certs on reload failure
 		if bakBytes, bErr := os.ReadFile(bakPath); bErr == nil {
 			_ = writeFileAtomic(cfgPath, bakBytes, 0o600)
 		}
+		restoreCerts()
 		return fmt.Errorf("hot reload failed (rolled back): %w", err)
+	}
+
+	// 6. Prune orphaned cert-*.{crt,key} files no longer referenced by pushed config.
+	if entries, rErr := os.ReadDir(certsDir); rErr == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if strings.HasPrefix(name, "cert-") && (strings.HasSuffix(name, ".crt") || strings.HasSuffix(name, ".key")) && !keepCertFiles[name] {
+				_ = os.Remove(filepath.Join(certsDir, name))
+			}
+		}
 	}
 
 	s.mu.Lock()
@@ -401,7 +526,36 @@ func (s *MihomoSupervisor) ApplyConfig(ctx context.Context, payload *protocol.Pu
 	return nil
 }
 
-func (s *MihomoSupervisor) doRequest(method, path string, body any) (*http.Response, error) {
+func (s *MihomoSupervisor) doRequest(ctx context.Context, method, path string, body any) (*http.Response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		resp, err := s.doRequestNoDefaultTimeout(ctx, method, path, body)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		resp.Body = &cancelOnCloseBody{ReadCloser: resp.Body, cancel: cancel}
+		return resp, nil
+	}
+	return s.doRequestNoDefaultTimeout(ctx, method, path, body)
+}
+
+type cancelOnCloseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (c *cancelOnCloseBody) Close() error {
+	err := c.ReadCloser.Close()
+	c.cancel()
+	return err
+}
+
+func (s *MihomoSupervisor) doRequestNoDefaultTimeout(ctx context.Context, method, path string, body any) (*http.Response, error) {
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -410,7 +564,7 @@ func (s *MihomoSupervisor) doRequest(method, path string, body any) (*http.Respo
 		}
 		bodyReader = bytes.NewReader(b)
 	}
-	req, err := http.NewRequest(method, s.apiBaseURL()+path, bodyReader)
+	req, err := http.NewRequestWithContext(ctx, method, s.apiBaseURL()+path, bodyReader)
 	if err != nil {
 		return nil, err
 	}
@@ -421,23 +575,54 @@ func (s *MihomoSupervisor) doRequest(method, path string, body any) (*http.Respo
 	return s.httpClient.Do(req)
 }
 
-func (s *MihomoSupervisor) reloadConfigAPI(cfgPath string) error {
-	resp, err := s.doRequest(http.MethodPut, "/configs?force=true", map[string]string{
-		"path": cfgPath,
-	})
-	if err != nil {
-		return err
+func isTransientReloadError(err error) bool {
+	if err == nil {
+		return false
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(b)))
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such file") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connectex") ||
+		strings.Contains(msg, "eof")
+}
+
+func (s *MihomoSupervisor) reloadConfigAPI(ctx context.Context, cfgPath string) error {
+	deadline := time.Now().Add(8 * time.Second)
+	delay := 200 * time.Millisecond
+	for {
+		resp, err := s.doRequest(ctx, http.MethodPut, "/configs?force=true", map[string]string{
+			"path": cfgPath,
+		})
+		if err != nil {
+			if ctx.Err() != nil || !isTransientReloadError(err) || time.Now().After(deadline) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+			if delay < 500*time.Millisecond {
+				delay += 100 * time.Millisecond
+			}
+			continue
+		}
+		status := resp.StatusCode
+		var bodyStr string
+		if status >= 300 {
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			bodyStr = strings.TrimSpace(string(b))
+		}
+		_ = resp.Body.Close()
+		if status >= 300 {
+			return fmt.Errorf("status %d: %s", status, bodyStr)
+		}
+		return nil
 	}
-	return nil
 }
 
 func (s *MihomoSupervisor) FetchVersion() (string, error) {
-	resp, err := s.doRequest(http.MethodGet, "/version", nil)
+	resp, err := s.doRequest(context.Background(), http.MethodGet, "/version", nil)
 	if err != nil {
 		return "", err
 	}
@@ -533,13 +718,21 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 		RuleProviders: []protocol.KernelRuleProviderInfo{},
 	}
 
+	var fetchErrs []string
+	successCount := 0
+
 	// 1. Proxies
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/proxies", nil); err == nil {
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/proxies", nil); err != nil {
+		fetchErrs = append(fetchErrs, "proxies: "+err.Error())
+	} else {
 		req.Header.Set("Authorization", "Bearer "+s.secret)
-		if resp, err := s.httpClient.Do(req); err == nil {
+		if resp, err := s.httpClient.Do(req); err != nil {
+			fetchErrs = append(fetchErrs, "proxies: "+err.Error())
+		} else {
 			func() {
 				defer resp.Body.Close()
 				if resp.StatusCode >= 300 {
+					fetchErrs = append(fetchErrs, fmt.Sprintf("proxies: HTTP %d", resp.StatusCode))
 					return
 				}
 				var body struct {
@@ -556,8 +749,10 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 					} `json:"proxies"`
 				}
 				if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&body); err != nil {
+					fetchErrs = append(fetchErrs, "proxies decode: "+err.Error())
 					return
 				}
+				successCount++
 				for mapName, p := range body.Proxies {
 					name := p.Name
 					if name == "" {
@@ -590,12 +785,17 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 	}
 
 	// 2. Rules
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/rules", nil); err == nil {
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/rules", nil); err != nil {
+		fetchErrs = append(fetchErrs, "rules: "+err.Error())
+	} else {
 		req.Header.Set("Authorization", "Bearer "+s.secret)
-		if resp, err := s.httpClient.Do(req); err == nil {
+		if resp, err := s.httpClient.Do(req); err != nil {
+			fetchErrs = append(fetchErrs, "rules: "+err.Error())
+		} else {
 			func() {
 				defer resp.Body.Close()
 				if resp.StatusCode >= 300 {
+					fetchErrs = append(fetchErrs, fmt.Sprintf("rules: HTTP %d", resp.StatusCode))
 					return
 				}
 				var body struct {
@@ -606,8 +806,10 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 					} `json:"rules"`
 				}
 				if err := json.NewDecoder(io.LimitReader(resp.Body, 8*1024*1024)).Decode(&body); err != nil {
+					fetchErrs = append(fetchErrs, "rules decode: "+err.Error())
 					return
 				}
+				successCount++
 				info.RulesTotal = len(body.Rules)
 				n := min(len(body.Rules), ruleLimit)
 				info.Rules = make([]protocol.KernelRuleInfo, n)
@@ -623,12 +825,17 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 	}
 
 	// 3. Rule Providers
-	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/providers/rules", nil); err == nil {
+	if req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiBaseURL()+"/providers/rules", nil); err != nil {
+		fetchErrs = append(fetchErrs, "providers: "+err.Error())
+	} else {
 		req.Header.Set("Authorization", "Bearer "+s.secret)
-		if resp, err := s.httpClient.Do(req); err == nil {
+		if resp, err := s.httpClient.Do(req); err != nil {
+			fetchErrs = append(fetchErrs, "providers: "+err.Error())
+		} else {
 			func() {
 				defer resp.Body.Close()
 				if resp.StatusCode >= 300 {
+					fetchErrs = append(fetchErrs, fmt.Sprintf("providers: HTTP %d", resp.StatusCode))
 					return
 				}
 				var body struct {
@@ -642,8 +849,10 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 					} `json:"providers"`
 				}
 				if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&body); err != nil {
+					fetchErrs = append(fetchErrs, "providers decode: "+err.Error())
 					return
 				}
+				successCount++
 				for mapName, p := range body.Providers {
 					name := p.Name
 					if name == "" {
@@ -662,6 +871,26 @@ func (s *MihomoSupervisor) FetchKernelInfo(ctx context.Context, ruleLimit int) (
 					return info.RuleProviders[i].Name < info.RuleProviders[j].Name
 				})
 			}()
+		}
+	}
+
+	if successCount == 0 && len(fetchErrs) > 0 {
+		info.Success = false
+		info.Error = strings.Join(fetchErrs, "; ")
+		return info, nil
+	}
+	if len(fetchErrs) > 0 {
+		info.Error = strings.Join(fetchErrs, "; ")
+	}
+
+	// Keep serialized payload well under Hub's WebSocket read limit.
+	const maxPayload = protocol.MaxHubWSReadBytes - 64*1024
+	if encoded, err := json.Marshal(info); err == nil && len(encoded) > maxPayload {
+		for len(info.Rules) > 0 {
+			info.Rules = info.Rules[:len(info.Rules)/2]
+			if b, mErr := json.Marshal(info); mErr == nil && len(b) <= maxPayload {
+				break
+			}
 		}
 	}
 
@@ -685,9 +914,12 @@ func (s *MihomoSupervisor) DialLogsWS(ctx context.Context, level string) (*webso
 	return conn, err
 }
 
-func (s *MihomoSupervisor) KickUsers(identifiers []string) int {
+func (s *MihomoSupervisor) KickUsers(ctx context.Context, identifiers []string) int {
 	if len(identifiers) == 0 {
 		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	targets := make(map[string]struct{}, len(identifiers))
 	for _, id := range identifiers {
@@ -695,7 +927,7 @@ func (s *MihomoSupervisor) KickUsers(identifiers []string) int {
 			targets[id] = struct{}{}
 		}
 	}
-	resp, err := s.doRequest(http.MethodGet, "/connections", nil)
+	resp, err := s.doRequest(ctx, http.MethodGet, "/connections", nil)
 	if err != nil {
 		return 0
 	}
@@ -706,17 +938,41 @@ func (s *MihomoSupervisor) KickUsers(identifiers []string) int {
 		return 0
 	}
 
-	kicked := 0
+	var matchedIDs []string
 	for _, c := range snap.Connections {
-		if _, match := targets[c.Metadata.InboundUser]; match {
-			dResp, err := s.doRequest(http.MethodDelete, "/connections/"+c.ID, nil)
-			if err == nil {
-				_ = dResp.Body.Close()
-				kicked++
-			}
+		if _, match := targets[c.Metadata.InboundUser]; match && c.ID != "" {
+			matchedIDs = append(matchedIDs, c.ID)
 		}
 	}
-	return kicked
+	if len(matchedIDs) == 0 {
+		return 0
+	}
+
+	var (
+		wg     sync.WaitGroup
+		kicked atomic.Int64
+	)
+	sem := make(chan struct{}, 6)
+	for _, id := range matchedIDs {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			goto waitDone
+		}
+		wg.Add(1)
+		go func(connID string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			dResp, err := s.doRequest(ctx, http.MethodDelete, "/connections/"+url.PathEscape(connID), nil)
+			if err == nil {
+				_ = dResp.Body.Close()
+				kicked.Add(1)
+			}
+		}(id)
+	}
+waitDone:
+	wg.Wait()
+	return int(kicked.Load())
 }
 
 func (s *MihomoSupervisor) DialConnectionsWS(ctx context.Context, intervalMs int) (*websocket.Conn, error) {
@@ -754,8 +1010,15 @@ func (s *MihomoSupervisor) ProbeProxyDelays(ctx context.Context, proxyNames []st
 		if name == "" {
 			continue
 		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			mu.Lock()
+			results[name] = protocol.ProxyDelayResult{Error: ctx.Err().Error()}
+			mu.Unlock()
+			continue
+		}
 		wg.Add(1)
-		sem <- struct{}{}
 		go func(proxyName string) {
 			defer wg.Done()
 			defer func() { <-sem }()

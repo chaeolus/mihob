@@ -386,7 +386,7 @@ func resolveProviderProxyRef(
 		if origName == "" {
 			continue
 		}
-		isolatedName := fmt.Sprintf("_mihob_ob_%d_%s", prov.ID, origName)
+		isolatedName := fmt.Sprintf("_mihob_ob_%s_%d_%s", name, prov.ID, origName)
 		p["name"] = isolatedName
 		attachOpts(p)
 		isolated = append(isolated, p)

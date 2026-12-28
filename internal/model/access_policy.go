@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 )
 
@@ -165,10 +164,6 @@ func (p AccessPolicy) Validate() error {
 	return nil
 }
 
-func containsInt64(list []int64, target int64) bool {
-	return slices.Contains(list, target)
-}
-
 func containsFold(list []string, target string) bool {
 	target = strings.TrimSpace(target)
 	if target == "" {
@@ -185,22 +180,6 @@ func containsFold(list []string, target string) bool {
 func anyTagOverlap(wanted, actual []string) bool {
 	for _, a := range actual {
 		if containsFold(wanted, a) {
-			return true
-		}
-	}
-	return false
-}
-
-func matchRegex(pattern string, candidates ...string) bool {
-	if pattern == "" {
-		return true
-	}
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return false
-	}
-	for _, c := range candidates {
-		if c != "" && re.MatchString(c) {
 			return true
 		}
 	}
@@ -233,27 +212,7 @@ func (p AccessPolicy) MatchNode(node *Node) bool {
 	if node == nil {
 		return false
 	}
-	p.Normalize()
-	if containsInt64(p.ExcludeNodeIDs, node.ID) {
-		return false
-	}
-	switch p.NodeMode {
-	case AccessModeAll:
-		return true
-	case AccessModeManual:
-		return containsInt64(p.NodeIDs, node.ID)
-	case AccessModeRule:
-		var conds []bool
-		if len(p.NodeTags) > 0 {
-			conds = append(conds, anyTagOverlap(p.NodeTags, node.Tags))
-		}
-		if p.NodeNameRegex != "" {
-			conds = append(conds, matchRegex(p.NodeNameRegex, node.Name))
-		}
-		return combineConditions(p.NodeMatch, conds)
-	default:
-		return false
-	}
+	return p.Compile().MatchNode(node)
 }
 
 // MatchInbound evaluates whether the inbound passes the second-layer protocol/inbound rule.
@@ -261,52 +220,207 @@ func (p AccessPolicy) MatchInbound(in *Inbound) bool {
 	if in == nil {
 		return false
 	}
-	p.Normalize()
-	if containsInt64(p.ExcludeInboundIDs, in.ID) {
-		return false
-	}
-	switch p.InboundMode {
-	case AccessModeAll:
-		return true
-	case AccessModeManual:
-		return containsInt64(p.InboundIDs, in.ID)
-	case AccessModeRule:
-		var conds []bool
-		if len(p.InboundProtocols) > 0 {
-			conds = append(conds, containsFold(p.InboundProtocols, in.Protocol))
-		}
-		if len(p.InboundTags) > 0 {
-			conds = append(conds, anyTagOverlap(p.InboundTags, in.Tags))
-		}
-		if p.InboundNameRegex != "" {
-			conds = append(conds, matchRegex(p.InboundNameRegex, in.Name, in.Tag, in.Settings.ProxyName))
-		}
-		return combineConditions(p.InboundMatch, conds)
-	default:
-		return false
-	}
+	return p.Compile().MatchInbound(in)
 }
 
 // Allows checks both node-layer and inbound-layer authorization.
 func (p AccessPolicy) Allows(node *Node, in *Inbound) bool {
-	return p.MatchNode(node) && p.MatchInbound(in)
+	c := p.Compile()
+	return c.MatchNode(node) && c.MatchInbound(in)
 }
 
 // MatchRouteTags evaluates whether a tagged relay route should be included for a user.
 // Untagged routes are always included when the user already has access to the landing inbound.
 func (p AccessPolicy) MatchRouteTags(routeTags []string) bool {
-	norm := NormalizeTags(routeTags)
-	if len(norm) == 0 {
+	return p.Compile().MatchRouteTags(routeTags)
+}
+
+// CompiledAccessPolicy caches normalized sets and compiled regexes for repeated evaluations
+// in server config generation and subscription rendering hot loops.
+type CompiledAccessPolicy struct {
+	nodeMode          string
+	nodeMatch         string
+	nodeTags          []string
+	nodeRegex         *regexp.Regexp
+	nodeRegexInvalid  bool
+	nodeIDs           map[int64]bool
+	excludeNodeIDs    map[int64]bool
+	inboundMode       string
+	inboundMatch      string
+	inboundProtocols  []string
+	inboundTags       []string
+	inboundRegex      *regexp.Regexp
+	inboundRegexBad   bool
+	inboundIDs        map[int64]bool
+	excludeInboundIDs map[int64]bool
+}
+
+func idsToSet(ids []int64) map[int64]bool {
+	if len(ids) == 0 {
+		return nil
+	}
+	m := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id > 0 {
+			m[id] = true
+		}
+	}
+	if len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func (p AccessPolicy) Compile() *CompiledAccessPolicy {
+	c := &CompiledAccessPolicy{
+		nodeMode:          p.NodeMode,
+		nodeMatch:         p.NodeMatch,
+		nodeTags:          p.NodeTags,
+		nodeIDs:           idsToSet(p.NodeIDs),
+		excludeNodeIDs:    idsToSet(p.ExcludeNodeIDs),
+		inboundMode:       p.InboundMode,
+		inboundMatch:      p.InboundMatch,
+		inboundProtocols:  p.InboundProtocols,
+		inboundTags:       p.InboundTags,
+		inboundIDs:        idsToSet(p.InboundIDs),
+		excludeInboundIDs: idsToSet(p.ExcludeInboundIDs),
+	}
+	if c.nodeMode == "" {
+		c.nodeMode = AccessModeAll
+	}
+	if c.nodeMatch != MatchModeAny {
+		c.nodeMatch = MatchModeAll
+	}
+	if c.inboundMode == "" {
+		c.inboundMode = AccessModeAll
+	}
+	if c.inboundMatch != MatchModeAny {
+		c.inboundMatch = MatchModeAll
+	}
+	if pat := strings.TrimSpace(p.NodeNameRegex); pat != "" {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			c.nodeRegexInvalid = true
+		} else {
+			c.nodeRegex = re
+		}
+	}
+	if pat := strings.TrimSpace(p.InboundNameRegex); pat != "" {
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			c.inboundRegexBad = true
+		} else {
+			c.inboundRegex = re
+		}
+	}
+	return c
+}
+
+func matchCompiledRegex(re *regexp.Regexp, invalid bool, candidates ...string) bool {
+	if invalid {
+		return false
+	}
+	if re == nil {
 		return true
 	}
-	p.Normalize()
-	if p.NodeMode == AccessModeAll && p.InboundMode == AccessModeAll {
+	for _, cand := range candidates {
+		if cand != "" && re.MatchString(cand) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *CompiledAccessPolicy) MatchNode(node *Node) bool {
+	if c == nil || node == nil {
+		return false
+	}
+	if c.excludeNodeIDs[node.ID] {
+		return false
+	}
+	switch c.nodeMode {
+	case AccessModeAll:
+		return true
+	case AccessModeManual:
+		return c.nodeIDs[node.ID]
+	case AccessModeRule:
+		var conds [2]bool
+		n := 0
+		if len(c.nodeTags) > 0 {
+			conds[n] = anyTagOverlap(c.nodeTags, node.Tags)
+			n++
+		}
+		if c.nodeRegex != nil || c.nodeRegexInvalid {
+			conds[n] = matchCompiledRegex(c.nodeRegex, c.nodeRegexInvalid, node.Name)
+			n++
+		}
+		return combineConditions(c.nodeMatch, conds[:n])
+	default:
+		return false
+	}
+}
+
+func (c *CompiledAccessPolicy) MatchInbound(in *Inbound) bool {
+	if c == nil || in == nil {
+		return false
+	}
+	if c.excludeInboundIDs[in.ID] {
+		return false
+	}
+	switch c.inboundMode {
+	case AccessModeAll:
+		return true
+	case AccessModeManual:
+		return c.inboundIDs[in.ID]
+	case AccessModeRule:
+		var conds [3]bool
+		n := 0
+		if len(c.inboundProtocols) > 0 {
+			conds[n] = containsFold(c.inboundProtocols, in.Protocol)
+			n++
+		}
+		if len(c.inboundTags) > 0 {
+			conds[n] = anyTagOverlap(c.inboundTags, in.Tags)
+			n++
+		}
+		if c.inboundRegex != nil || c.inboundRegexBad {
+			conds[n] = matchCompiledRegex(c.inboundRegex, c.inboundRegexBad, in.Name, in.Tag, in.Settings.ProxyName)
+			n++
+		}
+		return combineConditions(c.inboundMatch, conds[:n])
+	default:
+		return false
+	}
+}
+
+func (c *CompiledAccessPolicy) Allows(node *Node, in *Inbound) bool {
+	return c.MatchNode(node) && c.MatchInbound(in)
+}
+
+func (c *CompiledAccessPolicy) MatchRouteTags(routeTags []string) bool {
+	if len(routeTags) == 0 {
 		return true
 	}
-	if len(p.NodeTags) > 0 && anyTagOverlap(p.NodeTags, norm) {
+	hasNonEmpty := false
+	for _, t := range routeTags {
+		if strings.TrimSpace(t) != "" {
+			hasNonEmpty = true
+			break
+		}
+	}
+	if !hasNonEmpty {
 		return true
 	}
-	if len(p.InboundTags) > 0 && anyTagOverlap(p.InboundTags, norm) {
+	if c == nil {
+		return false
+	}
+	if c.nodeMode == AccessModeAll && c.inboundMode == AccessModeAll {
+		return true
+	}
+	if len(c.nodeTags) > 0 && anyTagOverlap(c.nodeTags, routeTags) {
+		return true
+	}
+	if len(c.inboundTags) > 0 && anyTagOverlap(c.inboundTags, routeTags) {
 		return true
 	}
 	return false

@@ -48,10 +48,11 @@ func (s *Store) GetDatabaseStats() (*DatabaseStats, error) {
 		TableCounts:    make(map[string]int64),
 	}
 
-	_ = s.db.QueryRow(`PRAGMA page_size`).Scan(&stats.PageSize)
-	_ = s.db.QueryRow(`PRAGMA page_count`).Scan(&stats.PageCount)
-	_ = s.db.QueryRow(`PRAGMA freelist_count`).Scan(&stats.FreelistCount)
-	_ = s.db.QueryRow(`PRAGMA journal_mode`).Scan(&stats.JournalMode)
+	rdb := s.rdb()
+	_ = rdb.QueryRow(`PRAGMA page_size`).Scan(&stats.PageSize)
+	_ = rdb.QueryRow(`PRAGMA page_count`).Scan(&stats.PageCount)
+	_ = rdb.QueryRow(`PRAGMA freelist_count`).Scan(&stats.FreelistCount)
+	_ = rdb.QueryRow(`PRAGMA journal_mode`).Scan(&stats.JournalMode)
 	stats.ReclaimableBytes = stats.FreelistCount * stats.PageSize
 
 	tables := []string{
@@ -73,7 +74,7 @@ func (s *Store) GetDatabaseStats() (*DatabaseStats, error) {
 	}
 	for _, tbl := range tables {
 		var cnt int64
-		if err := s.db.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM %s`, tbl)).Scan(&cnt); err == nil {
+		if err := rdb.QueryRow(fmt.Sprintf(`SELECT COUNT(*) FROM %s`, tbl)).Scan(&cnt); err == nil {
 			stats.TableCounts[tbl] = cnt
 		}
 	}
@@ -194,15 +195,23 @@ var hourlyTrafficTables = []string{
 
 // ClearAllTrafficHistory deletes all hourly traffic history records across all traffic tables.
 func (s *Store) ClearAllTrafficHistory() (int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var total int64
 	for _, tbl := range hourlyTrafficTables {
-		res, err := s.db.Exec(`DELETE FROM ` + tbl)
-		if err != nil {
-			return total, fmt.Errorf("clear %s: %w", tbl, err)
+		res, execErr := tx.Exec(`DELETE FROM ` + tbl)
+		if execErr != nil {
+			return 0, fmt.Errorf("clear %s: %w", tbl, execErr)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			total += n
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	_, _ = s.PruneOrphanDeletedNodes()
 	return total, nil
@@ -213,15 +222,23 @@ func (s *Store) PruneTrafficHistoryRange(sinceUTCBkt, untilUTCBkt string) (int64
 	if sinceUTCBkt == "" || untilUTCBkt == "" || untilUTCBkt < sinceUTCBkt {
 		return 0, nil
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var total int64
 	for _, tbl := range hourlyTrafficTables {
-		res, err := s.db.Exec(`DELETE FROM `+tbl+` WHERE bucket >= ? AND bucket <= ?`, sinceUTCBkt, untilUTCBkt)
-		if err != nil {
-			return total, fmt.Errorf("prune %s range: %w", tbl, err)
+		res, execErr := tx.Exec(`DELETE FROM `+tbl+` WHERE bucket >= ? AND bucket <= ?`, sinceUTCBkt, untilUTCBkt)
+		if execErr != nil {
+			return 0, fmt.Errorf("prune %s range: %w", tbl, execErr)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			total += n
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
 	}
 	_, _ = s.PruneOrphanDeletedNodes()
 	return total, nil
@@ -229,27 +246,40 @@ func (s *Store) PruneTrafficHistoryRange(sinceUTCBkt, untilUTCBkt string) (int64
 
 // CleanupMaintenanceData prunes old hourly traffic records and/or clears notification logs.
 func (s *Store) CleanupMaintenanceData(trafficOlderThanDays int, clearNotificationLogs bool) (trafficDeleted, logsDeleted int64, err error) {
+	if trafficOlderThanDays <= 0 && !clearNotificationLogs {
+		return 0, 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	if trafficOlderThanDays > 0 {
 		cutoff := time.Now().UTC().AddDate(0, 0, -trafficOlderThanDays).Truncate(time.Hour).Format("2006-01-02 15:00")
 		for _, tbl := range hourlyTrafficTables {
-			res, execErr := s.db.Exec(`DELETE FROM `+tbl+` WHERE bucket < ?`, cutoff)
+			res, execErr := tx.Exec(`DELETE FROM `+tbl+` WHERE bucket < ?`, cutoff)
 			if execErr != nil {
-				return trafficDeleted, 0, fmt.Errorf("prune %s: %w", tbl, execErr)
+				return 0, 0, fmt.Errorf("prune %s: %w", tbl, execErr)
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				trafficDeleted += n
 			}
 		}
-		_, _ = s.PruneOrphanDeletedNodes()
 	}
 	if clearNotificationLogs {
-		res, execErr := s.db.Exec(`DELETE FROM notification_logs`)
+		res, execErr := tx.Exec(`DELETE FROM notification_logs`)
 		if execErr != nil {
-			return trafficDeleted, 0, fmt.Errorf("clear notification_logs: %w", execErr)
+			return 0, 0, fmt.Errorf("clear notification_logs: %w", execErr)
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
 			logsDeleted = n
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	if trafficOlderThanDays > 0 {
+		_, _ = s.PruneOrphanDeletedNodes()
 	}
 	return trafficDeleted, logsDeleted, nil
 }

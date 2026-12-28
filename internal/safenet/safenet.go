@@ -73,7 +73,7 @@ func ValidateHTTPURL(rawURL string, allowPrivate bool) (*url.URL, error) {
 	if u.Scheme != "https" && u.Scheme != "http" {
 		return nil, errors.New("only http and https URLs are allowed")
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" {
 		return nil, errors.New("URL host is required")
 	}

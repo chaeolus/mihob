@@ -148,7 +148,7 @@ func (s *Server) handleCreateCertificate(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		cert.ACMEEmail = email
-		res, err := s.acme.Issue(acme.IssueRequest{
+		res, err := s.acme.Issue(r.Context(), acme.IssueRequest{
 			Domain:      cert.Domain,
 			SANs:        cert.SANs,
 			Email:       email,
@@ -191,7 +191,7 @@ func (s *Server) handleRenewCertificate(w http.ResponseWriter, r *http.Request) 
 
 	switch cert.Source {
 	case "acme":
-		res, err := s.acme.Issue(acme.IssueRequest{
+		res, err := s.acme.Issue(r.Context(), acme.IssueRequest{
 			Domain:      cert.Domain,
 			SANs:        cert.SANs,
 			Email:       cert.ACMEEmail,

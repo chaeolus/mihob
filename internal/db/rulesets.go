@@ -8,7 +8,7 @@ import (
 )
 
 func (s *Store) ListRuleSets() ([]model.RuleSet, error) {
-	rows, err := s.db.Query(`
+	rows, err := s.rdb().Query(`
 		SELECT id, name, behavior, description, rules_text, rule_count, mrs_size, compiled_at, last_error, created_at, updated_at
 		FROM rule_sets
 		ORDER BY id DESC
@@ -44,7 +44,7 @@ func (s *Store) GetRuleSet(id int64) (*model.RuleSet, error) {
 		rs         model.RuleSet
 		compiledAt sql.NullTime
 	)
-	err := s.db.QueryRow(`
+	err := s.rdb().QueryRow(`
 		SELECT id, name, behavior, description, rules_text, rule_count, mrs_size, compiled_at, last_error, created_at, updated_at
 		FROM rule_sets WHERE id = ?
 	`, id).Scan(
@@ -66,7 +66,7 @@ func (s *Store) GetRuleSetByName(name string) (*model.RuleSet, error) {
 		rs         model.RuleSet
 		compiledAt sql.NullTime
 	)
-	err := s.db.QueryRow(`
+	err := s.rdb().QueryRow(`
 		SELECT id, name, behavior, description, rules_text, rule_count, mrs_size, compiled_at, last_error, created_at, updated_at
 		FROM rule_sets WHERE name = ?
 	`, name).Scan(

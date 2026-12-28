@@ -53,20 +53,30 @@ func New(cfg Config) *Agent {
 }
 
 func (a *Agent) Run(ctx context.Context) error {
-	if err := a.sup.Start(ctx); err != nil {
+	runCtx, runCancel := context.WithCancel(ctx)
+	if err := a.sup.Start(runCtx); err != nil {
+		runCancel()
 		return fmt.Errorf("start mihomo supervisor: %w", err)
 	}
 	pendingTrafficPath := filepath.Join(a.cfg.DataDir, "pending-traffic.json")
-	a.collector.LoadPending(pendingTrafficPath)
+	nicUp, nicDown := a.collector.LoadPending(pendingTrafficPath)
+	if nicUp > 0 || nicDown > 0 {
+		a.nic.Restore(nicUp, nicDown)
+	}
 	defer func() {
-		if err := a.collector.SavePending(pendingTrafficPath); err != nil {
+		runCancel()
+		a.collector.Wait()
+		a.nic.Wait()
+		a.sup.Wait()
+		nUp, nDown, _ := a.nic.Drain()
+		if err := a.collector.SavePending(pendingTrafficPath, nUp, nDown); err != nil {
 			log.Printf("[agent] failed to persist pending traffic on exit: %v", err)
 		}
 	}()
-	a.cfSup.Start(ctx)
-	a.collector.Start(ctx)
-	a.nic.Start(ctx)
-	a.sysMetrics.Start(ctx)
+	a.cfSup.Start(runCtx)
+	a.collector.Start(runCtx)
+	a.nic.Start(runCtx)
+	a.sysMetrics.Start(runCtx)
 
 	wsURL, err := buildAgentWSURL(a.cfg.HubURL)
 	if err != nil {
@@ -227,9 +237,23 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 			case <-sessionCtx.Done():
 				return
 			case job := <-configCh:
+				// Coalesce burst pushes to apply only the newest queued config.
+				superseded := make([]string, 0, 4)
+			drainLoop:
+				for {
+					select {
+					case newer := <-configCh:
+						if job.reqID != "" {
+							superseded = append(superseded, job.reqID)
+						}
+						job = newer
+					default:
+						break drainLoop
+					}
+				}
 				a.nic.SetTargetInterface(job.payload.TrafficInterface)
 				a.collector.SetDomainStatsEnabled(job.payload.DomainStatsEnabled)
-				log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d)", job.payload.ConfigHash, len(job.payload.Certs))
+				log.Printf("[agent] applying pushed config (hash=%.12s, certs=%d, coalesced=%d)", job.payload.ConfigHash, len(job.payload.Certs), len(superseded))
 				err := a.sup.ApplyConfig(sessionCtx, &job.payload)
 				ack := protocol.ConfigAckPayload{
 					Success:    err == nil,
@@ -240,6 +264,9 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 					log.Printf("[agent] config apply failed: %v", err)
 				} else {
 					log.Printf("[agent] config applied & reloaded successfully")
+				}
+				for _, oldReqID := range superseded {
+					_ = sendEnv(protocol.MsgConfigAck, oldReqID, ack)
 				}
 				_ = sendEnv(protocol.MsgConfigAck, job.reqID, ack)
 			}
@@ -345,8 +372,12 @@ func (a *Agent) connectAndServe(ctx context.Context, wsURL string) error {
 		case protocol.MsgKickUser:
 			var p protocol.KickUserPayload
 			if err := json.Unmarshal(env.Payload, &p); err == nil {
-				kicked := a.sup.KickUsers(p.Identifiers)
-				log.Printf("[agent] kicked %d active connections for %v", kicked, p.Identifiers)
+				go func(idents []string) {
+					kCtx, kCancel := context.WithTimeout(sessionCtx, 15*time.Second)
+					defer kCancel()
+					kicked := a.sup.KickUsers(kCtx, idents)
+					log.Printf("[agent] kicked %d active connections for %v", kicked, idents)
+				}(p.Identifiers)
 			}
 
 		case protocol.MsgRestartMihomo:

@@ -461,3 +461,21 @@ func DecryptSecret(key []byte, encoded string) (string, error) {
 	}
 	return string(plain), nil
 }
+
+// EncryptSecretIfNeeded encrypts plaintext with AES-256-GCM when key is 32 bytes,
+// plaintext is non-empty, and plaintext is not already enc:v1:-prefixed.
+func EncryptSecretIfNeeded(key []byte, plaintext string) (string, error) {
+	if len(key) != 32 || plaintext == "" || strings.HasPrefix(plaintext, secretEncPrefix) {
+		return plaintext, nil
+	}
+	return EncryptSecret(key, plaintext)
+}
+
+// DecryptSecretOrPlaintext decrypts enc:v1:-prefixed ciphertexts when key is 32 bytes,
+// returning legacy plaintext values unchanged for seamless migration.
+func DecryptSecretOrPlaintext(key []byte, value string) (string, error) {
+	if len(key) != 32 || value == "" || !strings.HasPrefix(value, secretEncPrefix) {
+		return value, nil
+	}
+	return DecryptSecret(key, value)
+}

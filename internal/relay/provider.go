@@ -245,7 +245,10 @@ func MatchChainProxies(provider *model.RelayProvider, selectedNames []string, fi
 	if provider == nil {
 		return nil, nil
 	}
-	all := provider.ParsedProxyMaps()
+	return matchChainProxiesFromSlice(provider.ParsedProxyMaps(), selectedNames, filterPattern)
+}
+
+func matchChainProxiesFromSlice(all []map[string]any, selectedNames []string, filterPattern string) ([]map[string]any, error) {
 	if len(all) == 0 {
 		return nil, nil
 	}

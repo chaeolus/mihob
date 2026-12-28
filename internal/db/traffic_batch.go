@@ -17,6 +17,25 @@ type UserTrafficDelta struct {
 	Download int64
 }
 
+type InboundTrafficDelta struct {
+	InboundID int64
+	Upload    int64
+	Download  int64
+}
+
+type RelayRouteTrafficDelta struct {
+	RouteID  int64
+	Upload   int64
+	Download int64
+}
+
+type RelayPoolTrafficDelta struct {
+	PoolID    int64
+	Upload    int64
+	Download  int64
+	UsedDelta int64
+}
+
 // TrafficReportBatch groups all SQLite mutations produced by a single agent traffic report
 // so they commit in one WAL transaction instead of dozens of auto-commit fsyncs.
 type TrafficReportBatch struct {
@@ -27,6 +46,9 @@ type TrafficReportBatch struct {
 	Protocols     []ProtocolTrafficDelta
 	Users         []UserTrafficDelta
 	Domains       []DomainTrafficEntry
+	Inbounds      []InboundTrafficDelta
+	RelayRoutes   []RelayRouteTrafficDelta
+	RelayPools    []RelayPoolTrafficDelta
 	Now           time.Time
 }
 
@@ -41,7 +63,8 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 		now = now.UTC()
 	}
 	hasWork := b.NodeUpload > 0 || b.NodeDownload > 0 || b.NodeUsedDelta > 0 ||
-		len(b.Protocols) > 0 || len(b.Users) > 0 || len(b.Domains) > 0
+		len(b.Protocols) > 0 || len(b.Users) > 0 || len(b.Domains) > 0 ||
+		len(b.Inbounds) > 0 || len(b.RelayRoutes) > 0 || len(b.RelayPools) > 0
 	if !hasWork {
 		return nil
 	}
@@ -158,6 +181,65 @@ func (s *Store) ApplyTrafficReportBatch(b *TrafficReportBatch) error {
 			}
 		}
 		_ = dStmt.Close()
+	}
+
+	if len(b.Inbounds) > 0 {
+		inStmt, err := tx.Prepare(
+			`UPDATE inbounds SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
+		)
+		if err != nil {
+			return err
+		}
+		defer inStmt.Close()
+		for _, in := range b.Inbounds {
+			if in.InboundID <= 0 || (in.Upload <= 0 && in.Download <= 0) {
+				continue
+			}
+			if _, err := inStmt.Exec(in.Upload, in.Download, in.Upload+in.Download, now, in.InboundID); err != nil {
+				return err
+			}
+		}
+		_ = inStmt.Close()
+	}
+
+	if len(b.RelayRoutes) > 0 {
+		rtStmt, err := tx.Prepare(
+			`UPDATE relay_routes SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
+		)
+		if err != nil {
+			return err
+		}
+		defer rtStmt.Close()
+		for _, rt := range b.RelayRoutes {
+			if rt.RouteID <= 0 || (rt.Upload <= 0 && rt.Download <= 0) {
+				continue
+			}
+			up := max(rt.Upload, int64(0))
+			down := max(rt.Download, int64(0))
+			if _, err := rtStmt.Exec(up, down, up+down, now, rt.RouteID); err != nil {
+				return err
+			}
+		}
+		_ = rtStmt.Close()
+	}
+
+	if len(b.RelayPools) > 0 {
+		plStmt, err := tx.Prepare(
+			`UPDATE relay_pools SET upload_used = upload_used + ?, download_used = download_used + ?, traffic_used = traffic_used + ?, updated_at = ? WHERE id = ?`,
+		)
+		if err != nil {
+			return err
+		}
+		defer plStmt.Close()
+		for _, pl := range b.RelayPools {
+			if pl.PoolID <= 0 || (pl.Upload <= 0 && pl.Download <= 0 && pl.UsedDelta <= 0) {
+				continue
+			}
+			if _, err := plStmt.Exec(pl.Upload, pl.Download, pl.UsedDelta, now, pl.PoolID); err != nil {
+				return err
+			}
+		}
+		_ = plStmt.Close()
 	}
 
 	return tx.Commit()

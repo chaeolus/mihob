@@ -7,6 +7,9 @@ import (
 )
 
 const (
+	// MaxHubWSReadBytes is the maximum WebSocket frame size accepted by the Hub from an Agent.
+	MaxHubWSReadBytes = 2 * 1024 * 1024
+
 	MsgHello              = "hello"
 	MsgHeartbeat          = "heartbeat"
 	MsgPushConfig         = "push_config"

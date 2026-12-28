@@ -53,25 +53,50 @@ type Service struct {
 	queue chan dispatchTask
 
 	mu              sync.Mutex
+	wg              sync.WaitGroup
 	dedupe          map[string]time.Time
 	offlineTimers   map[int64]*time.Timer
 	notifiedOffline map[int64]bool
+	allowPrivate    bool
 	started         bool
+	stopped         bool
 }
 
 func NewService(store *db.Store) *Service {
-	return &Service{
+	s := &Service{
 		store:           store,
-		sendFn:          defaultShoutrrrSend,
 		queue:           make(chan dispatchTask, 128),
 		dedupe:          make(map[string]time.Time),
 		offlineTimers:   make(map[int64]*time.Timer),
 		notifiedOffline: make(map[int64]bool),
 	}
+	s.sendFn = func(ctx context.Context, rawURL, title, message string) error {
+		return sendShoutrrrWithPolicy(ctx, rawURL, title, message, s.allowsPrivateWebhook())
+	}
+	return s
 }
 
-func defaultShoutrrrSend(ctx context.Context, rawURL, title, message string) error {
-	if err := validateWebhookHost(rawURL); err != nil {
+func (s *Service) SetAllowPrivateWebhook(allow bool) {
+	s.mu.Lock()
+	s.allowPrivate = allow
+	s.mu.Unlock()
+}
+
+func (s *Service) allowsPrivateWebhook() bool {
+	if v := strings.TrimSpace(os.Getenv("MIHOB_ALLOW_PRIVATE_WEBHOOK")); v != "" {
+		return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+	}
+	s.mu.Lock()
+	allow := s.allowPrivate
+	s.mu.Unlock()
+	if allow {
+		return true
+	}
+	return defaultAllowPrivateWebhook.Load()
+}
+
+func sendShoutrrrWithPolicy(ctx context.Context, rawURL, title, message string, allowPrivate bool) error {
+	if err := validateWebhookHostWithPolicy(rawURL, allowPrivate); err != nil {
 		return err
 	}
 	params := types.Params{}
@@ -79,7 +104,7 @@ func defaultShoutrrrSend(ctx context.Context, rawURL, title, message string) err
 		params.SetTitle(title)
 	}
 	opts := types.SenderOptions{}
-	if !allowPrivateWebhook() {
+	if !allowPrivate {
 		opts.HTTPClient = safenet.NewHTTPClient(15*time.Second, 5)
 		opts.DialContext = safenet.NewDialContext(false)
 	}
@@ -105,6 +130,7 @@ func (s *Service) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			s.cancelAllTimers()
+			s.wg.Wait()
 			return
 		case task := <-s.queue:
 			s.executeTask(ctx, task)
@@ -115,6 +141,7 @@ func (s *Service) Start(ctx context.Context) {
 func (s *Service) cancelAllTimers() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopped = true
 	for id, t := range s.offlineTimers {
 		t.Stop()
 		delete(s.offlineTimers, id)
@@ -163,10 +190,14 @@ func isDisallowedWebhookIP(ip net.IP) bool {
 	return safenet.IsDisallowedIP(ip)
 }
 
-// validateWebhookHost guards network-host Shoutrrr URLs against SSRF to loopback,
-// cloud metadata, or private networks unless MIHOB_ALLOW_PRIVATE_WEBHOOK=true.
 func validateWebhookHost(rawURL string) error {
-	if allowPrivateWebhook() {
+	return validateWebhookHostWithPolicy(rawURL, allowPrivateWebhook())
+}
+
+// validateWebhookHostWithPolicy guards network-host Shoutrrr URLs against SSRF to loopback,
+// cloud metadata, or private networks unless allowPrivate is true.
+func validateWebhookHostWithPolicy(rawURL string, allowPrivate bool) error {
+	if allowPrivate {
 		return nil
 	}
 	u, err := url.Parse(rawURL)
@@ -179,7 +210,7 @@ func validateWebhookHost(rawURL string) error {
 	case "telegram", "discord", "slack", "pushover", "pushbullet", "teams", "hangouts", "googlechat", "ifttt", "join", "opsgenie":
 		return nil
 	}
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" {
 		return nil
 	}
@@ -510,8 +541,14 @@ func (s *Service) OnNodeDisconnected(node *model.Node) {
 
 	fire := func() {
 		s.mu.Lock()
+		if s.stopped {
+			s.mu.Unlock()
+			return
+		}
 		delete(s.offlineTimers, nodeID)
+		s.wg.Add(1)
 		s.mu.Unlock()
+		defer s.wg.Done()
 
 		// Re-check persisted node state if available (e.g., node expired during delay)
 		if s.store != nil {
@@ -539,6 +576,10 @@ func (s *Service) OnNodeDisconnected(node *model.Node) {
 	}
 
 	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		return
+	}
 	if old, ok := s.offlineTimers[nodeID]; ok {
 		old.Stop()
 	}

@@ -5,9 +5,14 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"syscall"
+	"time"
+	_ "time/tzdata"
 
 	"github.com/mihob/mihob/internal/agent"
 )
@@ -20,6 +25,9 @@ func main() {
 		switch args[0] {
 		case "version", "-v", "--version":
 			fmt.Printf("mihob-agent %s\n", Version)
+			return
+		case "healthcheck":
+			runHealthcheck(args[1:])
 			return
 		case "agent":
 			args = args[1:]
@@ -58,4 +66,25 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func runHealthcheck(args []string) {
+	fs := flag.NewFlagSet("healthcheck", flag.ExitOnError)
+	dataDir := fs.String("data", envOr("MIHOB_DATA_DIR", "./agent-data"), "Agent data directory")
+	_ = fs.Parse(args)
+
+	var (
+		network = "unix"
+		addr    = filepath.Join(*dataDir, "mihomo.sock")
+	)
+	if runtime.GOOS == "windows" {
+		network = "tcp"
+		addr = "127.0.0.1:19090"
+	}
+	conn, err := net.DialTimeout(network, addr, 3*time.Second)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agent healthcheck failed (%s %s): %v\n", network, addr, err)
+		os.Exit(1)
+	}
+	_ = conn.Close()
 }

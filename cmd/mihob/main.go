@@ -164,6 +164,7 @@ func runHub(args []string) {
 		Addr:              listenAddr,
 		Handler:           srv.Router(),
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}

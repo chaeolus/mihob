@@ -116,24 +116,39 @@ func selectActiveInterface(configured, defaultRoute string, stats map[string][2]
 }
 
 type NICCollector struct {
-	mu           sync.Mutex
-	targetIface  string
-	activeIface  string
-	available    []string
-	prevIface    string
-	prevRx       uint64
-	prevTx       uint64
-	prevTime     time.Time
-	initialized  bool
-	pendingUp    int64
-	pendingDown  int64
-	upRate       int64
-	downRate     int64
-	nicAvailable bool
+	mu               sync.Mutex
+	targetIface      string
+	activeIface      string
+	available        []string
+	cachedDefault    string
+	lastRouteRefresh time.Time
+	prevIface        string
+	prevRx           uint64
+	prevTx           uint64
+	prevTime         time.Time
+	initialized      bool
+	pendingUp        int64
+	pendingDown      int64
+	upRate           int64
+	downRate         int64
+	nicAvailable     bool
+	started          bool
+	doneCh           chan struct{}
 }
 
 func NewNICCollector() *NICCollector {
-	return &NICCollector{}
+	return &NICCollector{
+		doneCh: make(chan struct{}),
+	}
+}
+
+func (n *NICCollector) Wait() {
+	n.mu.Lock()
+	started := n.started
+	n.mu.Unlock()
+	if started {
+		<-n.doneCh
+	}
 }
 
 func (n *NICCollector) SetTargetInterface(name string) {
@@ -146,10 +161,14 @@ func (n *NICCollector) Start(ctx context.Context) {
 	if runtime.GOOS != "linux" {
 		return
 	}
+	n.mu.Lock()
+	n.started = true
+	n.mu.Unlock()
 	go n.runLoop(ctx)
 }
 
 func (n *NICCollector) runLoop(ctx context.Context) {
+	defer close(n.doneCh)
 	n.sampleOnce(time.Now())
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -169,13 +188,35 @@ func (n *NICCollector) sampleOnce(now time.Time) {
 		return
 	}
 	stats := ParseProcNetDev(string(devBytes))
-	routeBytes, _ := os.ReadFile("/proc/net/route")
-	defaultRoute := DetectDefaultInterface(string(routeBytes))
-	available := FilterSelectableInterfaces(stats)
+
+	n.mu.Lock()
+	needRefresh := n.lastRouteRefresh.IsZero() || now.Sub(n.lastRouteRefresh) >= 30*time.Second
+	if n.targetIface != "" {
+		if _, ok := stats[n.targetIface]; !ok {
+			needRefresh = true
+		}
+	} else if n.activeIface == "" {
+		needRefresh = true
+	} else if _, ok := stats[n.activeIface]; !ok {
+		needRefresh = true
+	}
+	defaultRoute := n.cachedDefault
+	available := n.available
+	n.mu.Unlock()
+
+	if needRefresh {
+		routeBytes, _ := os.ReadFile("/proc/net/route")
+		defaultRoute = DetectDefaultInterface(string(routeBytes))
+		available = FilterSelectableInterfaces(stats)
+	}
 
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.available = available
+	if needRefresh {
+		n.cachedDefault = defaultRoute
+		n.available = available
+		n.lastRouteRefresh = now
+	}
 	iface := selectActiveInterface(n.targetIface, defaultRoute, stats)
 	if iface == "" {
 		n.activeIface = ""

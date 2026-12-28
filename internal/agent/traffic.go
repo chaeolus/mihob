@@ -31,6 +31,16 @@ type connPrev struct {
 	download    int64
 	inboundName string
 	inboundUser string
+	sniffHost   string
+	host        string
+	destIP      string
+	rootDomain  string
+}
+
+type connRawItem struct {
+	tracker  connTracker
+	upRate   int64
+	downRate int64
 }
 
 type userKey struct {
@@ -60,7 +70,10 @@ type TrafficCollector struct {
 	memUsed           uint64
 	lastUploadTotal   int64
 	lastDownloadTotal int64
-	latestConns       []protocol.ConnectionItem
+	hasTotals         bool
+	latestRawConns    []connRawItem
+	doneCh            chan struct{}
+	started           bool
 }
 
 func NewTrafficCollector(sup *MihomoSupervisor) *TrafficCollector {
@@ -69,6 +82,16 @@ func NewTrafficCollector(sup *MihomoSupervisor) *TrafficCollector {
 		pendingUsers:    make(map[userKey][2]int64),
 		pendingInbounds: make(map[string][2]int64),
 		pendingDomains:  make(map[domainKey][2]int64),
+		doneCh:          make(chan struct{}),
+	}
+}
+
+func (t *TrafficCollector) Wait() {
+	t.mu.Lock()
+	started := t.started
+	t.mu.Unlock()
+	if started {
+		<-t.doneCh
 	}
 }
 
@@ -142,10 +165,20 @@ func extractRootDomain(sniffHost, host, destIP string) string {
 }
 
 func (t *TrafficCollector) Start(ctx context.Context) {
+	t.mu.Lock()
+	t.started = true
+	t.mu.Unlock()
 	go t.runLoop(ctx)
 }
 
 func (t *TrafficCollector) runLoop(ctx context.Context) {
+	defer close(t.doneCh)
+	t.mu.Lock()
+	prevTotalUp := t.lastUploadTotal
+	prevTotalDown := t.lastDownloadTotal
+	hasTotals := t.hasTotals
+	t.mu.Unlock()
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -163,21 +196,35 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			}
 		}
 
+		connDone := make(chan struct{})
+		go func() {
+			select {
+			case <-ctx.Done():
+				_ = conn.Close()
+			case <-connDone:
+			}
+		}()
+
 		prevConns := make(map[string]connPrev)
-		var prevTotalUp, prevTotalDown int64
+		nextConns := make(map[string]connPrev)
+		userDeltas := make(map[userKey][2]int64)
+		inboundDeltas := make(map[string][2]int64)
+		domainDeltas := make(map[domainKey][2]int64)
 		var prevTime time.Time
 		initialized := false
 
 		for {
+			_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 			var snap connSnapshot
 			if err := conn.ReadJSON(&snap); err != nil {
 				_ = conn.Close()
+				close(connDone)
 				t.mu.Lock()
 				t.activeConnections = 0
 				t.upRate = 0
 				t.downRate = 0
 				t.memUsed = 0
-				t.latestConns = nil
+				t.latestRawConns = nil
 				t.mu.Unlock()
 				if ctx.Err() != nil {
 					return
@@ -188,13 +235,13 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 
 			now := time.Now()
 			var nodeUpDelta, nodeDownDelta int64
-			if initialized {
+			if hasTotals {
 				if snap.UploadTotal >= prevTotalUp {
 					nodeUpDelta = snap.UploadTotal - prevTotalUp
 				} else {
 					// mihomo restarted
 					nodeUpDelta = snap.UploadTotal
-					prevConns = make(map[string]connPrev)
+					clear(prevConns)
 				}
 				if snap.DownloadTotal >= prevTotalDown {
 					nodeDownDelta = snap.DownloadTotal - prevTotalDown
@@ -204,22 +251,20 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			}
 			prevTotalUp = snap.UploadTotal
 			prevTotalDown = snap.DownloadTotal
+			hasTotals = true
 
 			var elapsed float64
 			if initialized {
 				elapsed = now.Sub(prevTime).Seconds()
 			}
 
-			// Track per-connection user, inbound, optional root-domain deltas, and live snapshot
+			// Track per-connection user, inbound, optional root-domain deltas, and raw snapshot.
 			collectDomains := t.domainStatsEnabled.Load()
-			nextConns := make(map[string]connPrev, len(snap.Connections))
-			connItems := make([]protocol.ConnectionItem, 0, len(snap.Connections))
-			userDeltas := make(map[userKey][2]int64)
-			inboundDeltas := make(map[string][2]int64)
-			var domainDeltas map[domainKey][2]int64
-			if collectDomains {
-				domainDeltas = make(map[domainKey][2]int64)
-			}
+			clear(nextConns)
+			clear(userDeltas)
+			clear(inboundDeltas)
+			clear(domainDeltas)
+			rawItems := make([]connRawItem, 0, len(snap.Connections))
 			for _, c := range snap.Connections {
 				prev, existed := prevConns[c.ID]
 				var dUp, dDown int64
@@ -246,6 +291,11 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 					}
 				}
 
+				cachedDomain := prev.rootDomain
+				if !existed || prev.sniffHost != c.Metadata.SniffHost || prev.host != c.Metadata.Host || prev.destIP != c.Metadata.DestinationIP {
+					cachedDomain = ""
+				}
+
 				if dUp > 0 || dDown > 0 {
 					if c.Metadata.InboundName != "" {
 						inCur := inboundDeltas[c.Metadata.InboundName]
@@ -266,11 +316,14 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 					if collectDomains &&
 						c.Metadata.InboundUser != relayInternalUsername &&
 						!strings.HasPrefix(c.Metadata.InboundName, relayListenerPrefix) {
-						if dom := extractRootDomain(c.Metadata.SniffHost, c.Metadata.Host, c.Metadata.DestinationIP); dom != "" {
+						if cachedDomain == "" {
+							cachedDomain = extractRootDomain(c.Metadata.SniffHost, c.Metadata.Host, c.Metadata.DestinationIP)
+						}
+						if cachedDomain != "" {
 							dk := domainKey{
 								inboundName: c.Metadata.InboundName,
 								inboundUser: c.Metadata.InboundUser,
-								domain:      dom,
+								domain:      cachedDomain,
 							}
 							dCur := domainDeltas[dk]
 							dCur[0] += dUp
@@ -285,30 +338,18 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 					download:    c.Download,
 					inboundName: c.Metadata.InboundName,
 					inboundUser: c.Metadata.InboundUser,
+					sniffHost:   c.Metadata.SniffHost,
+					host:        c.Metadata.Host,
+					destIP:      c.Metadata.DestinationIP,
+					rootDomain:  cachedDomain,
 				}
-				connItems = append(connItems, protocol.ConnectionItem{
-					ID:            c.ID,
-					Network:       c.Metadata.Network,
-					Type:          c.Metadata.Type,
-					SourceIP:      c.Metadata.SourceIP,
-					SourcePort:    c.Metadata.SourcePort,
-					Host:          c.Metadata.Host,
-					SniffHost:     c.Metadata.SniffHost,
-					DestinationIP: c.Metadata.DestinationIP,
-					DestPort:      c.Metadata.DestinationPort,
-					InboundName:   c.Metadata.InboundName,
-					InboundUser:   c.Metadata.InboundUser,
-					Rule:          c.Rule,
-					RulePayload:   c.RulePayload,
-					Chains:        c.Chains,
-					Upload:        c.Upload,
-					Download:      c.Download,
-					UpRate:        cUpRate,
-					DownRate:      cDownRate,
-					Start:         c.Start,
+				rawItems = append(rawItems, connRawItem{
+					tracker:  c,
+					upRate:   cUpRate,
+					downRate: cDownRate,
 				})
 			}
-			prevConns = nextConns
+			prevConns, nextConns = nextConns, prevConns
 
 			var upRate, downRate int64
 			if initialized && elapsed > 0.05 {
@@ -344,7 +385,8 @@ func (t *TrafficCollector) runLoop(ctx context.Context) {
 			t.memUsed = snap.Memory
 			t.lastUploadTotal = snap.UploadTotal
 			t.lastDownloadTotal = snap.DownloadTotal
-			t.latestConns = connItems
+			t.hasTotals = true
+			t.latestRawConns = rawItems
 			t.mu.Unlock()
 		}
 
@@ -371,12 +413,38 @@ func (t *TrafficCollector) SnapshotConnections(limit int) protocol.ConnectionsSn
 		limit = 2000
 	}
 	t.mu.Lock()
-	items := make([]protocol.ConnectionItem, len(t.latestConns))
-	copy(items, t.latestConns)
+	raw := make([]connRawItem, len(t.latestRawConns))
+	copy(raw, t.latestRawConns)
 	upTotal := t.lastUploadTotal
 	downTotal := t.lastDownloadTotal
 	mem := t.memUsed
 	t.mu.Unlock()
+
+	items := make([]protocol.ConnectionItem, len(raw))
+	for i, ri := range raw {
+		c := ri.tracker
+		items[i] = protocol.ConnectionItem{
+			ID:            c.ID,
+			Network:       c.Metadata.Network,
+			Type:          c.Metadata.Type,
+			SourceIP:      c.Metadata.SourceIP,
+			SourcePort:    c.Metadata.SourcePort,
+			Host:          c.Metadata.Host,
+			SniffHost:     c.Metadata.SniffHost,
+			DestinationIP: c.Metadata.DestinationIP,
+			DestPort:      c.Metadata.DestinationPort,
+			InboundName:   c.Metadata.InboundName,
+			InboundUser:   c.Metadata.InboundUser,
+			Rule:          c.Rule,
+			RulePayload:   c.RulePayload,
+			Chains:        c.Chains,
+			Upload:        c.Upload,
+			Download:      c.Download,
+			UpRate:        ri.upRate,
+			DownRate:      ri.downRate,
+			Start:         c.Start,
+		}
+	}
 
 	total := len(items)
 	sort.Slice(items, func(i, j int) bool {
@@ -397,7 +465,7 @@ func (t *TrafficCollector) SnapshotConnections(limit int) protocol.ConnectionsSn
 		items = items[:limit]
 		truncated = true
 	}
-	return protocol.ConnectionsSnapshotPayload{
+	snap := protocol.ConnectionsSnapshotPayload{
 		Success:       true,
 		TotalCount:    total,
 		Truncated:     truncated,
@@ -406,6 +474,17 @@ func (t *TrafficCollector) SnapshotConnections(limit int) protocol.ConnectionsSn
 		Memory:        mem,
 		Connections:   items,
 	}
+	// Keep serialized payload well under Hub's WebSocket read limit.
+	const maxPayload = protocol.MaxHubWSReadBytes - 64*1024
+	for len(snap.Connections) > 0 {
+		b, err := json.Marshal(snap)
+		if err != nil || len(b) <= maxPayload {
+			break
+		}
+		snap.Connections = snap.Connections[:len(snap.Connections)/2]
+		snap.Truncated = true
+	}
+	return snap
 }
 
 func (t *TrafficCollector) DrainReport() *protocol.TrafficReportPayload {
@@ -477,6 +556,10 @@ func (t *TrafficCollector) DrainReport() *protocol.TrafficReportPayload {
 
 // RestoreReport puts an unsent traffic report back into pending counters so transient disconnects don't drop data.
 func (t *TrafficCollector) RestoreReport(rep *protocol.TrafficReportPayload) {
+	t.restoreReportInternal(rep, false)
+}
+
+func (t *TrafficCollector) restoreReportInternal(rep *protocol.TrafficReportPayload, forceDomains bool) {
 	if rep == nil {
 		return
 	}
@@ -500,7 +583,7 @@ func (t *TrafficCollector) RestoreReport(rep *protocol.TrafficReportPayload) {
 		cur[1] += inb.Download
 		t.pendingInbounds[inb.InboundName] = cur
 	}
-	if t.domainStatsEnabled.Load() {
+	if forceDomains || t.domainStatsEnabled.Load() {
 		for _, d := range rep.Domains {
 			if d.Domain == "" {
 				continue
@@ -521,39 +604,54 @@ func (t *TrafficCollector) addPendingDomainLocked(dk domainKey, up, down int64) 
 	t.pendingDomains[dk] = cur
 }
 
-// SavePending persists any unsent traffic deltas to disk atomically so restarts don't drop counters.
-func (t *TrafficCollector) SavePending(path string) error {
+// SavePending persists any unsent traffic deltas (including NIC counters) to disk atomically so restarts don't drop counters.
+func (t *TrafficCollector) SavePending(path string, nicPending ...int64) error {
 	rep := t.DrainReport()
+	var nicUp, nicDown int64
+	if len(nicPending) >= 2 {
+		nicUp, nicDown = nicPending[0], nicPending[1]
+	}
 	if rep == nil {
-		return nil
+		if nicUp <= 0 && nicDown <= 0 {
+			return nil
+		}
+		rep = &protocol.TrafficReportPayload{}
+	}
+	if nicUp > 0 || nicDown > 0 {
+		rep.NicUpload = nicUp
+		rep.NicDownload = nicDown
+		rep.NicAvailable = true
 	}
 	data, err := json.Marshal(rep)
 	if err != nil {
-		t.RestoreReport(rep)
+		t.restoreReportInternal(rep, true)
 		return err
 	}
 	if err := writeFileAtomic(path, data, 0o600); err != nil {
-		t.RestoreReport(rep)
+		t.restoreReportInternal(rep, true)
 		return err
 	}
 	return nil
 }
 
 // LoadPending restores previously persisted unsent traffic deltas on agent startup.
-func (t *TrafficCollector) LoadPending(path string) {
+// Returns any persisted NIC (up, down) pending counters.
+func (t *TrafficCollector) LoadPending(path string) (int64, int64) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() == 0 || info.Size() > maxPendingTrafficFileB {
-		return
+		return 0, 0
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return 0, 0
 	}
 	_ = os.Remove(path)
 	var rep protocol.TrafficReportPayload
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		log.Printf("[traffic] ignored corrupt pending traffic file: %v", err)
-		return
+		return 0, 0
 	}
-	t.RestoreReport(&rep)
+	// Restore persisted domains unconditionally because Hub hasn't pushed domainStatsEnabled yet at startup.
+	t.restoreReportInternal(&rep, true)
+	return rep.NicUpload, rep.NicDownload
 }

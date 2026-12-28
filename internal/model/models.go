@@ -232,6 +232,16 @@ func daysInMonth(year int, month time.Month) int {
 	return time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day()
 }
 
+func mostRecentMonthlyReset(nowLoc time.Time, resetDay int, loc *time.Location) time.Time {
+	eff := min(resetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
+	if nowLoc.Day() >= eff {
+		return time.Date(nowLoc.Year(), nowLoc.Month(), eff, 0, 0, 0, 0, loc)
+	}
+	prevMonth := time.Date(nowLoc.Year(), nowLoc.Month()-1, 1, 0, 0, 0, 0, loc)
+	prevEff := min(resetDay, daysInMonth(prevMonth.Year(), prevMonth.Month()))
+	return time.Date(prevMonth.Year(), prevMonth.Month(), prevEff, 0, 0, 0, 0, loc)
+}
+
 func (q *TrafficQuota) ShouldReset(now time.Time, loc *time.Location) bool {
 	if q == nil || q.ResetDay < 1 || q.ResetDay > 31 {
 		return false
@@ -240,19 +250,12 @@ func (q *TrafficQuota) ShouldReset(now time.Time, loc *time.Location) bool {
 		loc = time.UTC
 	}
 	nowLoc := now.In(loc)
-	effectiveDay := min(q.ResetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
-	if nowLoc.Day() != effectiveDay {
-		return false
-	}
 	if q.LastResetAt != nil {
-		lastLoc := q.LastResetAt.In(loc)
-		if lastLoc.Year() == nowLoc.Year() &&
-			lastLoc.Month() == nowLoc.Month() &&
-			lastLoc.Day() == nowLoc.Day() {
-			return false
-		}
+		scheduled := mostRecentMonthlyReset(nowLoc, q.ResetDay, loc)
+		return q.LastResetAt.In(loc).Before(scheduled)
 	}
-	return true
+	effectiveDay := min(q.ResetDay, daysInMonth(nowLoc.Year(), nowLoc.Month()))
+	return nowLoc.Day() == effectiveDay
 }
 
 type Node struct {
@@ -565,6 +568,21 @@ func (u *User) IsQuotaExceeded() bool {
 	return u != nil && u.TrafficLimit > 0 && u.TrafficUsed >= u.TrafficLimit
 }
 
+func isResetMonthForCycle(month time.Month, cycle string) bool {
+	switch cycle {
+	case UserResetCycleMonthly:
+		return true
+	case UserResetCycleQuarterly:
+		return month == time.January || month == time.April || month == time.July || month == time.October
+	case UserResetCycleSemiannual:
+		return month == time.January || month == time.July
+	case UserResetCycleYearly:
+		return month == time.January
+	default:
+		return false
+	}
+}
+
 func (u *User) ShouldResetTraffic(now time.Time, loc *time.Location) bool {
 	if u == nil {
 		return false
@@ -581,38 +599,28 @@ func (u *User) ShouldResetTraffic(now time.Time, loc *time.Location) bool {
 		loc = time.UTC
 	}
 	nowLoc := now.In(loc)
+	if u.LastResetAt != nil {
+		// Walk backward month-by-month (up to 13 months) to find the most recent scheduled reset date <= nowLoc.
+		for back := 0; back <= 13; back++ {
+			candMonth := time.Date(nowLoc.Year(), nowLoc.Month()-time.Month(back), 1, 0, 0, 0, 0, loc)
+			if !isResetMonthForCycle(candMonth.Month(), cycle) {
+				continue
+			}
+			eff := min(resetDay, daysInMonth(candMonth.Year(), candMonth.Month()))
+			scheduled := time.Date(candMonth.Year(), candMonth.Month(), eff, 0, 0, 0, 0, loc)
+			if scheduled.After(nowLoc) {
+				continue
+			}
+			return u.LastResetAt.In(loc).Before(scheduled)
+		}
+		return false
+	}
 	month := nowLoc.Month()
-	switch cycle {
-	case UserResetCycleMonthly:
-		// Every month
-	case UserResetCycleQuarterly:
-		if month != time.January && month != time.April && month != time.July && month != time.October {
-			return false
-		}
-	case UserResetCycleSemiannual:
-		if month != time.January && month != time.July {
-			return false
-		}
-	case UserResetCycleYearly:
-		if month != time.January {
-			return false
-		}
-	default:
+	if !isResetMonthForCycle(month, cycle) {
 		return false
 	}
 	effectiveDay := min(resetDay, daysInMonth(nowLoc.Year(), month))
-	if nowLoc.Day() != effectiveDay {
-		return false
-	}
-	if u.LastResetAt != nil {
-		lastLoc := u.LastResetAt.In(loc)
-		if lastLoc.Year() == nowLoc.Year() &&
-			lastLoc.Month() == nowLoc.Month() &&
-			lastLoc.Day() == nowLoc.Day() {
-			return false
-		}
-	}
-	return true
+	return nowLoc.Day() == effectiveDay
 }
 
 func (u *User) IsActive(now time.Time) bool {
