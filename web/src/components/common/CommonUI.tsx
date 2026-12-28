@@ -8,7 +8,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 import {
@@ -133,14 +133,29 @@ export function CopyButton({
 }) {
   const { t } = useTranslation()
   const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
   const resolvedLabel = label ?? t("common.copy")
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+    }
+  }, [])
 
   const handleCopy = async () => {
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
       toast.success(t("common.copySuccess"))
-      setTimeout(() => setCopied(false), 1800)
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current)
+      }
+      timerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        timerRef.current = null
+      }, 1800)
     } catch {
       toast.error(t("common.copyError"))
     }

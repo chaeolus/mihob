@@ -22,18 +22,43 @@ export function formatRate(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`
 }
 
+const dateTimeFormatterCache = new Map<string, Intl.DateTimeFormat>()
+const dateShortFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+function getDateTimeFormatter(lng: string): Intl.DateTimeFormat {
+  let fmt = dateTimeFormatterCache.get(lng)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(lng, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+    dateTimeFormatterCache.set(lng, fmt)
+  }
+  return fmt
+}
+
+function getDateShortFormatter(lng: string): Intl.DateTimeFormat {
+  let fmt = dateShortFormatterCache.get(lng)
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat(lng, {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    })
+    dateShortFormatterCache.set(lng, fmt)
+  }
+  return fmt
+}
+
 export function formatDateTime(iso: string | null | undefined, locale?: string): string {
   if (!iso) return i18n.t("common.neverExpires")
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return "-"
   const lng = normalizeLanguage(locale || i18n.resolvedLanguage || i18n.language)
-  return new Intl.DateTimeFormat(lng, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  }).format(d)
+  return getDateTimeFormatter(lng).format(d)
 }
 
 export function formatDateShort(iso: string | null | undefined, locale?: string): string {
@@ -41,11 +66,17 @@ export function formatDateShort(iso: string | null | undefined, locale?: string)
   const d = new Date(iso)
   if (Number.isNaN(d.getTime())) return "-"
   const lng = normalizeLanguage(locale || i18n.resolvedLanguage || i18n.language)
-  return new Intl.DateTimeFormat(lng, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(d)
+  return getDateShortFormatter(lng).format(d)
+}
+
+export function toLocalDateInput(iso: string | null | undefined): string {
+  if (!iso) return ""
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ""
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, "0")
+  const day = String(d.getDate()).padStart(2, "0")
+  return `${y}-${m}-${day}`
 }
 
 export function daysUntil(iso: string | null | undefined): number | null {

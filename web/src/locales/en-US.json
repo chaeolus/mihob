@@ -1178,6 +1178,8 @@
       "rotate": "Rotate",
       "copyUuid": "Copy UUID",
       "copyPassword": "Copy Password",
+      "uuidLabel": "UUID (VLESS / VMess / TUIC)",
+      "passwordLabel": "Password (Trojan / HY2 / AnyTLS)",
       "previewTitle": "Rendered Mihomo YAML Preview",
       "copyYaml": "Copy YAML",
       "rerender": "Re-render",

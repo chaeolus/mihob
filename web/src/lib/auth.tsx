@@ -1,5 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { createContext, type ReactNode, useContext, useEffect, useState } from "react"
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from "react"
 import { api, getStoredToken, queryKeys, setStoredToken } from "./api"
 import type { Admin } from "./types"
 
@@ -39,31 +47,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     retry: false,
   })
 
-  const loginSuccess = (nextToken: string, admin: Admin) => {
-    setStoredToken(nextToken)
-    setToken(nextToken)
-    qc.setQueryData(queryKeys.me, admin)
-  }
+  const loginSuccess = useCallback(
+    (nextToken: string, admin: Admin) => {
+      setStoredToken(nextToken)
+      setToken(nextToken)
+      qc.setQueryData(queryKeys.me, admin)
+    },
+    [qc]
+  )
 
-  const logout = () => {
+  const logout = useCallback(() => {
     setStoredToken(null)
     setToken(null)
     qc.clear()
-  }
+  }, [qc])
 
-  return (
-    <AuthContext.Provider
-      value={{
-        token,
-        admin: meQuery.data ?? null,
-        isLoading: Boolean(token) && meQuery.isLoading,
-        loginSuccess,
-        logout,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+  const isLoading = Boolean(token) && meQuery.isLoading
+  const admin = meQuery.data ?? null
+  const value = useMemo<AuthContextValue>(
+    () => ({ token, admin, isLoading, loginSuccess, logout }),
+    [token, admin, isLoading, loginSuccess, logout]
   )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }
 
 export function useAuth() {

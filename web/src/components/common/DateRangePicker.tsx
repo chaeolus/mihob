@@ -1,24 +1,52 @@
-import { endOfMonth, format, isValid, parse, startOfMonth, subDays, subMonths } from "date-fns"
-import { enUS, zhCN } from "date-fns/locale"
 import { CalendarIcon, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import type { DateRange } from "react-day-picker"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { normalizeLanguage } from "@/lib/i18n"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
+
+const DateRangeCalendar = lazy(() =>
+  import("./DateRangeCalendar").then((m) => ({ default: m.DateRangeCalendar }))
+)
 
 export interface DateRangeValue {
   start: string
   end: string
 }
 
+function formatYMD(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, "0")
+  const day = String(d.getDate()).padStart(2, "0")
+  return `${y}-${m}-${day}`
+}
+
 function parseYMD(v?: string): Date | undefined {
   if (!v) return undefined
-  const parsed = parse(v, "yyyy-MM-dd", new Date())
-  return isValid(parsed) ? parsed : undefined
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v.trim())
+  if (!m) return undefined
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]))
+  return Number.isNaN(d.getTime()) ? undefined : d
+}
+
+function addDays(d: Date, delta: number): Date {
+  const next = new Date(d)
+  next.setDate(next.getDate() + delta)
+  return next
+}
+
+function startOfMonthDate(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), 1)
+}
+
+function endOfMonthDate(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth() + 1, 0)
+}
+
+function subMonthsDate(d: Date, count: number): Date {
+  return new Date(d.getFullYear(), d.getMonth() - count, 1)
 }
 
 export function DateRangePicker({
@@ -44,13 +72,15 @@ export function DateRangePicker({
     value ? { from: parseYMD(value.start), to: parseYMD(value.end) } : undefined
   )
   const [isDesktop, setIsDesktop] = useState(() =>
-    typeof window !== "undefined" ? window.innerWidth >= 640 : true
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 640px)").matches : true
   )
 
   useEffect(() => {
-    const onResize = () => setIsDesktop(window.innerWidth >= 640)
-    window.addEventListener("resize", onResize)
-    return () => window.removeEventListener("resize", onResize)
+    const mql = window.matchMedia("(min-width: 640px)")
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches)
+    setIsDesktop(mql.matches)
+    mql.addEventListener("change", onChange)
+    return () => mql.removeEventListener("change", onChange)
   }, [])
 
   useEffect(() => {
@@ -59,13 +89,11 @@ export function DateRangePicker({
     }
   }, [open, value])
 
-  const calendarLocale =
-    normalizeLanguage(i18n.resolvedLanguage || i18n.language) === "zh-CN" ? zhCN : enUS
   const today = new Date()
 
   const applyRange = (from: Date, to: Date) => {
-    const start = format(from <= to ? from : to, "yyyy-MM-dd")
-    const end = format(from <= to ? to : from, "yyyy-MM-dd")
+    const start = formatYMD(from <= to ? from : to)
+    const end = formatYMD(from <= to ? to : from)
     onChange({ start, end })
     setOpen(false)
   }
@@ -76,27 +104,27 @@ export function DateRangePicker({
       key: "yesterday",
       label: t("dashboard.customRange.presetYesterday"),
       get: () => {
-        const y = subDays(today, 1)
+        const y = addDays(today, -1)
         return [y, y]
       },
     },
     {
       key: "thisMonth",
       label: t("dashboard.customRange.presetThisMonth"),
-      get: () => [startOfMonth(today), today],
+      get: () => [startOfMonthDate(today), today],
     },
     {
       key: "lastMonth",
       label: t("dashboard.customRange.presetLastMonth"),
       get: () => {
-        const prev = subMonths(today, 1)
-        return [startOfMonth(prev), endOfMonth(prev)]
+        const prev = subMonthsDate(today, 1)
+        return [startOfMonthDate(prev), endOfMonthDate(prev)]
       },
     },
     {
       key: "last90d",
       label: t("dashboard.customRange.presetLast90d"),
-      get: () => [subDays(today, 89), today],
+      get: () => [addDays(today, -89), today],
     },
   ]
 
@@ -148,20 +176,25 @@ export function DateRangePicker({
             ))}
           </div>
           <div className="p-2">
-            <Calendar
-              mode="range"
-              locale={calendarLocale}
-              numberOfMonths={isDesktop ? 2 : 1}
-              selected={draft}
-              onSelect={setDraft}
-              defaultMonth={draft?.from ?? subMonths(today, isDesktop ? 1 : 0)}
-              disabled={{ after: today }}
-            />
+            {open && (
+              <Suspense
+                fallback={<Skeleton className={isDesktop ? "h-72 w-[520px]" : "h-72 w-[260px]"} />}
+              >
+                <DateRangeCalendar
+                  language={i18n.resolvedLanguage || i18n.language}
+                  numberOfMonths={isDesktop ? 2 : 1}
+                  selected={draft}
+                  onSelect={setDraft}
+                  defaultMonth={draft?.from ?? subMonthsDate(today, isDesktop ? 1 : 0)}
+                  maxDate={today}
+                />
+              </Suspense>
+            )}
           </div>
           <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2">
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               {draft?.from
-                ? `${format(draft.from, "yyyy-MM-dd")} ~ ${format(draft.to ?? draft.from, "yyyy-MM-dd")}`
+                ? `${formatYMD(draft.from)} ~ ${formatYMD(draft.to ?? draft.from)}`
                 : t("dashboard.customRange.pickHint")}
             </span>
             <div className="flex items-center gap-1.5">

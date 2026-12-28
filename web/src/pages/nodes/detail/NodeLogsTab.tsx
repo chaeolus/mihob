@@ -13,7 +13,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
-import { api, getStoredToken } from "@/lib/api"
+import { api, getStoredToken, setStoredToken } from "@/lib/api"
 import type { Node, NodeLogEvent } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -53,11 +53,10 @@ export function NodeLogsTab({ node, active }: { node: Node; active: boolean }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const nextIdRef = useRef(1)
 
-  const prevNodeIdRef = useRef(node.id)
-  if (prevNodeIdRef.current !== node.id) {
-    prevNodeIdRef.current = node.id
+  useEffect(() => {
+    void node.id
     setEntriesWithId([])
-  }
+  }, [node.id])
 
   useEffect(() => {
     if (!active || !node.online || paused) {
@@ -70,17 +69,23 @@ export function NodeLogsTab({ node, active }: { node: Node; active: boolean }) {
     setStatus("connecting")
 
     const run = async () => {
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
       try {
         const res = await fetch(api.getNodeLogsStreamUrl(node.id, level), {
           headers: token ? { Authorization: `Bearer ${token}` } : undefined,
           signal: controller.signal,
         })
+        if (res.status === 401) {
+          setStoredToken(null)
+          window.dispatchEvent(new Event("mihob:unauthorized"))
+          return
+        }
         if (!res.ok || !res.body) {
           if (!controller.signal.aborted) setStatus("error")
           return
         }
         setStatus("connected")
-        const reader = res.body.getReader()
+        reader = res.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ""
 
@@ -116,6 +121,10 @@ export function NodeLogsTab({ node, active }: { node: Node; active: boolean }) {
         if (!controller.signal.aborted) setStatus("idle")
       } catch {
         if (!controller.signal.aborted) setStatus("error")
+      } finally {
+        if (reader) {
+          void reader.cancel().catch(() => {})
+        }
       }
     }
 
@@ -133,10 +142,11 @@ export function NodeLogsTab({ node, active }: { node: Node; active: boolean }) {
     )
   }, [entriesWithId, search])
 
+  const lastEntryId = filtered.length > 0 ? filtered[filtered.length - 1]._id : 0
   useEffect(() => {
-    if (!autoScroll || !scrollRef.current || filtered.length === 0) return
+    if (!autoScroll || !scrollRef.current || lastEntryId === 0) return
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-  }, [filtered.length, autoScroll])
+  }, [lastEntryId, autoScroll])
 
   if (!node.online) {
     return (

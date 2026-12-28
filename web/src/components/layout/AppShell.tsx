@@ -21,7 +21,7 @@ import {
   Users,
   Waypoints,
 } from "lucide-react"
-import { type ReactNode, useState } from "react"
+import { lazy, type ReactNode, Suspense, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { NavLink, useLocation, useMatch, useNavigate } from "react-router-dom"
 import { BrandMark } from "@/components/common/BrandMark"
@@ -41,7 +41,8 @@ import { useAuth } from "@/lib/auth"
 import { normalizeLanguage, type SupportedLanguage } from "@/lib/i18n"
 import { useTheme } from "@/lib/theme"
 import { cn } from "@/lib/utils"
-import { AboutDialog } from "./AboutDialog"
+
+const AboutDialog = lazy(() => import("./AboutDialog").then((m) => ({ default: m.AboutDialog })))
 
 const SIDEBAR_STORAGE_KEY = "mihob_sidebar_collapsed"
 
@@ -517,7 +518,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
       </div>
 
-      <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
+      {aboutOpen && (
+        <Suspense fallback={null}>
+          <AboutDialog open={aboutOpen} onOpenChange={setAboutOpen} />
+        </Suspense>
+      )}
     </div>
   )
 }

@@ -1,8 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { format } from "date-fns"
 import { Loader2 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useForm } from "react-hook-form"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -41,7 +40,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
-import { bytesToGB, gbToBytes } from "@/lib/format"
+import { bytesToGB, gbToBytes, toLocalDateInput } from "@/lib/format"
 import type { Node, NodeOutboundConfig, TrafficBillingMode } from "@/lib/types"
 import { NodeOutboundEditor } from "./NodeOutboundEditor"
 import { ServerConfigPreviewCard } from "./ServerConfigPreviewCard"
@@ -72,13 +71,6 @@ type NodeFormValues = {
   server_log_level: string
   server_ipv6: string
   extra_server_yaml: string
-}
-
-function toLocalDateInput(iso: string | null): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ""
-  return format(d, "yyyy-MM-dd")
 }
 
 function ipv6ToSelectValue(v: boolean | null | undefined): string {
@@ -211,68 +203,75 @@ export function NodeFormDialog({
     },
   })
 
+  const initKeyRef = useRef<string | null>(null)
   useEffect(() => {
-    if (open) {
-      setActiveTab("basic")
-      setPreviewYAML("")
-      if (node) {
-        setOutboundConfig({
-          outbounds: node.outbound_config?.outbounds ?? [],
-          routing: {
-            mode: node.outbound_config?.routing?.mode || "none",
-            target: node.outbound_config?.routing?.target || "",
-            rule_presets: node.outbound_config?.routing?.rule_presets ?? [],
-            custom_domains: node.outbound_config?.routing?.custom_domains ?? [],
-          },
-        })
-        form.reset({
-          name: node.name,
-          host: node.host,
-          tags: node.tags ?? [],
-          traffic_limit_gb: bytesToGB(node.traffic_limit),
-          traffic_used_gb: bytesToGB(node.traffic_used),
-          traffic_source: node.traffic_source || "mihomo",
-          traffic_billing_mode: normalizeBillingMode(node.traffic_billing_mode),
-          traffic_interface: node.traffic_interface || "",
-          traffic_multiplier: node.traffic_multiplier || 1,
-          reset_day: node.reset_day || 1,
-          expire_date: toLocalDateInput(node.expire_at),
-          billing_cycle: node.billing_cycle || "none",
-          auto_renew: Boolean(node.auto_renew),
-          enabled: node.enabled,
-          remark: node.remark || "",
-          server_template_id: node.server_template_id ? String(node.server_template_id) : "default",
-          server_log_level: node.server_log_level || "follow",
-          server_ipv6: ipv6ToSelectValue(node.server_ipv6),
-          extra_server_yaml: node.extra_server_yaml || "",
-        })
-      } else {
-        setOutboundConfig({
-          outbounds: [],
-          routing: { mode: "none", target: "", rule_presets: [], custom_domains: [] },
-        })
-        form.reset({
-          name: "",
-          host: "",
-          tags: [],
-          traffic_limit_gb: 0,
-          traffic_used_gb: 0,
-          traffic_source: "mihomo",
-          traffic_billing_mode: "bidirectional",
-          traffic_interface: "",
-          traffic_multiplier: 1,
-          reset_day: 1,
-          expire_date: "",
-          billing_cycle: "none",
-          auto_renew: false,
-          enabled: true,
-          remark: "",
-          server_template_id: "default",
-          server_log_level: "follow",
-          server_ipv6: "follow",
-          extra_server_yaml: "",
-        })
-      }
+    if (!open) {
+      initKeyRef.current = null
+      return
+    }
+    const nextKey = node ? `edit-${node.id}` : "new"
+    if (initKeyRef.current === nextKey) return
+    initKeyRef.current = nextKey
+
+    setActiveTab("basic")
+    setPreviewYAML("")
+    if (node) {
+      setOutboundConfig({
+        outbounds: node.outbound_config?.outbounds ?? [],
+        routing: {
+          mode: node.outbound_config?.routing?.mode || "none",
+          target: node.outbound_config?.routing?.target || "",
+          rule_presets: node.outbound_config?.routing?.rule_presets ?? [],
+          custom_domains: node.outbound_config?.routing?.custom_domains ?? [],
+        },
+      })
+      form.reset({
+        name: node.name,
+        host: node.host,
+        tags: node.tags ?? [],
+        traffic_limit_gb: bytesToGB(node.traffic_limit),
+        traffic_used_gb: bytesToGB(node.traffic_used),
+        traffic_source: node.traffic_source || "mihomo",
+        traffic_billing_mode: normalizeBillingMode(node.traffic_billing_mode),
+        traffic_interface: node.traffic_interface || "",
+        traffic_multiplier: node.traffic_multiplier || 1,
+        reset_day: node.reset_day || 1,
+        expire_date: toLocalDateInput(node.expire_at),
+        billing_cycle: node.billing_cycle || "none",
+        auto_renew: Boolean(node.auto_renew),
+        enabled: node.enabled,
+        remark: node.remark || "",
+        server_template_id: node.server_template_id ? String(node.server_template_id) : "default",
+        server_log_level: node.server_log_level || "follow",
+        server_ipv6: ipv6ToSelectValue(node.server_ipv6),
+        extra_server_yaml: node.extra_server_yaml || "",
+      })
+    } else {
+      setOutboundConfig({
+        outbounds: [],
+        routing: { mode: "none", target: "", rule_presets: [], custom_domains: [] },
+      })
+      form.reset({
+        name: "",
+        host: "",
+        tags: [],
+        traffic_limit_gb: 0,
+        traffic_used_gb: 0,
+        traffic_source: "mihomo",
+        traffic_billing_mode: "bidirectional",
+        traffic_interface: "",
+        traffic_multiplier: 1,
+        reset_day: 1,
+        expire_date: "",
+        billing_cycle: "none",
+        auto_renew: false,
+        enabled: true,
+        remark: "",
+        server_template_id: "default",
+        server_log_level: "follow",
+        server_ipv6: "follow",
+        extra_server_yaml: "",
+      })
     }
   }, [open, node, form])
 
@@ -317,6 +316,9 @@ export function NodeFormDialog({
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      if (isEdit && node) {
+        qc.invalidateQueries({ queryKey: queryKeys.node(node.id) })
+      }
       qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(isEdit ? t("nodes.toastUpdated") : t("nodes.toastCreated"))
       onOpenChange(false)

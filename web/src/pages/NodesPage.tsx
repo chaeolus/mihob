@@ -154,8 +154,9 @@ export function NodesPage() {
 
   const deleteMutation = useMutation({
     mutationFn: (id: number) => api.deleteNode(id),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      qc.removeQueries({ queryKey: queryKeys.node(id) })
       qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(t("nodes.toastDeleted"))
       setDeletingNode(null)
@@ -170,6 +171,7 @@ export function NodesPage() {
       qc.setQueryData<Node[]>(queryKeys.nodes, (prev) =>
         prev?.map((item) => (item.id === updated.id ? updated : item))
       )
+      qc.setQueryData<Node>(queryKeys.node(updated.id), updated)
       qc.invalidateQueries({ queryKey: queryKeys.dashboardSummary })
       toast.success(updated.enabled ? t("nodes.toastEnabled") : t("nodes.toastDisabled"))
     },
@@ -178,8 +180,9 @@ export function NodesPage() {
 
   const pushMutation = useMutation({
     mutationFn: (id: number) => api.pushNodeConfig(id),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      qc.invalidateQueries({ queryKey: queryKeys.node(id) })
       toast.success(t("nodes.toastPushed"))
       setPendingAction(null)
     },
@@ -197,8 +200,9 @@ export function NodesPage() {
 
   const resetTrafficMutation = useMutation({
     mutationFn: (id: number) => api.resetNodeTraffic(id),
-    onSuccess: () => {
+    onSuccess: (_data, id) => {
       qc.invalidateQueries({ queryKey: queryKeys.nodes })
+      qc.invalidateQueries({ queryKey: queryKeys.node(id) })
       toast.success(t("nodes.toastTrafficReset"))
       setPendingAction(null)
     },

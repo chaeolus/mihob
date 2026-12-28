@@ -119,7 +119,7 @@ export function UserSubDialog({
             <div className="grid shrink-0 gap-3 rounded-md border border-border bg-muted/30 p-3 sm:grid-cols-2">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-muted-foreground">UUID (VLESS / VMess / TUIC)</span>
+                  <span className="text-xs text-muted-foreground">{t("users.sub.uuidLabel")}</span>
                   <CopyButton value={user.uuid} label={t("users.sub.copyUuid")} />
                 </div>
                 <p className="truncate font-mono text-xs text-foreground">{user.uuid}</p>
@@ -127,7 +127,7 @@ export function UserSubDialog({
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-xs text-muted-foreground">
-                    Password (Trojan / HY2 / AnyTLS)
+                    {t("users.sub.passwordLabel")}
                   </span>
                   <CopyButton value={user.password} label={t("users.sub.copyPassword")} />
                 </div>

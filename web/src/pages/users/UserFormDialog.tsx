@@ -1,6 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { format } from "date-fns"
 import { Loader2, RefreshCw } from "lucide-react"
 import { useEffect, useMemo, useState } from "react"
 import { useForm } from "react-hook-form"
@@ -40,7 +39,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { DEFAULT_ACCESS_POLICY, normalizeAccessPolicy, validateRegex } from "@/lib/accessPolicy"
 import { api, queryKeys } from "@/lib/api"
-import { bytesToGB, gbToBytes } from "@/lib/format"
+import { bytesToGB, gbToBytes, toLocalDateInput } from "@/lib/format"
 import type { AccessPolicy, User } from "@/lib/types"
 import { AccessPolicyEditor } from "./AccessPolicyEditor"
 
@@ -76,13 +75,6 @@ function normalizeResetCycle(v?: string | null): ResetCycleOption {
     return v
   }
   return "none"
-}
-
-function toLocalDateInput(iso: string | null): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ""
-  return format(d, "yyyy-MM-dd")
 }
 
 export function UserFormDialog({

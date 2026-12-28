@@ -253,12 +253,13 @@ export const ClusterTrafficTrendCard = memo(function ClusterTrafficTrendCard({
       customStart ?? "",
       customEnd ?? ""
     ),
-    queryFn: () =>
+    queryFn: ({ signal }) =>
       api.dashboardTrafficSeries(range, apiDimension, activeSelectedIds, {
         userId: queryUserId,
         nodeId: queryNodeId,
         start: customStart,
         end: customEnd,
+        signal,
       }),
     enabled: dimension === "user_node" || (dimension !== "cluster" && activeSelectedIds.length > 0),
     refetchInterval: 10_000,

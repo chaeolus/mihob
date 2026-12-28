@@ -17,7 +17,7 @@ import {
   Waypoints,
   X,
 } from "lucide-react"
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import { toast } from "sonner"
@@ -31,6 +31,7 @@ import {
   TrafficModeToggle,
   TrafficProgress,
 } from "@/components/common/CommonUI"
+import { isNodeExpired } from "@/components/common/NodeDisplay"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -66,22 +67,27 @@ import {
 } from "@/lib/types"
 import { useDragReorder } from "@/lib/useDragReorder"
 import { cn } from "@/lib/utils"
-import { RelayPoolDialog } from "./relays/RelayPoolDialog"
-import { RelayProviderDialog } from "./relays/RelayProviderDialog"
-import { RelayProviderProxiesDialog } from "./relays/RelayProviderProxiesDialog"
-import { RelayRouteDialog } from "./relays/RelayRouteDialog"
+
+const RelayPoolDialog = lazy(() =>
+  import("./relays/RelayPoolDialog").then((m) => ({ default: m.RelayPoolDialog }))
+)
+const RelayProviderDialog = lazy(() =>
+  import("./relays/RelayProviderDialog").then((m) => ({ default: m.RelayProviderDialog }))
+)
+const RelayProviderProxiesDialog = lazy(() =>
+  import("./relays/RelayProviderProxiesDialog").then((m) => ({
+    default: m.RelayProviderProxiesDialog,
+  }))
+)
+const RelayRouteDialog = lazy(() =>
+  import("./relays/RelayRouteDialog").then((m) => ({ default: m.RelayRouteDialog }))
+)
 
 type PageTab = "routes" | "pools" | "providers"
 type ModeFilter = "all" | RelayRouteMode
 
 function isNodeQuotaExceeded(n?: Node): boolean {
   return Boolean(n && n.traffic_limit > 0 && n.traffic_used >= n.traffic_limit)
-}
-
-function isNodeExpired(n?: Node): boolean {
-  if (!n?.expire_at) return false
-  const days = daysUntil(n.expire_at)
-  return days !== null && days <= 0
 }
 
 function isPoolQuotaExceeded(p?: RelayPool): boolean {
@@ -1648,46 +1654,62 @@ export function RelaysPage() {
         </TabsContent>
       </Tabs>
 
-      <RelayRouteDialog
-        open={routeDialogOpen}
-        onOpenChange={(o) => {
-          setRouteDialogOpen(o)
-          if (!o) setEditingRoute(null)
-        }}
-        route={editingRoute}
-      />
+      {routeDialogOpen && (
+        <Suspense fallback={null}>
+          <RelayRouteDialog
+            open={routeDialogOpen}
+            onOpenChange={(o) => {
+              setRouteDialogOpen(o)
+              if (!o) setEditingRoute(null)
+            }}
+            route={editingRoute}
+          />
+        </Suspense>
+      )}
 
-      <RelayPoolDialog
-        open={poolDialogOpen}
-        onOpenChange={(o) => {
-          setPoolDialogOpen(o)
-          if (!o) setEditingPool(null)
-        }}
-        pool={editingPool}
-      />
+      {poolDialogOpen && (
+        <Suspense fallback={null}>
+          <RelayPoolDialog
+            open={poolDialogOpen}
+            onOpenChange={(o) => {
+              setPoolDialogOpen(o)
+              if (!o) setEditingPool(null)
+            }}
+            pool={editingPool}
+          />
+        </Suspense>
+      )}
 
-      <RelayProviderDialog
-        open={providerDialogOpen}
-        onOpenChange={(o) => {
-          setProviderDialogOpen(o)
-          if (!o) setEditingProvider(null)
-        }}
-        provider={editingProvider}
-      />
+      {providerDialogOpen && (
+        <Suspense fallback={null}>
+          <RelayProviderDialog
+            open={providerDialogOpen}
+            onOpenChange={(o) => {
+              setProviderDialogOpen(o)
+              if (!o) setEditingProvider(null)
+            }}
+            provider={editingProvider}
+          />
+        </Suspense>
+      )}
 
-      <RelayProviderProxiesDialog
-        open={Boolean(previewProvider)}
-        onOpenChange={(o) => {
-          if (!o) setPreviewProviderId(null)
-        }}
-        provider={previewProvider}
-        syncing={syncProviderMutation.isPending && syncingProviderId === previewProvider?.id}
-        onSync={() => {
-          if (previewProvider) {
-            syncProviderMutation.mutate(previewProvider.id)
-          }
-        }}
-      />
+      {Boolean(previewProvider) && (
+        <Suspense fallback={null}>
+          <RelayProviderProxiesDialog
+            open={Boolean(previewProvider)}
+            onOpenChange={(o) => {
+              if (!o) setPreviewProviderId(null)
+            }}
+            provider={previewProvider}
+            syncing={syncProviderMutation.isPending && syncingProviderId === previewProvider?.id}
+            onSync={() => {
+              if (previewProvider) {
+                syncProviderMutation.mutate(previewProvider.id)
+              }
+            }}
+          />
+        </Suspense>
+      )}
 
       <ConfirmDeleteDialog
         open={Boolean(deletingRoute)}

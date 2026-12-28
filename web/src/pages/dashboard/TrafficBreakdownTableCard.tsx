@@ -1,8 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   CalendarDays,
   ChevronDown,
   ChevronRight,
@@ -20,6 +17,7 @@ import {
   TablePagination,
   TrafficProgress,
 } from "@/components/common/CommonUI"
+import { SortableHeader } from "@/components/common/SortableHeader"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -43,6 +41,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
+import { downloadCsv } from "@/lib/csv"
 import { formatBytes } from "@/lib/format"
 import type {
   DashboardRangeParams,
@@ -57,66 +56,6 @@ import { cn } from "@/lib/utils"
 type BreakdownTab = "records" | "nodes" | "users"
 type SortField = "bucket" | "total" | "upload" | "download" | "count"
 type SortDir = "asc" | "desc"
-
-function csvEscape(val: string | number): string {
-  const s = String(val)
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
-    return `"${s.replace(/"/g, '""')}"`
-  }
-  return s
-}
-
-function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
-  const lines = [headers.map(csvEscape).join(","), ...rows.map((r) => r.map(csvEscape).join(","))]
-  const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-function SortableHeader({
-  label,
-  field,
-  activeField,
-  dir,
-  onToggle,
-  align = "right",
-}: {
-  label: string
-  field: SortField
-  activeField: SortField
-  dir: SortDir
-  onToggle: (field: SortField) => void
-  align?: "left" | "right"
-}) {
-  const isActive = activeField === field
-  return (
-    <TableHead className={cn(align === "right" ? "text-right" : "text-left")}>
-      <button
-        type="button"
-        onClick={() => onToggle(field)}
-        className={cn(
-          "inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
-          isActive && "text-foreground"
-        )}
-      >
-        <span>{label}</span>
-        {isActive ? (
-          dir === "desc" ? (
-            <ArrowDown className="size-3" />
-          ) : (
-            <ArrowUp className="size-3" />
-          )
-        ) : (
-          <ArrowUpDown className="size-3 opacity-45" />
-        )}
-      </button>
-    </TableHead>
-  )
-}
 
 interface FilteredRecordRow {
   bucket: string

@@ -74,7 +74,7 @@ export function NodeTrafficTab({
   })
 
   const domainsQuery = useQuery({
-    queryKey: queryKeys.dashboardTrafficDomains(range, "", "", "all", node.id, 0, ""),
+    queryKey: queryKeys.dashboardTrafficDomains(range, "", "", "all", node.id, 0, "", 20),
     queryFn: ({ signal }) =>
       api.dashboardTrafficDomains({ range, nodeId: node.id, limit: 20 }, signal),
     enabled: active,
@@ -275,7 +275,18 @@ export function NodeTrafficTab({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            {users.length === 0 ? (
+            {breakdownQuery.isLoading ? (
+              <div className="p-4">
+                <Skeleton className="h-32 w-full" />
+              </div>
+            ) : breakdownQuery.isError ? (
+              <div className="p-4">
+                <ErrorState
+                  message={breakdownQuery.error.message}
+                  onRetry={() => breakdownQuery.refetch()}
+                />
+              </div>
+            ) : users.length === 0 ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
                 {t("nodeDetail.traffic.noHistory")}
               </div>
@@ -325,7 +336,18 @@ export function NodeTrafficTab({
             </CardTitle>
           </CardHeader>
           <CardContent className="p-0">
-            {!domainsQuery.data?.enabled ? (
+            {domainsQuery.isLoading ? (
+              <div className="p-4">
+                <Skeleton className="h-32 w-full" />
+              </div>
+            ) : domainsQuery.isError ? (
+              <div className="p-4">
+                <ErrorState
+                  message={domainsQuery.error.message}
+                  onRetry={() => domainsQuery.refetch()}
+                />
+              </div>
+            ) : !domainsQuery.data?.enabled ? (
               <div className="p-6 text-center text-xs text-muted-foreground">
                 {t("nodeDetail.traffic.domainsDisabled")}
               </div>

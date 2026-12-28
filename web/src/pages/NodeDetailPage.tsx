@@ -32,7 +32,10 @@ import { formatBytes, formatDuration, formatRate } from "@/lib/format"
 import { NodeConnectionsTab } from "./nodes/detail/NodeConnectionsTab"
 import { NodeKernelTab } from "./nodes/detail/NodeKernelTab"
 import { NodeLogsTab } from "./nodes/detail/NodeLogsTab"
-import { NodeTrafficTab } from "./nodes/detail/NodeTrafficTab"
+
+const NodeTrafficTab = lazy(() =>
+  import("./nodes/detail/NodeTrafficTab").then((m) => ({ default: m.NodeTrafficTab }))
+)
 
 const InboundManagerSheet = lazy(() =>
   import("./nodes/InboundManagerSheet").then((m) => ({ default: m.InboundManagerSheet }))
@@ -334,11 +337,13 @@ export function NodeDetailPage() {
         </TabsContent>
 
         <TabsContent value="traffic" className="mt-0">
-          <NodeTrafficTab
-            node={node}
-            active={activeTab === "traffic"}
-            onManageInbounds={() => setInboundOpen(true)}
-          />
+          <Suspense fallback={<Skeleton className="h-72 w-full" />}>
+            <NodeTrafficTab
+              node={node}
+              active={activeTab === "traffic"}
+              onManageInbounds={() => setInboundOpen(true)}
+            />
+          </Suspense>
         </TabsContent>
       </Tabs>
 

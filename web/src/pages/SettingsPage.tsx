@@ -1,14 +1,27 @@
 import { Container, Database, Globe, Globe2, Palette, ShieldCheck } from "lucide-react"
+import { lazy, Suspense } from "react"
 import { useTranslation } from "react-i18next"
 import { useSearchParams } from "react-router-dom"
 import { PageHeader } from "@/components/common/CommonUI"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { AppearanceTab } from "./settings/AppearanceTab"
-import { DatabaseTab } from "./settings/DatabaseTab"
-import { DeploymentTab } from "./settings/DeploymentTab"
-import { GeoDataTab } from "./settings/GeoDataTab"
 import { HubTab } from "./settings/HubTab"
-import { SecurityTab } from "./settings/SecurityTab"
+
+const AppearanceTab = lazy(() =>
+  import("./settings/AppearanceTab").then((m) => ({ default: m.AppearanceTab }))
+)
+const DeploymentTab = lazy(() =>
+  import("./settings/DeploymentTab").then((m) => ({ default: m.DeploymentTab }))
+)
+const GeoDataTab = lazy(() =>
+  import("./settings/GeoDataTab").then((m) => ({ default: m.GeoDataTab }))
+)
+const SecurityTab = lazy(() =>
+  import("./settings/SecurityTab").then((m) => ({ default: m.SecurityTab }))
+)
+const DatabaseTab = lazy(() =>
+  import("./settings/DatabaseTab").then((m) => ({ default: m.DatabaseTab }))
+)
 
 type SettingsSectionId = "hub" | "appearance" | "deployment" | "geodata" | "security" | "database"
 
@@ -74,24 +87,26 @@ export function SettingsPage() {
         </TabsList>
 
         <div className="max-w-4xl">
-          <TabsContent value="hub" className="mt-0">
-            <HubTab />
-          </TabsContent>
-          <TabsContent value="appearance" className="mt-0">
-            <AppearanceTab />
-          </TabsContent>
-          <TabsContent value="deployment" className="mt-0">
-            <DeploymentTab />
-          </TabsContent>
-          <TabsContent value="geodata" className="mt-0">
-            <GeoDataTab />
-          </TabsContent>
-          <TabsContent value="security" className="mt-0">
-            <SecurityTab />
-          </TabsContent>
-          <TabsContent value="database" className="mt-0">
-            <DatabaseTab />
-          </TabsContent>
+          <Suspense fallback={<Skeleton className="h-64 w-full" />}>
+            <TabsContent value="hub" className="mt-0">
+              <HubTab />
+            </TabsContent>
+            <TabsContent value="appearance" className="mt-0">
+              <AppearanceTab />
+            </TabsContent>
+            <TabsContent value="deployment" className="mt-0">
+              <DeploymentTab />
+            </TabsContent>
+            <TabsContent value="geodata" className="mt-0">
+              <GeoDataTab />
+            </TabsContent>
+            <TabsContent value="security" className="mt-0">
+              <SecurityTab />
+            </TabsContent>
+            <TabsContent value="database" className="mt-0">
+              <DatabaseTab />
+            </TabsContent>
+          </Suspense>
         </div>
       </Tabs>
     </div>

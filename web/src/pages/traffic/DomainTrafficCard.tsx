@@ -1,20 +1,10 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query"
-import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Globe,
-  Search,
-  Settings,
-  X,
-} from "lucide-react"
+import { ChevronDown, ChevronRight, Download, Globe, Search, Settings, X } from "lucide-react"
 import { Fragment, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Link } from "react-router-dom"
 import { EmptyState, ErrorState, TablePagination } from "@/components/common/CommonUI"
+import { SortableHeader } from "@/components/common/SortableHeader"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -37,6 +27,7 @@ import {
 } from "@/components/ui/table"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { api, queryKeys } from "@/lib/api"
+import { downloadCsv } from "@/lib/csv"
 import { formatBytes, getUserDisplayName } from "@/lib/format"
 import type {
   DashboardRangeParams,
@@ -46,7 +37,6 @@ import type {
   TrafficNodeStatus,
 } from "@/lib/types"
 import { useDebouncedValue } from "@/lib/useDebouncedValue"
-import { cn } from "@/lib/utils"
 
 type DomainViewMode = "summary" | "details"
 type DomainEntryFilter = "all" | "domain" | "ip"
@@ -57,64 +47,6 @@ const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/
 
 function isIpTarget(target: string): boolean {
   return target === "_ip_" || IPV4_RE.test(target) || target.includes(":")
-}
-
-function csvEscape(val: string | number): string {
-  const s = String(val)
-  if (s.includes(",") || s.includes('"') || s.includes("\n")) {
-    return `"${s.replace(/"/g, '""')}"`
-  }
-  return s
-}
-
-function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
-  const lines = [headers.map(csvEscape).join(","), ...rows.map((r) => r.map(csvEscape).join(","))]
-  const blob = new Blob([`\uFEFF${lines.join("\n")}`], { type: "text/csv;charset=utf-8;" })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement("a")
-  a.href = url
-  a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
-}
-
-function SortableHeader({
-  label,
-  field,
-  activeField,
-  dir,
-  onToggle,
-}: {
-  label: string
-  field: SortField
-  activeField: SortField
-  dir: SortDir
-  onToggle: (field: SortField) => void
-}) {
-  const isActive = activeField === field
-  return (
-    <TableHead className="text-right">
-      <button
-        type="button"
-        onClick={() => onToggle(field)}
-        className={cn(
-          "inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground",
-          isActive && "text-foreground"
-        )}
-      >
-        <span>{label}</span>
-        {isActive ? (
-          dir === "desc" ? (
-            <ArrowDown className="size-3" />
-          ) : (
-            <ArrowUp className="size-3" />
-          )
-        ) : (
-          <ArrowUpDown className="size-3 opacity-45" />
-        )}
-      </button>
-    </TableHead>
-  )
 }
 
 function NodeStatusBadge({ status }: { status: TrafficNodeStatus }) {
@@ -194,7 +126,8 @@ export function DomainTrafficCard({
       nodeStatusFilter,
       selectedNodeId,
       selectedUserId,
-      debouncedSearch
+      debouncedSearch,
+      200
     ),
     queryFn: ({ signal }) =>
       api.dashboardTrafficDomains(

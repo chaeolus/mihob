@@ -1178,6 +1178,8 @@
       "rotate": "重置",
       "copyUuid": "复制 UUID",
       "copyPassword": "复制密码",
+      "uuidLabel": "UUID (VLESS / VMess / TUIC)",
+      "passwordLabel": "密码 (Trojan / HY2 / AnyTLS)",
       "previewTitle": "渲染后的 Mihomo YAML 预览",
       "copyYaml": "复制 YAML",
       "rerender": "重新渲染",

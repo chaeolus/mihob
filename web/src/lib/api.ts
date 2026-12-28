@@ -138,7 +138,8 @@ export const queryKeys = {
     nodeFilter: TrafficNodeFilter = "all",
     nodeId = 0,
     userId = 0,
-    search = ""
+    search = "",
+    limit = 200
   ) =>
     [
       "dashboard",
@@ -150,6 +151,7 @@ export const queryKeys = {
       nodeId,
       userId,
       search,
+      limit,
     ] as const,
   dashboardTrafficSeries: (
     range: DashboardRange,
@@ -161,8 +163,8 @@ export const queryKeys = {
     end = ""
   ) =>
     ["dashboard", "traffic-series", range, start, end, dimension, userId, nodeId, idsKey] as const,
-  nodes: ["nodes"] as const,
-  node: (id: number) => ["nodes", id] as const,
+  nodes: ["nodes", "list"] as const,
+  node: (id: number) => ["nodes", "detail", id] as const,
   nodeConnections: (id: number, limit = 500) => ["nodes", id, "connections", limit] as const,
   nodeKernel: (id: number, ruleLimit = 500) => ["nodes", id, "kernel", ruleLimit] as const,
   mihomoLatest: ["mihomo", "latest"] as const,

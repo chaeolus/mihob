@@ -52,6 +52,7 @@ const RESERVED_SUB_SEGMENTS = new Set([
 export function isValidSubPath(raw: string): boolean {
   const cleaned = raw.trim().replace(/^\/+|\/+$/g, "")
   if (!cleaned) return true
+  if (cleaned.includes("..")) return false
   if (!/^[a-zA-Z0-9._/-]+$/.test(cleaned)) return false
   const parts = cleaned.split("/")
   if (parts.some((p) => !p || p === "." || p === "..")) return false

@@ -27,7 +27,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, queryKeys } from "@/lib/api"
 import { formatBytes, formatDuration, formatRate } from "@/lib/format"
 import type { Node, NodeConnection } from "@/lib/types"
+import { useDebouncedValue } from "@/lib/useDebouncedValue"
 import { cn } from "@/lib/utils"
+
+const EMPTY_CONNECTIONS: NodeConnection[] = []
 
 type SortField = "rate" | "total" | "start" | "upload" | "download"
 
@@ -95,7 +98,8 @@ export function NodeConnectionsTab({ node, active }: { node: Node; active: boole
     onError: (err: Error) => toast.error(err.message),
   })
 
-  const connections = query.data?.connections ?? []
+  const connections = query.data?.connections ?? EMPTY_CONNECTIONS
+  const debouncedSearch = useDebouncedValue(search, 200)
 
   const inboundOptions = useMemo(() => {
     const set = new Set<string>()
@@ -115,7 +119,7 @@ export function NodeConnectionsTab({ node, active }: { node: Node; active: boole
   }, [connections])
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase()
+    const q = debouncedSearch.trim().toLowerCase()
     const list = connections.filter((c) => {
       if (networkFilter !== "all" && c.network.toLowerCase() !== networkFilter) return false
       if (inboundFilter !== "all" && c.inbound_name !== inboundFilter) return false
@@ -160,7 +164,7 @@ export function NodeConnectionsTab({ node, active }: { node: Node; active: boole
       }
     })
     return sorted
-  }, [connections, search, networkFilter, inboundFilter, userFilter, sortBy])
+  }, [connections, debouncedSearch, networkFilter, inboundFilter, userFilter, sortBy])
 
   if (!node.online) {
     return (

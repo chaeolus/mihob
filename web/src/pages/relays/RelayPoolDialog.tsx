@@ -1,6 +1,5 @@
 import { zodResolver } from "@hookform/resolvers/zod"
 import { useMutation, useQueryClient } from "@tanstack/react-query"
-import { format } from "date-fns"
 import { Layers, Loader2 } from "lucide-react"
 import { useEffect, useMemo, useRef } from "react"
 import { useForm } from "react-hook-form"
@@ -37,15 +36,8 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { api, queryKeys } from "@/lib/api"
-import { bytesToGB, gbToBytes } from "@/lib/format"
+import { bytesToGB, gbToBytes, toLocalDateInput } from "@/lib/format"
 import type { RelayPool, RelayPoolInput } from "@/lib/types"
-
-function toLocalDateInput(iso: string | null): string {
-  if (!iso) return ""
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ""
-  return format(d, "yyyy-MM-dd")
-}
 
 type PoolFormValues = {
   name: string

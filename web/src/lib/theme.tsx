@@ -29,7 +29,7 @@ interface ThemeContextValue {
   activeTheme: CustomTheme
   customThemes: CustomTheme[]
   setActiveTheme: (themeId: string) => void
-  saveCustomTheme: (theme: CustomTheme, activateImmediately: boolean) => boolean
+  saveCustomTheme: (theme: CustomTheme, activateImmediately: boolean) => void
   deleteCustomTheme: (themeId: string) => void
   siteTitle: string
   siteDescription: string
@@ -242,24 +242,19 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     )
   }, [])
 
-  const saveCustomTheme = useCallback(
-    (item: CustomTheme, activateImmediately: boolean): boolean => {
-      let existed = false
-      setThemeConfig((prev) => {
-        existed = prev.custom_themes.some((ct) => ct.id === item.id)
-        const nextList = existed
-          ? prev.custom_themes.map((ct) => (ct.id === item.id ? item : ct))
-          : [...prev.custom_themes, item]
-        const nextActiveId = activateImmediately ? item.id : prev.active_theme_id
-        return writeLocalThemeConfig({
-          active_theme_id: nextActiveId,
-          custom_themes: nextList,
-        })
+  const saveCustomTheme = useCallback((item: CustomTheme, activateImmediately: boolean): void => {
+    setThemeConfig((prev) => {
+      const existed = prev.custom_themes.some((ct) => ct.id === item.id)
+      const nextList = existed
+        ? prev.custom_themes.map((ct) => (ct.id === item.id ? item : ct))
+        : [...prev.custom_themes, item]
+      const nextActiveId = activateImmediately ? item.id : prev.active_theme_id
+      return writeLocalThemeConfig({
+        active_theme_id: nextActiveId,
+        custom_themes: nextList,
       })
-      return existed
-    },
-    []
-  )
+    })
+  }, [])
 
   const deleteCustomTheme = useCallback((themeId: string) => {
     setThemeConfig((prev) => {
@@ -286,26 +281,38 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     [qc]
   )
 
-  return (
-    <ThemeContext.Provider
-      value={{
-        theme,
-        resolvedMode,
-        setTheme,
-        activeThemeId,
-        activeTheme,
-        customThemes,
-        setActiveTheme,
-        saveCustomTheme,
-        deleteCustomTheme,
-        siteTitle,
-        siteDescription,
-        updateSiteMeta,
-      }}
-    >
-      {children}
-    </ThemeContext.Provider>
+  const value = useMemo<ThemeContextValue>(
+    () => ({
+      theme,
+      resolvedMode,
+      setTheme,
+      activeThemeId,
+      activeTheme,
+      customThemes,
+      setActiveTheme,
+      saveCustomTheme,
+      deleteCustomTheme,
+      siteTitle,
+      siteDescription,
+      updateSiteMeta,
+    }),
+    [
+      theme,
+      resolvedMode,
+      setTheme,
+      activeThemeId,
+      activeTheme,
+      customThemes,
+      setActiveTheme,
+      saveCustomTheme,
+      deleteCustomTheme,
+      siteTitle,
+      siteDescription,
+      updateSiteMeta,
+    ]
   )
+
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
 }
 
 export function useTheme() {
