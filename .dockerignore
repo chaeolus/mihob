@@ -2,6 +2,7 @@
 .github
 bin/
 dist/
+docs/
 hub-data/
 agent-data/
 data/
@@ -11,6 +12,13 @@ web/dist
 *.db-wal
 *.db-shm
 *.log
+*.md
+LICENSE
+Makefile
+.golangci.yml
+.node-version
+deploy/docker-compose*.yml
+**/*_test.go
 .env
 .env.*
 pref.md

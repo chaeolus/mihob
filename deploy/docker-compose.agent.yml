@@ -8,6 +8,6 @@ services:
       MIHOB_HUB_URL: "${MIHOB_HUB_URL:?Set MIHOB_HUB_URL}"
       MIHOB_NODE_TOKEN: "${MIHOB_NODE_TOKEN:?Set MIHOB_NODE_TOKEN}"
       MIHOB_DATA_DIR: "/data"
-      TZ: "Asia/Shanghai"
+      TZ: "${TZ:-UTC}"
     volumes:
       - ./agent-data:/data

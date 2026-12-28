@@ -11,6 +11,6 @@ services:
       MIHOB_DATA_DIR: "/data"
       MIHOB_ADMIN_USER: "admin"
       MIHOB_ADMIN_PASS: "${MIHOB_ADMIN_PASS:-}"
-      TZ: "Asia/Shanghai"
+      TZ: "${TZ:-UTC}"
     volumes:
       - ./hub-data:/data

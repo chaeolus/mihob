@@ -3,38 +3,49 @@ ARG MIHOMO_VERSION=latest
 FROM metacubex/mihomo:${MIHOMO_VERSION} AS mihomo-src
 
 # Stage 2: Official multi-arch cloudflared binary (used only by the `cf` variant)
-FROM cloudflare/cloudflared:latest AS cloudflared-src
+ARG CLOUDFLARED_VERSION=2026.12.2
+FROM cloudflare/cloudflared:${CLOUDFLARED_VERSION} AS cloudflared-src
 
-# Stage 3: Cross-compile lightweight Go agent binary (no web UI / SQLite / ACME)
+# Stage 3: Extract arch-independent CA certificates natively (avoids QEMU in final stage)
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS certs
+RUN apk add --no-cache ca-certificates
+
+# Stage 4: Cross-compile lightweight Go agent binary (no web UI / SQLite / ACME; embeds tzdata)
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd/mihob-agent/ ./cmd/mihob-agent/
 COPY internal/agent/ ./internal/agent/
 COPY internal/crypto/ ./internal/crypto/
 COPY internal/protocol/ ./internal/protocol/
 COPY internal/warp/ ./internal/warp/
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/mihob-agent ./cmd/mihob-agent
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/mihob-agent ./cmd/mihob-agent
 
-# Stage 4: Shared Agent + Mihomo runtime base
-FROM alpine:3.21 AS base
+# Stage 5: Shared Agent + Mihomo runtime base (no RUN apk -> zero QEMU overhead for multi-arch)
+FROM alpine:3.25 AS base
 ARG MIHOMO_VERSION=latest
 LABEL org.mihob.mihomo-version="${MIHOMO_VERSION}"
-RUN apk add --no-cache ca-certificates tzdata
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=mihomo-src /mihomo /usr/local/bin/mihomo
 COPY --from=go-builder /out/mihob-agent /usr/local/bin/mihob-agent
 ENV MIHOB_DATA_DIR=/data \
     MIHOB_MIHOMO_BIN=/usr/local/bin/mihomo
 VOLUME ["/data"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD ["/usr/local/bin/mihob-agent", "healthcheck"]
 ENTRYPOINT ["/usr/local/bin/mihob-agent"]
 
-# Stage 5: CF Tunnel variant (`*-cf` image tags) with bundled cloudflared binary
+# Stage 6: CF Tunnel variant (`*-cf` image tags) with bundled cloudflared binary
 FROM base AS cf
+ARG CLOUDFLARED_VERSION=2026.12.2
+LABEL org.mihob.cloudflared-version="${CLOUDFLARED_VERSION}"
 COPY --from=cloudflared-src /usr/local/bin/cloudflared /usr/local/bin/cloudflared
 
-# Stage 6: Default minimal standard Agent image (kept last as default build target)
+# Stage 7: Default minimal standard Agent image (kept last as default build target)
 FROM base AS standard

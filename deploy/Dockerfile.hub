@@ -1,29 +1,35 @@
 # Stage 1: Build React + Tailwind v4 frontend natively on build host
 FROM --platform=$BUILDPLATFORM node:24-alpine AS web-builder
-RUN corepack enable && corepack prepare pnpm@12 --activate
+RUN npm install -g pnpm@12.31.0
 WORKDIR /src/web
 COPY web/package.json web/pnpm-workspace.yaml web/pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile
+RUN --mount=type=cache,target=/root/.local/share/pnpm/store pnpm install --frozen-lockfile
 COPY web/ ./
 RUN pnpm build
 
-# Stage 2: Cross-compile Go static binary with embedded frontend
+# Stage 2: Extract arch-independent CA certificates natively (avoids QEMU in final stage)
+FROM --platform=$BUILDPLATFORM alpine:3.25 AS certs
+RUN apk add --no-cache ca-certificates
+
+# Stage 3: Cross-compile Go static binary with embedded frontend and tzdata
 FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-builder
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
 WORKDIR /src
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY web/embed.go ./web/embed.go
 COPY --from=web-builder /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/mihob ./cmd/mihob
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.Version=${VERSION}" -o /out/mihob ./cmd/mihob
 
-# Stage 3: Minimal runtime image
-FROM alpine:3.21
-RUN apk add --no-cache ca-certificates tzdata
+# Stage 4: Minimal runtime image (no RUN apk -> zero QEMU overhead for multi-arch)
+FROM alpine:3.25
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 WORKDIR /app
 COPY --from=go-builder /out/mihob /usr/local/bin/mihob
 ENV MIHOB_HOST=0.0.0.0 \
